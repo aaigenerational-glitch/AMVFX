@@ -135,6 +135,42 @@ def test_ps_quote_escapes_single_quotes():
     print("PASS test_ps_quote_escapes_single_quotes")
 
 
+def test_blender_auto_enable_keeps_user_prefs():
+    # The installer auto-enables the add-on by running Blender headless
+    # with addon_enable + save_userpref. That command must NOT pass
+    # --factory-startup: factory startup loads Blender's defaults
+    # instead of the user's preferences, so the save would overwrite
+    # the user's real preferences (keymap, theme, other add-ons) with
+    # factory defaults. A fake `blender` on PATH records its argv.
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = os.path.join(tmp, "bin")
+        os.makedirs(bin_dir)
+        log_path = os.path.join(tmp, "blender_argv.log")
+        fake = os.path.join(bin_dir, "blender")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log_path
+                    + "'\n")
+        os.chmod(fake, 0o755)
+        target = os.path.join(tmp, "AMVFX")
+        addons = os.path.join(tmp, "blender_addons")
+        desktop = os.path.join(tmp, "Desktop")
+        for d in (addons, desktop):
+            os.makedirs(d)
+        env = {"AMVFX_BLENDER_ADDONS_DIRS": addons,
+               "AMVFX_DESKTOP_DIR": desktop,
+               "PATH": bin_dir + os.pathsep
+               + os.environ.get("PATH", "")}
+        r = _run(["--target", target, "--skip-venv", "--no-models",
+                  "--with-blender"], env)
+        assert r.returncode == 0, r.stderr + r.stdout
+        with open(log_path) as f:
+            argv = f.read()
+        assert "addon_enable" in argv, argv
+        assert "save_userpref" in argv, argv
+        assert "--factory-startup" not in argv, argv
+    print("PASS test_blender_auto_enable_keeps_user_prefs")
+
+
 if __name__ == "__main__":
     test_dry_run_plans_without_touching_disk()
     test_install_into_fake_hosts()
@@ -142,4 +178,5 @@ if __name__ == "__main__":
     test_repair_on_fresh_target_fails()
     test_second_plain_install_hints_at_repair()
     test_ps_quote_escapes_single_quotes()
+    test_blender_auto_enable_keeps_user_prefs()
     print("all installer tests passed")

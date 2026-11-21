@@ -131,8 +131,10 @@ Alpha, and Depth into a Displacement node — with an optional
 **Z-Displacement (Z-Depth)** checkbox plus matching Strength/Midlevel
 controls on the group node itself. The **Scene Planning** box in the
 same panel adds a camera matched to the plate, a ground plane at the
-plate's bottom edge, and a **depth-layer stage** that splits the plate
-into depth bands on separate planes for 2.5D parallax previews. See
+plate's bottom edge, a **depth-layer stage** that splits the plate
+into depth bands on separate planes for 2.5D parallax previews, and a
+**key light with a direction arrow** (azimuth/elevation, classic
+three-point defaults) for planning light direction. See
 [Blender Export/README.md](Blender%20Export/README.md). The original
 one-shot script remains at `blender/amvfx_loader.py`.
 

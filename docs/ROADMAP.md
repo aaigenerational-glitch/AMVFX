@@ -128,9 +128,9 @@ Each daily run aims for a **release bundle**, in this shape:
 | Motion vectors pass | Optical-flow MVs for post motion blur | RAFT flow | Useful in Nuke/AE; niche audience |
 | Frame interpolation | Slow-motion / fps conversion of passes | RIFE | Must interpolate all passes consistently |
 | Face / body tracking | Landmarks + segmentation for characters | MediaPipe | Different audience (VTuber/mocap); scope risk |
-| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Next stone: light-direction overlay |
+| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Next stone: motion-path overlay (camera/subject path empties on the stage) |
 | 3D diorama / parallax stage | Plate split into depth layers on a mini 3D stage to preview camera moves, parallax and light direction before committing | Existing depth/alpha passes; Blender planes or an in-app 3D preview | Part of the conceptual camera/diorama track (2026-11-16); research + small prototypes first. First stone SHIPPED 2026-11-20 (v0.6.0): Blender depth-layer stage (see camera-rig row). Research 2026-11-20 (mouzeclick, olaf-motion, actionvfx — agree): the standard 2.5D workflow is 3–5 layers spaced on Z, pushed layers rescaled by the distance ratio (twice as far = 200%), camera animated, layers still; depth-map + Displacement Map is the faster alternative but stretches edges when pushed |
-| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer |
+| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Next: motion-path overlay |
 | Depth-map 3D lighting guide | Show editors how to turn the depth pass into real 3D geometry (AE displacement / Blender displacement, both already in AMVFX) and throw a point light at it, so a flat clip can be relit in 3D | Existing depth pass + Blender add-on displacement | Research 2026-11-17: AMV tutorials already teach this exact move with generated depth maps ("3D Lighting with Depth Maps in After Effects", amvtutorial.com) and AE 2025+ native 3D camera/spotlight setups; a worked guide + preset fits the scene-planning track — docs-sized, not a new model. DONE 2026-11-19 (v0.5.0): docs/depth-3d-lighting-guide.md (AE Displacement Map + 3D layer + Point light; Blender Z-Depth + light + ground plane; normal-pass light-direction tip). Sources re-verified 2026-11-19: amvtutorial listing + two Adobe helpx pages. |
 
 ### Vision / long-term reference (not a build item)
@@ -170,6 +170,36 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-11-21 (v0.7.0)** - **Blender add-on: light-direction overlay**
+  (camera-rig track, fourth stone): new `amvfx.add_key_light` operator +
+  "Scene Planning" panel props (`light_azimuth` 0–360, `light_elevation`
+  5–89, `light_strength`): an `AMVFX_KeyLight` Sun light aimed from the
+  chosen direction (shines along local -Z, oriented with
+  `to_track_quat('-Z', 'Y')`) plus a yellow `AMVFX_LightArrow` cone
+  floating between the light and the plate, apex along the light-travel
+  direction; defaults are the classic three-point key (315° front-left,
+  45° up); re-run re-aims the same objects; add-on version (0, 6, 0);
+  direction math in pure `amvfx/lighting.py` + `tests/test_lighting.py`,
+  headless test extended in `tests/test_blender_addon.py` — not runnable
+  on the dev VM, which has no Blender binary. **Bug fix: installer no
+  longer wipes Blender user preferences** — the headless auto-enable
+  ran `blender -b --factory-startup ... save_userpref()`, which loads
+  factory defaults and then saves them over the user's real preferences
+  (keymap, theme, other add-ons); the flag is dropped so the user's own
+  preferences load and are preserved; regression test
+  `test_blender_auto_enable_keeps_user_prefs` (fake `blender` on PATH
+  records argv). **UI: job summary names the alpha backend** for chroma
+  jobs (`Alpha: chroma key (green/blue screen, no model)` in
+  `app.format_job_note` + `tests/test_app.py`). **Docs: key-light
+  section** in `docs/depth-3d-lighting-guide.md` + README Scene Planning
+  line. Research 2026-11-21: Blender Sun-light semantics re-verified
+  (directional, rotation sets direction, location irrelevant — Blender
+  manual); three-point key placement (45° off-axis, ~45° up, camera-left)
+  cross-checked across three guides (Fiat Lux, JML Tech Studios,
+  Videomaker — agree); `mathutils.Vector.to_track_quat` confirmed in the
+  Blender Python API docs; Gradio 6.32.0 (Nov 12) still the latest stable
+  — installed 6.31.0, no AMVFX-relevant change, no bump; Blender 5.0
+  release notes show no Sun-light API change affecting the add-on.
 - **2026-11-20 (v0.6.0)** - **Chroma keyer** (ideas pool, anchor):
   `amvfx/keying.py` — classic green/blue-screen alpha without a model
   (normalised RGB distance to the key colour, smoothstep feather ramp,

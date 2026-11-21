@@ -4,8 +4,8 @@ Run:  AMVFX_JOB_DIR=<job> blender -b --factory-startup -P tests/test_blender_add
 Requires an AMVFX job folder (lite profile is enough) and Blender 3.6-4.x.
 Verified passing on Blender 4.0.2 (2026-10-30); camera checks added
 2026-11-18, ground-plane checks added 2026-11-19, depth-layer checks
-added 2026-11-20 (not runnable on the dev VM, which has no Blender
-binary - syntax-checked only).
+added 2026-11-20, key-light checks added 2026-11-21 (not runnable on
+the dev VM, which has no Blender binary - syntax-checked only).
 """
 import os
 import sys
@@ -181,6 +181,52 @@ assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_Layer_")]) == props.depth_layers
 print("LAYERS:", [(o.name, round(o.location.z, 3),
                    round(o.scale[0], 3)) for o in layers])
+
+# ---- key light + direction arrow (v0.7.0) --------------------------------
+props.light_azimuth = 315.0
+props.light_elevation = 45.0
+props.light_strength = 3.0
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+light = bpy.data.objects.get("AMVFX_KeyLight")
+assert light is not None and light.type == "LIGHT", "no AMVFX_KeyLight"
+assert light.data.type == "SUN", light.data.type
+assert abs(light.data.energy - 3.0) < 1e-6, light.data.energy
+# a Sun shines along its local -Z: rotation_quaternion @ (0,0,-1) must be
+# the travel direction for az 315, el 45 -> (0.5, -sqrt(2)/2, -0.5)
+import mathutils
+exp = (0.5, -math.sqrt(2.0) / 2.0, -0.5)
+d = light.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), d
+# the light sits out on the light side (position = -direction * 5)
+assert all(abs(a - b) < 1e-6
+           for a, b in zip(light.location, tuple(-5.0 * v for v in exp))), \
+    light.location
+arrow = bpy.data.objects.get("AMVFX_LightArrow")
+assert arrow is not None and arrow.type == "MESH", "no AMVFX_LightArrow"
+assert arrow.data.materials \
+    and arrow.data.materials[0].name == "AMVFX_LightArrow"
+# cone apex is +Z: rotation_quaternion @ (0,0,1) is the travel direction
+apex = arrow.rotation_quaternion @ mathutils.Vector((0.0, 0.0, 1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(apex, exp)), apex
+# re-running reuses both objects (no duplicates)
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_KeyLight"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_LightArrow"]) == 1
+# changing the props re-aims the same light: az 90, el 30 -> travel
+# direction (-cos30, -sin30, 0)
+props.light_azimuth = 90.0
+props.light_elevation = 30.0
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+exp2 = (-math.cos(math.radians(30.0)), -0.5, 0.0)
+d2 = light.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(d2, exp2)), d2
+print("KEY LIGHT:", light.name, "| dir =",
+      tuple(round(v, 3) for v in d2), "| arrow =", arrow.name)
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.environ.get("TMPDIR", "/tmp"), "amvfx_blender_test.blend"))
 print("AMVFX BLENDER ADDON TEST: ALL PASS")

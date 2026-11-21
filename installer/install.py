@@ -248,12 +248,18 @@ def install_blender_addon(target, dry):
     binary = detect_blender_binary()
     if binary and not dry:
         log("Blender add-on: enabling in Blender preferences...")
+        # NOTE: no --factory-startup here on purpose. Factory startup
+        # loads Blender's defaults instead of the user's preferences,
+        # so the save_userpref() below would overwrite the user's real
+        # preferences (keymap, theme, other enabled add-ons) with
+        # factory defaults. Loading the user's own preferences and
+        # enabling AMVFX on top of them preserves everything else.
         expr = ("import bpy; "
                 "bpy.ops.preferences.addon_enable("
                 "module='amvfx_blender_export'); "
                 "bpy.ops.wm.save_userpref()")
         try:
-            subprocess.run([binary, "-b", "--factory-startup",
+            subprocess.run([binary, "-b",
                             "--python-expr", expr],
                            capture_output=True, timeout=300)
             log("Blender add-on: enabled (restart Blender if it is open).")

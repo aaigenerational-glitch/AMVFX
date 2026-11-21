@@ -44,6 +44,21 @@ def test_note_exr_and_no_mp4():
     print("PASS test_note_exr_and_no_mp4")
 
 
+def test_note_names_chroma_alpha_backend():
+    # A chroma-key job's summary names the alpha backend, so it is
+    # obvious why the alpha differs from a BiRefNet job; a BiRefNet
+    # job (the default) adds no such line.
+    note = app_module.format_job_note(
+        _manifest(alpha_backend="chroma"), "/tmp/out")
+    assert "Alpha: chroma key" in note, note
+    note = app_module.format_job_note(
+        _manifest(alpha_backend="birefnet"), "/tmp/out")
+    assert "Alpha: chroma key" not in note, note
+    note = app_module.format_job_note(_manifest(), "/tmp/out")
+    assert "Alpha: chroma key" not in note, note
+    print("PASS test_note_names_chroma_alpha_backend")
+
+
 def test_gallery_has_download_buttons():
     # The pass gallery must offer per-image download and download-all
     # (Gradio 6.20+ Gallery buttons), so editors can grab the previews
@@ -83,6 +98,7 @@ def test_alpha_source_controls_exist():
 if __name__ == "__main__":
     test_note_shows_output_folder()
     test_note_exr_and_no_mp4()
+    test_note_names_chroma_alpha_backend()
     test_gallery_has_download_buttons()
     test_alpha_source_controls_exist()
     print("all app tests passed")

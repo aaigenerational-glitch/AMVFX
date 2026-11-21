@@ -21,11 +21,13 @@ Builds a relightable plate from an AMVFX job folder (the output of
   and the "Z-Depth Enable / Strength / Midlevel" inputs on the AMVFX_PBR
   group node itself, inside the same shader node space as the passes.
 
-* Scene planning (camera-from-plate, ground plane, depth-layer stage):
-  the add-on can also build a camera matched to the plate, a ground
-  plane at the plate's bottom edge, and a 2.5D parallax stage — the
+* Scene planning (camera-from-plate, ground plane, depth-layer stage,
+  key light): the add-on can also build a camera matched to the plate, a
+  ground plane at the plate's bottom edge, a 2.5D parallax stage — the
   plate split into depth bands on separate planes spaced along Z, so
-  editors can preview camera moves against the shot before committing.
+  editors can preview camera moves against the shot before committing —
+  and a Sun key light aimed from a chosen azimuth/elevation, with a
+  direction arrow showing where the light comes from.
 
 Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
 (or drop the amvfx_blender_export folder into your addons directory).
@@ -43,18 +45,22 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 5, 0),
+    "version": (0, 6, 0),
     "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
-                   "matched to the plate, a ground plane and a depth-layer "
-                   "parallax stage for planning moves and light direction.",
+                   "matched to the plate, a ground plane, a depth-layer "
+                   "parallax stage and a key light with a direction arrow "
+                   "for planning moves and light direction.",
     "category": "Material",
 }
 
 CAM_NAME = "AMVFX_Camera"
 GROUND_NAME = "AMVFX_Ground"
 GROUND_MAT_NAME = "AMVFX_Ground"
+KEY_LIGHT_NAME = "AMVFX_KeyLight"
+ARROW_NAME = "AMVFX_LightArrow"
+ARROW_MAT_NAME = "AMVFX_LightArrow"
 LAYER_PREFIX = "AMVFX_Layer"
 LAYER_MAT_PREFIX = "AMVFX_LayerMat"
 GROUP_NAME = "AMVFX_PBR"
@@ -237,6 +243,24 @@ class AMVFXProps(PropertyGroup):
         description="Total Z distance between the nearest and farthest "
                     "stage layers (Blender units)",
         default=1.5, min=0.2, max=5.0)
+    light_azimuth: FloatProperty(
+        name="Key Light Azimuth",
+        description="Compass angle of the key light around the plate: "
+                    "0 = straight in front (camera side), 90 = "
+                    "camera-right, 180 = behind, 270/315 = camera-left "
+                    "(the classic three-point key is 315)",
+        default=315.0, min=0.0, max=360.0)
+    light_elevation: FloatProperty(
+        name="Key Light Elevation",
+        description="How high the key light sits above the plate "
+                    "(the classic three-point key is ~45 deg). Capped "
+                    "below 90 so the light direction stays well-defined",
+        default=45.0, min=5.0, max=89.0)
+    light_strength: FloatProperty(
+        name="Key Light Strength",
+        description="Sun light energy for the key light "
+                    "(planning value, not a calibrated sun)",
+        default=3.0, min=0.1, max=10.0)
 
 
 # --------------------------------------------------------------------------
@@ -755,6 +779,93 @@ def build_depth_layers(context):
                   f"the plate framing).")
 
 
+def build_key_light(context):
+    """Light-direction overlay (roadmap camera-rig track, next stone
+    after the depth-layer stage): a Sun key light aimed at the plate
+    from the panel's azimuth/elevation, plus a cone arrow showing
+    where the light comes from.
+
+    * creates (or reuses) an AMVFX_KeyLight Sun light — a Sun is
+      directional, so its location does not affect the render (Blender
+      manual); it is placed out on the light side so the viewport gizmo
+      sits where the light comes from,
+    * the light shines along its local -Z, so it is aimed with
+      ``Vector(direction).to_track_quat('-Z', 'Y')``,
+    * creates (or reuses) an AMVFX_LightArrow cone between the light
+      and the plate, apex pointing along the light-travel direction,
+      in a bright yellow material so the direction reads in the
+      viewport at a glance,
+    * defaults are the classic three-point key: azimuth 315
+      (front-left, 45 deg off the camera axis) and elevation 45
+      (see docs/depth-3d-lighting-guide.md for the sources),
+    * re-running re-aims the same objects (no duplicates).
+
+    The direction math is the same as amvfx/lighting.py (the add-on
+    ships standalone, so the two formulas are duplicated here):
+    position = (sin(az)*cos(el), sin(el), cos(az)*cos(el)) with
+    azimuth 0 = straight in front of the plate (camera side, +Z),
+    increasing toward camera-right; travel direction = -position.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.light_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.light_elevation)))
+    pos = Vector((math.sin(az) * math.cos(el),
+                  math.sin(el),
+                  math.cos(az) * math.cos(el)))
+    direction = -pos  # the light travels from the light toward the subject
+
+    light_data = bpy.data.lights.get(KEY_LIGHT_NAME) or \
+        bpy.data.lights.new(KEY_LIGHT_NAME, "SUN")
+    light_data.energy = props.light_strength
+    obj = bpy.data.objects.get(KEY_LIGHT_NAME)
+    if obj is None:
+        obj = bpy.data.objects.new(KEY_LIGHT_NAME, light_data)
+        context.collection.objects.link(obj)
+    else:
+        obj.data = light_data
+    obj.location = pos * 5.0
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+
+    arrow = bpy.data.objects.get(ARROW_NAME)
+    if arrow is None:
+        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12,
+                                        radius2=0.0, depth=0.7,
+                                        location=tuple(pos * 2.2))
+        arrow = context.active_object
+        arrow.name = ARROW_NAME
+    arrow.location = pos * 2.2
+    arrow.rotation_mode = "QUATERNION"
+    # cone apex is +Z: aim +Z along the travel direction
+    arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
+    mat = bpy.data.materials.get(ARROW_MAT_NAME) or \
+        bpy.data.materials.new(ARROW_MAT_NAME)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = (1.0, 0.8, 0.1, 1.0)
+        rough = bsdf.inputs.get("Roughness")
+        if rough is not None:
+            rough.default_value = 0.5
+    if not arrow.data.materials:
+        arrow.data.materials.append(mat)
+    else:
+        arrow.data.materials[0] = mat
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (obj, f"Key light: {label}, {el_deg:.0f} deg above "
+                 f"(az {az_deg:.0f} deg), strength "
+                 f"{props.light_strength:.1f}.")
+
+
 # --------------------------------------------------------------------------
 # operators + panel
 # --------------------------------------------------------------------------
@@ -815,6 +926,20 @@ class AMVFX_OT_depth_layers(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_key_light(Operator):
+    bl_idname = "amvfx.add_key_light"
+    bl_label = "Add Key Light + Direction Arrow"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_key_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 class AMVFX_OT_compositor(Operator):
     bl_idname = "amvfx.add_exr_compositor"
     bl_label = "Add Multi-Layer EXR to Compositor"
@@ -863,6 +988,10 @@ class AMVFX_PT_panel(Panel):
         plan_box.operator("amvfx.add_depth_layers", icon="RENDERLAYERS")
         plan_box.prop(props, "depth_layers")
         plan_box.prop(props, "depth_spread")
+        plan_box.operator("amvfx.add_key_light", icon="LIGHT_SUN")
+        plan_box.prop(props, "light_azimuth")
+        plan_box.prop(props, "light_elevation")
+        plan_box.prop(props, "light_strength")
         box = layout.box()
         box.label(text="Z-Depth Displacement", icon="MOD_DISPLACE")
         box.prop(props, "z_depth_enabled")
@@ -879,7 +1008,7 @@ class AMVFX_PT_panel(Panel):
 
 classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
-           AMVFX_OT_compositor, AMVFX_PT_panel)
+           AMVFX_OT_key_light, AMVFX_OT_compositor, AMVFX_PT_panel)
 
 
 def register():

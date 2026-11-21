@@ -33,11 +33,16 @@ def format_job_note(manifest, out_dir):
     without digging through temp dirs."""
     note = (f"Profile: {manifest['profile']} - {manifest['frames']} frame(s) "
             f"at {manifest['resolution'][0]}x{manifest['resolution'][1]}. "
-            f"Passes: {', '.join(manifest['passes'])}. "
-            "ZIP contains PNG sequences"
-            + (", per-pass MP4s" if manifest["exports"]["mp4_per_pass"] else "")
-            + (" and multi-layer EXRs (Beeble-style layer names)."
-               if manifest["exports"]["multilayer_exr"] else "."))
+            f"Passes: {', '.join(manifest['passes'])}. ")
+    if manifest.get("alpha_backend") == "chroma":
+        # Chroma jobs key without a model and despill the source - worth
+        # naming in the summary so a user can tell at a glance why the
+        # alpha looks different from a BiRefNet job.
+        note += "Alpha: chroma key (green/blue screen, no model). "
+    note += ("ZIP contains PNG sequences"
+             + (", per-pass MP4s" if manifest["exports"]["mp4_per_pass"] else "")
+             + (" and multi-layer EXRs (Beeble-style layer names)."
+                if manifest["exports"]["multilayer_exr"] else "."))
     return note + f" Output folder: {out_dir}"
 
 

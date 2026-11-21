@@ -50,6 +50,28 @@ polarity, invert the depth layer first.
 3. Render in Cycles (displacement method switches to BOTH when
    Z-Depth is on) or Eevee for a quick preview.
 
+## Key light in one click (AMVFX add-on, v0.7.0)
+
+The panel's **Scene Planning** box has **Add Key Light + Direction
+Arrow**: it creates an `AMVFX_KeyLight` Sun light aimed at the plate
+from the azimuth/elevation you set, plus a yellow `AMVFX_LightArrow`
+cone floating between the light and the plate, apex pointing along
+the light's travel direction — so the key direction reads in the
+viewport before you render. Re-running re-aims the same objects.
+
+Defaults are the classic three-point key: **azimuth 315°**
+(front-left, 45° off the camera axis) and **elevation 45°** (45°
+above eye level). That double-45° position is the standard key
+placement in three-point lighting — three independent guides agree
+on it (see Sources). Swing the azimuth toward 90° for a hard
+camera-right side light, or toward 0°/180° for flat frontal or
+back/rim light; raise the elevation toward 80°+ for a steep top
+light. Two honest limits: a Sun's **location** does not affect the
+render (Blender manual — only its rotation sets the direction, which
+is why the arrow matters), and its strength here is a planning value
+(3.0 default), not a calibrated sun — the manual's physical clear-sky
+value is ~1000 W/m², far brighter than a planning light needs to be.
+
 ## Placing the light with the normal pass
 
 The **normal** pass encodes which way each surface faces (red = X,
@@ -74,3 +96,15 @@ BSDF shades it for you.
 - Adobe, "3D depth data extraction" — 3D Channel Extract depth maps,
   Depth of Field / Fog 3D reference depth directly.
   https://helpx.adobe.com/after-effects/desktop/work-with-3d-composition/work-with-3d-scene-depth-data/3d-depth-data-extraction.html
+- Blender manual, "Light Objects" — a Sun light provides constant
+  directional light; its direction is changed by rotating it, and its
+  location does not affect the rendered result; physical sun strengths
+  (clear sky ~1000 W/m²).
+  https://docs.blender.org/manual/en/latest/render/lights/light_object.html
+- Three-point lighting key placement (45° off the camera axis, ~45°
+  above eye level, commonly camera-left) — three guides agree:
+  Fiat Lux, "Three-Point Lighting Explained"
+  https://www.thefiatlux.com/three-point-lighting/ ; JML Tech Studios,
+  "Three Point Lighting Setup"
+  https://www.jmltechstudios.com/blog/three-point-lighting-guide ;
+  Videomaker, "Three-point lighting" (same 45°/45° placement).
