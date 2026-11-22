@@ -72,6 +72,43 @@ is why the arrow matters), and its strength here is a planning value
 (3.0 default), not a calibrated sun — the manual's physical clear-sky
 value is ~1000 W/m², far brighter than a planning light needs to be.
 
+## Motion paths in one click (AMVFX add-on, v0.8.0)
+
+The panel's **Scene Planning** box has **Add Motion Path**: it draws
+the camera move on the stage as an `AMVFX_MotionPath` curve with one
+`AMVFX_Path_NN` empty per sampled step, every empty aimed at the
+plate centre — so a move can be planned and previewed before a single
+keyframe is set. Re-running replaces the path (no duplicates). Three
+travel moves, matching the definitions the camera-move guides agree
+on (see Sources):
+
+- **Dolly-in (push-in)** — the camera travels straight toward the
+  plate, ending `Length` units closer. The subject grows in frame and
+  the background grows more slowly, so near/far parallax changes —
+  that is what makes it a dolly and not a zoom (a zoom changes the
+  lens, the camera never moves, and the background simply magnifies).
+  The guides agree the push-in is the workhorse move: realisation,
+  rising pressure. Length must stay shorter than the camera distance
+  — the add-on refuses a path that would pass through the plate.
+- **Arc (orbit)** — the camera circles the plate at a constant
+  distance, sweeping `Arc` degrees (default 60°) from camera-right
+  toward camera-left, staying aimed at the plate the whole way: the
+  subject stays centred while the background sweeps across. Use it
+  for big moments and decisions, the guides' orbit rule.
+- **Truck (lateral slide)** — the camera slides sideways parallel to
+  the plate at a fixed depth, `Length` wide. The tracking move for
+  walking scenes and scanning a place.
+
+Defaults: 6 steps, length 1.5 units, arc 60°, starting from the
+AMVFX camera's distance (or 3.0 units if no camera is built yet).
+One move per shot is the guides' shared rule — a path that tries to
+dolly *and* arc at once reads as a camera wandering. Honest limit:
+this is a **planning overlay, not animation yet** — the camera is not
+keyframed to the path (that is the next stone: a Follow Path
+constraint with keyframed evaluation time). Until then, use the
+empties as framing checkpoints: put the camera at step 00, check the
+framing, then at the last step, and keyframe between them by hand.
+
 ## Placing the light with the normal pass
 
 The **normal** pass encodes which way each surface faces (red = X,
@@ -108,3 +145,22 @@ BSDF shades it for you.
   "Three Point Lighting Setup"
   https://www.jmltechstudios.com/blog/three-point-lighting-guide ;
   Videomaker, "Three-point lighting" (same 45°/45° placement).
+- Camera-move definitions (dolly-in = physical travel toward the
+  subject with real parallax, not a zoom; arc/orbit = constant-distance
+  circle, subject centred; truck = lateral slide; pan/tilt = rotations
+  on the spot; one move per shot) — four guides agree: invideo,
+  "Camera moves" https://invideo.io/ai/camera-moves/ ; vidpros,
+  "Camera Movements Every Video Creator Should Master"
+  https://vidpros.com/camera-movements/ ; Quiet Bands, "Camera moves
+  for AI video" https://quietbands.com/studio/learn/camera-moves/ ;
+  Visual AI Club, "Camera Movements for AI Video: Dolly, Pan, Orbit
+  and Crane" https://visualaiclub.com/guides/camera-movements-for-ai-video
+- Blender 5.2 LTS release notes (13 Jul 2026, latest 5.2.4) — Python
+  API additions are in the new Curves geometry (`reorder_curves`,
+  `set_types`); the legacy curve-datablock API (`bpy.data.curves.new`
+  + POLY splines) the motion path uses is unchanged.
+  https://developer.blender.org/docs/release_notes/5.2/
+- Gradio 6.32.0 (12 Nov 2026) still the latest stable (7.0.0.dev0 is
+  a pre-release); installed 6.31.0. 6.32.0 adds CLI extensions, console
+  forwarding and MCP auth — nothing AMVFX-relevant, no bump.
+  https://gradio.app/changelog

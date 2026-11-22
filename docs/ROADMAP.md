@@ -128,9 +128,9 @@ Each daily run aims for a **release bundle**, in this shape:
 | Motion vectors pass | Optical-flow MVs for post motion blur | RAFT flow | Useful in Nuke/AE; niche audience |
 | Frame interpolation | Slow-motion / fps conversion of passes | RIFE | Must interpolate all passes consistently |
 | Face / body tracking | Landmarks + segmentation for characters | MediaPipe | Different audience (VTuber/mocap); scope risk |
-| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Next stone: motion-path overlay (camera/subject path empties on the stage) |
+| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Next stone: animate the AMVFX camera along the path (Follow Path constraint + keyframed evaluation time) |
 | 3D diorama / parallax stage | Plate split into depth layers on a mini 3D stage to preview camera moves, parallax and light direction before committing | Existing depth/alpha passes; Blender planes or an in-app 3D preview | Part of the conceptual camera/diorama track (2026-11-16); research + small prototypes first. First stone SHIPPED 2026-11-20 (v0.6.0): Blender depth-layer stage (see camera-rig row). Research 2026-11-20 (mouzeclick, olaf-motion, actionvfx — agree): the standard 2.5D workflow is 3–5 layers spaced on Z, pushed layers rescaled by the distance ratio (twice as far = 200%), camera animated, layers still; depth-map + Displacement Map is the faster alternative but stretches edges when pushed |
-| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Next: motion-path overlay |
+| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Next: animate the camera along the path (Follow Path constraint) |
 | Depth-map 3D lighting guide | Show editors how to turn the depth pass into real 3D geometry (AE displacement / Blender displacement, both already in AMVFX) and throw a point light at it, so a flat clip can be relit in 3D | Existing depth pass + Blender add-on displacement | Research 2026-11-17: AMV tutorials already teach this exact move with generated depth maps ("3D Lighting with Depth Maps in After Effects", amvtutorial.com) and AE 2025+ native 3D camera/spotlight setups; a worked guide + preset fits the scene-planning track — docs-sized, not a new model. DONE 2026-11-19 (v0.5.0): docs/depth-3d-lighting-guide.md (AE Displacement Map + 3D layer + Point light; Blender Z-Depth + light + ground plane; normal-pass light-direction tip). Sources re-verified 2026-11-19: amvtutorial listing + two Adobe helpx pages. |
 
 ### Vision / long-term reference (not a build item)
@@ -170,6 +170,35 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-11-22 (v0.8.0)** - **Blender add-on: motion-path overlay**
+  (camera-rig track, fifth stone): new `amvfx.add_motion_path` operator +
+  "Scene Planning" panel props (`path_type` dolly-in / arc / truck,
+  `path_steps` 3–12, `path_length`, `path_arc`): an `AMVFX_MotionPath`
+  3D POLY curve through the sampled camera positions (thin bevel so it
+  reads in the viewport) plus one `AMVFX_Path_NN` PLAIN_AXES empty per
+  step, every empty aimed at the plate centre with
+  `to_track_quat('-Z', 'Y')`; start distance is the AMVFX camera's
+  when built, else the same 3.0-unit framing fallback as the depth
+  layers; a dolly-in longer than the camera distance is refused with
+  an error, not silently clamped; re-run replaces the path (no
+  duplicates); add-on version (0, 8, 0); sampling math in pure
+  `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test
+  extended in `tests/test_blender_addon.py` — not runnable on the dev
+  VM, which has no Blender binary. **Bug fix: add-on version was stale**
+  — `bl_info` still said (0, 6, 0) after the v0.7.0 release; now
+  (0, 8, 0), matching the app. **UI: app header names the Blender
+  scene-planning tools** (camera / ground / layers / key light /
+  motion path) so a new user finds them. **Docs: motion-path section**
+  in `docs/depth-3d-lighting-guide.md` + README Scene Planning line.
+  Research 2026-11-22: camera-move definitions cross-checked across
+  four guides (invideo, vidpros, Quiet Bands, Visual AI Club — agree:
+  dolly-in is physical travel with parallax, not a zoom; arc is a
+  constant-distance circle, subject centred; truck is a lateral slide;
+  pan/tilt are rotations on the spot; one move per shot); Blender 5.2
+  LTS (13 Jul 2026, latest 5.2.4) adds Curves-geometry API only — the
+  legacy curve-datablock API the path uses is unchanged; Gradio 6.32.0
+  (12 Nov) still latest stable — installed 6.31.0, no AMVFX-relevant
+  change, no bump.
 - **2026-11-21 (v0.7.0)** - **Blender add-on: light-direction overlay**
   (camera-rig track, fourth stone): new `amvfx.add_key_light` operator +
   "Scene Planning" panel props (`light_azimuth` 0–360, `light_elevation`

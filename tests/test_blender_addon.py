@@ -228,5 +228,69 @@ assert all(abs(a - b) < 1e-6 for a, b in zip(d2, exp2)), d2
 print("KEY LIGHT:", light.name, "| dir =",
       tuple(round(v, 3) for v in d2), "| arrow =", arrow.name)
 
+# ---- motion path (v0.8.0) ------------------------------------------------
+props.path_type = "DOLLY_IN"
+props.path_steps = 6
+props.path_length = 1.5
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+curve = bpy.data.objects.get("AMVFX_MotionPath")
+assert curve is not None and curve.type == "CURVE", "no AMVFX_MotionPath"
+assert len(curve.data.splines) == 1, curve.data.splines
+spline = curve.data.splines[0]
+assert spline.type == "POLY", spline.type
+assert len(spline.points) == props.path_steps, len(spline.points)
+# dolly-in: on the Z axis, camera distance shrinking toward the plate
+pts = [tuple(p.co[:3]) for p in spline.points]
+assert all(abs(p[0]) < 1e-6 and abs(p[1]) < 1e-6 for p in pts), pts
+zs = [p[2] for p in pts]
+assert all(zs[i] > zs[i + 1] for i in range(len(zs) - 1)), zs
+assert abs(zs[0] - cam.location.z) < 1e-6, (zs[0], cam.location)
+empties = sorted((o for o in bpy.data.objects
+                  if o.name.startswith("AMVFX_Path_")),
+                 key=lambda o: o.name)
+assert len(empties) == props.path_steps, [o.name for o in empties]
+assert all(o.type == "EMPTY" for o in empties)
+# every empty sits on the curve and looks at the plate centre:
+# rotation_quaternion @ (0,0,-1) is the unit vector toward the origin
+import mathutils
+for o, p in zip(empties, pts):
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(o.location, p)), (o.name, o.location, p)
+    d = o.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+    exp = tuple(-v / math.sqrt(sum(v * v for v in p)) for v in p)
+    assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), (o.name, d)
+# re-running reuses the path (no duplicates)
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_MotionPath"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_Path_")]) == props.path_steps
+# arc: constant radius from the plate centre, right -> left
+props.path_type = "ARC"
+props.path_arc = 60.0
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+curve = bpy.data.objects["AMVFX_MotionPath"]
+pts = [tuple(p.co[:3]) for p in curve.data.splines[0].points]
+radii = [math.sqrt(sum(v * v for v in p)) for p in pts]
+assert all(abs(r - radii[0]) < 1e-6 for r in radii), radii
+assert pts[0][0] > 0.0 and pts[-1][0] < 0.0, pts
+# truck: lateral slide at a fixed depth
+props.path_type = "TRUCK"
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+curve = bpy.data.objects["AMVFX_MotionPath"]
+pts = [tuple(p.co[:3]) for p in curve.data.splines[0].points]
+assert all(abs(p[2] - pts[0][2]) < 1e-6 for p in pts), pts
+assert pts[0][0] < 0.0 < pts[-1][0], pts
+# dolly-in longer than the camera distance is refused, not clamped
+props.path_type = "DOLLY_IN"
+props.path_length = 99.0
+res = bpy.ops.amvfx.add_motion_path()
+assert "CANCELLED" in res, res
+print("MOTION PATH:", curve.name, "| dolly/arc/truck verified")
+
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.environ.get("TMPDIR", "/tmp"), "amvfx_blender_test.blend"))
 print("AMVFX BLENDER ADDON TEST: ALL PASS")

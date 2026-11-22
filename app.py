@@ -97,7 +97,11 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         "normals and the derived specular F0 pass.\n\n"
         "Alpha source: **BiRefNet** AI matte by default, or **Chroma key** for "
         "footage shot on a green/blue screen — classic RGB-distance keying, "
-        "no model, with despill on the edges.")
+        "no model, with despill on the edges.\n\n"
+        "Scene planning: the Blender add-on builds a camera, ground plane, "
+        "depth-layer stage, key light and motion path (dolly-in / arc / "
+        "truck) from a job folder, so moves and light direction can be "
+        "previewed before any keyframes are set.")
     with gr.Row():
         inp = gr.File(label="Image or video", file_types=["image", "video"])
         with gr.Column():

@@ -22,12 +22,15 @@ Builds a relightable plate from an AMVFX job folder (the output of
   group node itself, inside the same shader node space as the passes.
 
 * Scene planning (camera-from-plate, ground plane, depth-layer stage,
-  key light): the add-on can also build a camera matched to the plate, a
-  ground plane at the plate's bottom edge, a 2.5D parallax stage — the
-  plate split into depth bands on separate planes spaced along Z, so
-  editors can preview camera moves against the shot before committing —
-  and a Sun key light aimed from a chosen azimuth/elevation, with a
-  direction arrow showing where the light comes from.
+  key light, motion path): the add-on can also build a camera matched
+  to the plate, a ground plane at the plate's bottom edge, a 2.5D
+  parallax stage — the plate split into depth bands on separate planes
+  spaced along Z, so editors can preview camera moves against the shot
+  before committing — a Sun key light aimed from a chosen
+  azimuth/elevation, with a direction arrow showing where the light
+  comes from, and a motion path (dolly-in / arc / truck) as a curve
+  with empties at each step, all aimed at the plate, so a move can be
+  planned and previewed before any keyframes are set.
 
 Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
 (or drop the amvfx_blender_export folder into your addons directory).
@@ -38,20 +41,21 @@ import json
 import os
 
 import bpy
-from bpy.props import (BoolProperty, FloatProperty, IntProperty,
-                       PointerProperty, StringProperty)
+from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
+                       IntProperty, PointerProperty, StringProperty)
 from bpy.types import Operator, Panel, PropertyGroup
 
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 6, 0),
+    "version": (0, 8, 0),
     "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
                    "matched to the plate, a ground plane, a depth-layer "
-                   "parallax stage and a key light with a direction arrow "
-                   "for planning moves and light direction.",
+                   "parallax stage, a key light with a direction arrow "
+                   "and a motion path for planning moves and light "
+                   "direction.",
     "category": "Material",
 }
 
@@ -63,6 +67,8 @@ ARROW_NAME = "AMVFX_LightArrow"
 ARROW_MAT_NAME = "AMVFX_LightArrow"
 LAYER_PREFIX = "AMVFX_Layer"
 LAYER_MAT_PREFIX = "AMVFX_LayerMat"
+PATH_NAME = "AMVFX_MotionPath"
+PATH_EMPTY_PREFIX = "AMVFX_Path"
 GROUP_NAME = "AMVFX_PBR"
 MAT_NAME = "AMVFX_Plate"
 OBJ_NAME = "AMVFX_Plate"
@@ -261,6 +267,36 @@ class AMVFXProps(PropertyGroup):
         description="Sun light energy for the key light "
                     "(planning value, not a calibrated sun)",
         default=3.0, min=0.1, max=10.0)
+    path_type: EnumProperty(
+        name="Motion Path Type",
+        description="Camera move to preview on the stage: dolly-in "
+                    "travels straight toward the plate, arc circles it "
+                    "at a constant distance, truck slides sideways "
+                    "parallel to it (pan/tilt are rotations on the "
+                    "spot, not travel, so they are not path types)",
+        items=[("DOLLY_IN", "Dolly-in (push-in)",
+                "Straight toward the plate - the classic push-in"),
+               ("ARC", "Arc (orbit)",
+                "Circle around the plate at a constant distance"),
+               ("TRUCK", "Truck (lateral slide)",
+                "Slide sideways parallel to the plate")],
+        default="DOLLY_IN")
+    path_steps: IntProperty(
+        name="Motion Path Steps",
+        description="How many camera positions the path samples "
+                    "(endpoints included - one empty per step)",
+        default=6, min=3, max=12)
+    path_length: FloatProperty(
+        name="Motion Path Length",
+        description="How far the camera travels: dolly-in distance "
+                    "toward the plate, truck slide width (Blender units)",
+        default=1.5, min=0.1, max=5.0)
+    path_arc: FloatProperty(
+        name="Motion Path Arc",
+        description="Arc sweep in degrees (arc paths only): the camera "
+                    "starts arc/2 to the right of centre and ends "
+                    "arc/2 to the left",
+        default=60.0, min=1.0, max=180.0)
 
 
 # --------------------------------------------------------------------------
@@ -866,6 +902,103 @@ def build_key_light(context):
                  f"{props.light_strength:.1f}.")
 
 
+def _clear_motion_path():
+    """Remove an earlier AMVFX motion path (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == PATH_NAME or \
+                obj.name.startswith(PATH_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_motion_path(context):
+    """Motion-path overlay (roadmap camera-rig track, next stone after
+    the key light): a camera move drawn on the stage as a curve with
+    one empty per sampled step, every empty aimed at the plate centre,
+    so editors can preview a dolly-in, arc or truck before setting a
+    single keyframe — and later parent the AMVFX camera to the path.
+
+    * start distance is the AMVFX camera's if it exists, else the same
+      3.0-unit framing distance build_camera() computes for a default
+      lens (the depth-layer stage uses the same fallback),
+    * dolly-in travels straight along -Z toward the plate, arc sweeps a
+      circle around the plate at a constant radius, truck slides
+      sideways parallel to the plate — the three travel moves the
+      camera-move guides agree on (see docs/depth-3d-lighting-guide.md);
+      pan/tilt are rotations on the spot, not travel, so they are not
+      path types,
+    * the curve is a 3D POLY spline through the sampled points with a
+      thin bevel so it reads in the viewport; the empties are
+      PLAIN_AXES, aimed with ``to_track_quat('-Z', 'Y')`` — the same
+      idiom as the key-light arrow,
+    * re-running clears the old path first (no duplicates).
+
+    The sampling math is the same as amvfx/motion_path.py (the add-on
+    ships standalone, so the two formulas are duplicated here, as with
+    the key light in amvfx/lighting.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    cam = bpy.data.objects.get(CAM_NAME)
+    start = float(cam.location.z) if cam is not None \
+        and cam.location.z > 0.5 else 3.0
+    steps = max(3, props.path_steps)
+    length = max(0.1, props.path_length)
+    arc_deg = max(1.0, min(180.0, props.path_arc))
+    ptype = props.path_type
+
+    if ptype == "DOLLY_IN" and length >= start:
+        return None, ("Dolly-in length must be less than the camera "
+                      f"distance ({length:.1f} vs {start:.1f}) - shorten "
+                      "the path or move the camera out first.")
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        if ptype == "DOLLY_IN":
+            pts.append((0.0, 0.0, start - length * t))
+        elif ptype == "ARC":
+            ang = math.radians(arc_deg / 2.0 * (1.0 - 2.0 * t))
+            pts.append((start * math.sin(ang), 0.0,
+                        start * math.cos(ang)))
+        else:  # TRUCK
+            pts.append((-length / 2.0 + length * t, 0.0, start))
+
+    _clear_motion_path()
+    curve_data = bpy.data.curves.new(PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    made = []
+    for i, p in enumerate(pts):
+        name = f"{PATH_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+        made.append(empty)
+    label = {"DOLLY_IN": "dolly-in", "ARC": "arc",
+             "TRUCK": "truck"}.get(ptype, ptype)
+    return (made, f"Motion path: {label}, {steps} steps from "
+                  f"{start:.2f} units out (curve + {steps} empties, "
+                  f"all aimed at the plate).")
+
+
 # --------------------------------------------------------------------------
 # operators + panel
 # --------------------------------------------------------------------------
@@ -940,6 +1073,20 @@ class AMVFX_OT_key_light(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_motion_path(Operator):
+    bl_idname = "amvfx.add_motion_path"
+    bl_label = "Add Motion Path"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_motion_path(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 class AMVFX_OT_compositor(Operator):
     bl_idname = "amvfx.add_exr_compositor"
     bl_label = "Add Multi-Layer EXR to Compositor"
@@ -992,6 +1139,11 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "light_azimuth")
         plan_box.prop(props, "light_elevation")
         plan_box.prop(props, "light_strength")
+        plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
+        plan_box.prop(props, "path_type")
+        plan_box.prop(props, "path_steps")
+        plan_box.prop(props, "path_length")
+        plan_box.prop(props, "path_arc")
         box = layout.box()
         box.label(text="Z-Depth Displacement", icon="MOD_DISPLACE")
         box.prop(props, "z_depth_enabled")
@@ -1008,7 +1160,8 @@ class AMVFX_PT_panel(Panel):
 
 classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
-           AMVFX_OT_key_light, AMVFX_OT_compositor, AMVFX_PT_panel)
+           AMVFX_OT_key_light, AMVFX_OT_motion_path, AMVFX_OT_compositor,
+           AMVFX_PT_panel)
 
 
 def register():
