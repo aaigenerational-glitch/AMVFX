@@ -128,9 +128,9 @@ Each daily run aims for a **release bundle**, in this shape:
 | Motion vectors pass | Optical-flow MVs for post motion blur | RAFT flow | Useful in Nuke/AE; niche audience |
 | Frame interpolation | Slow-motion / fps conversion of passes | RIFE | Must interpolate all passes consistently |
 | Face / body tracking | Landmarks + segmentation for characters | MediaPipe | Different audience (VTuber/mocap); scope risk |
-| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Next stone: animate the AMVFX camera along the path (Follow Path constraint + keyframed evaluation time) |
+| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Sixth stone SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path constraint + Locked Track aim at the plate centre + keyframed Evaluation Time, LINEAR, 48 frames from frame 1 by default; pure math in `amvfx/path_animation.py` + `tests/test_path_animation.py`, headless test extended). Seventh stone SHIPPED 2026-11-24 (v0.10.0): subject path (AMVFX_SubjectPath curve + AMVFX_Subject_NN markers in the plate plane, walk / rise / circle, each marker facing its direction of travel; pure math in `amvfx/subject_path.py` + `tests/test_subject_path.py`, headless test extended). Eighth stone SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker `AMVFX_Subject_00` driven along AMVFX_SubjectPath with Follow Path, curve-follow ON so its Y axis rides the travel direction, Evaluation Time keyframed 0 -> frames LINEAR; pure math in `amvfx/subject_animation.py` + `tests/test_subject_animation.py`, headless test extended). Ninth stone SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (AMVFX_LightPath curve + AMVFX_LightArc_NN empties, Follow Path curve-follow off + Damped Track -Z aim at the plate centre — Damped Track, not Locked Track, because the arc leaves the y=0 plane — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the panel elevation by default; pure math in `amvfx/light_animation.py` + `tests/test_light_animation.py`, headless test extended). Next stone: a fill light on its own arc — the second half of the three-point rig, moving against the key |
 | 3D diorama / parallax stage | Plate split into depth layers on a mini 3D stage to preview camera moves, parallax and light direction before committing | Existing depth/alpha passes; Blender planes or an in-app 3D preview | Part of the conceptual camera/diorama track (2026-11-16); research + small prototypes first. First stone SHIPPED 2026-11-20 (v0.6.0): Blender depth-layer stage (see camera-rig row). Research 2026-11-20 (mouzeclick, olaf-motion, actionvfx — agree): the standard 2.5D workflow is 3–5 layers spaced on Z, pushed layers rescaled by the distance ratio (twice as far = 200%), camera animated, layers still; depth-map + Displacement Map is the faster alternative but stretches edges when pushed |
-| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Next: animate the camera along the path (Follow Path constraint) |
+| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Third step SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path + Locked Track aim + keyframed Evaluation Time, LINEAR). Fourth step SHIPPED 2026-11-24 (v0.10.0): subject path (curve + markers in the plate plane, walk / rise / circle, markers facing travel direction — the actor half of blocking, planned against the camera path). Fifth step SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker 00 driven along the subject path with Follow Path, curve-follow on, Evaluation Time 0 -> frames LINEAR — the actor's move plays in the timeline against the camera's). Sixth step SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (arc curve + step empties, Follow Path + Damped Track aim at the plate — the light's move against the subject's and the camera's, so the key direction travels mid-shot). Next: a fill light on its own arc |
 | Depth-map 3D lighting guide | Show editors how to turn the depth pass into real 3D geometry (AE displacement / Blender displacement, both already in AMVFX) and throw a point light at it, so a flat clip can be relit in 3D | Existing depth pass + Blender add-on displacement | Research 2026-11-17: AMV tutorials already teach this exact move with generated depth maps ("3D Lighting with Depth Maps in After Effects", amvtutorial.com) and AE 2025+ native 3D camera/spotlight setups; a worked guide + preset fits the scene-planning track — docs-sized, not a new model. DONE 2026-11-19 (v0.5.0): docs/depth-3d-lighting-guide.md (AE Displacement Map + 3D layer + Point light; Blender Z-Depth + light + ground plane; normal-pass light-direction tip). Sources re-verified 2026-11-19: amvtutorial listing + two Adobe helpx pages. |
 
 ### Vision / long-term reference (not a build item)
@@ -170,6 +170,176 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-11-26 (v0.12.0)** - **Blender add-on: animate the key light
+  along an arc** (camera-rig track, ninth stone): new
+  `amvfx.animate_key_light_on_arc` operator + "Scene Planning" panel
+  props (`light_arc` 60 default, `light_frames` 48 default,
+  `light_start_frame` 1 default): an `AMVFX_LightPath` curve through
+  the sampled arc (centred on the panel azimuth at the panel
+  elevation, radius 5.0 — where the static key sits — sweeping from
+  camera-right toward camera-left) plus one `AMVFX_LightArc_NN`
+  empty per step, each aimed at the plate centre, so the sweep reads
+  in the viewport before anything plays; the `AMVFX_KeyLight` Sun is
+  driven along it with a Follow Path constraint (curve-follow off)
+  and a Damped Track constraint (track -Z) aimed at the shared
+  `AMVFX_PlateTarget` — Damped Track, not Locked Track, because the
+  arc leaves the y=0 plane the camera paths live in and a lock-Y
+  track could never aim down at the plate (verified in the official
+  Blender manual: Damped Track points one local axis at the target
+  with a pure swing rotation, from any position; a Sun's roll is
+  irrelevant); the curve's Evaluation Time is keyframed 0 at the
+  start frame and `frames` at the end frame, both LINEAR for
+  constant speed — the same ramp as the camera and subject moves, so
+  the three stay in step at equal frame counts; the light's location
+  is zeroed first (Follow Path offset rule); the direction arrow
+  stays where Add Key Light put it — it marks the sweep centre, not
+  the light's current position; missing key light is refused in
+  plain language, re-running rebuilds the arc and replaces the
+  constraints and keys (no duplicates); add-on version (0, 12, 0);
+  arc sampling + keyframe math in pure `amvfx/light_animation.py`
+  (delegates to `amvfx/path_animation.py` so the ramps cannot drift)
+  + `tests/test_light_animation.py`, headless test extended in
+  `tests/test_blender_addon.py` — not runnable on the dev VM, which
+  has no Blender binary. **Bug fix: rebuilding a motion or subject
+  path no longer strands a live animation** — the camera's Follow
+  Path constraint used to be left pointing at the deleted curve
+  (red, dead) and marker 00's constraint died with the deleted
+  marker; a rebuild now re-points the camera's constraint at the new
+  curve (or re-makes marker 00's constraint on the new marker) and
+  re-keys the new curve with the same frame count and start frame
+  (new shared `_key_path_animation` helper), with headless
+  regression checks for both. **UI: app header names the key-light
+  animation** alongside the other scene-planning tools. **Docs:
+  key-light-animation section** in
+  `docs/depth-3d-lighting-guide.md` (retires the "light direction is
+  static" limit) + README Scene Planning line. Research 2026-11-26:
+  Blender 5.3 released 10 Nov 2026 (official release notes +
+  alternativeto/Linux Journal/3DArt agree — Gaussian Splats, DLSS
+  4.5 denoiser, Principled dispersion, EEVEE Material Lighting
+  nodes, Vulkan default) with no API change affecting the add-on;
+  Gradio 6.32.0 (12 Nov) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.32.0` pin stands; Damped Track
+  semantics verified in the official Blender 4.4 manual (page
+  fetched and read); moving-key motivation cross-checked across
+  three guides (screenweaver, dfirentals, filmdaft — agree: light
+  that changes mid-scene, e.g. passing headlights sweeping a face,
+  is motivated lighting).
+- **2026-11-25 (v0.11.0)** - **Blender add-on: animate the subject
+  along its subject path** (camera-rig track, eighth stone): new
+  `amvfx.animate_subject_on_path` operator + "Scene Planning" panel
+  props (`subject_frames` 48 default, `subject_start_frame` 1
+  default): the first marker `AMVFX_Subject_00` is driven along the
+  `AMVFX_SubjectPath` curve with a Follow Path constraint — the
+  subject's cross now plays in the timeline against the camera's move
+  on the same stage, while the other markers stay where they were
+  sampled as blocking reference; the constraint uses Follow Curve ON
+  (the subject has no aim target — it faces where it travels, unlike
+  the camera, which uses curve-follow off + a Locked Track aim at the
+  plate) and the marker's rotation is cleared to identity first, so
+  its Y axis rides the travel direction per the manual's rule; the
+  marker's location is zeroed first (Follow Path offset rule); the
+  curve becomes a path (`use_path`, `path_duration` = frames) and its
+  Evaluation Time is keyframed 0 at the start frame and `frames` at
+  the end frame, both LINEAR for constant speed — the same ramp as
+  the camera move, so the two stay in step with equal frame counts;
+  missing path or marker are refused in plain language, re-running
+  replaces the constraint and re-keys (no duplicates); add-on version
+  (0, 11, 0); keyframe math in pure `amvfx/subject_animation.py`
+  (delegates to `amvfx/path_animation.py` so the ramps cannot drift)
+  + `tests/test_subject_animation.py`, headless test extended in
+  `tests/test_blender_addon.py` — not runnable on the dev VM, which
+  has no Blender binary. **Bug fix: Blender Export zip shipped a
+  stale `__pycache__`** — the distributed zip contained
+  `amvfx_blender_export/__pycache__/__init__.cpython-312.pyc`; new
+  `Blender Export/build_zip.py` rebuilds it from source files only
+  and the zip is rebuilt clean (verified byte-identical to the
+  current add-on source). Note: the zip is gitignored by design
+  (`*.zip`) and the snapshot push is text-only, so the zip is a local
+  distribution artifact — the tracked source folder is the GitHub
+  copy, and the root README no longer links the zip as if it were in
+  git. **UI: app header names the subject animation** alongside the
+  other scene-planning tools. **Docs: subject-animation section** in
+  `docs/depth-3d-lighting-guide.md` (retires the "marker does not move
+  yet" limit) + README Scene Planning line + Blender Export README
+  verification line. Research 2026-11-25: Blender 5.3 released 10
+  Nov 2026 (Gaussian Splats, DLSS denoiser, Principled dispersion,
+  EEVEE Material Lighting nodes, Vulkan default — regular release,
+  not LTS) with no API change affecting the add-on; Gradio 6.32.0
+  (12 Nov) still the latest stable (7.0.0.dev0 is a pre-release), so
+  the `gradio>=6.32.0` pin stands; Follow Path curve-follow semantics
+  verified in the official Blender manual (owner location is an
+  offset — clear it; with Follow Curve the Y axis aligns with the
+  curve direction from the rest state — clear the rotation).
+- **2026-11-24 (v0.10.0)** - **Blender add-on: subject path overlay**
+  (camera-rig track, seventh stone): new `amvfx.add_subject_path`
+  operator + "Scene Planning" panel props (`subject_path_type`
+  walk / rise / circle, `subject_path_steps` 3–12, `subject_path_span`
+  1.6 default, `subject_path_depth` 0.25 default): an
+  `AMVFX_SubjectPath` curve in the plate plane with one
+  `AMVFX_Subject_NN` marker empty per step, each marker aimed along
+  the direction the subject travels at that step (walk crosses left
+  to right, rise climbs bottom to top, circle turns in place with a
+  cyclic spline and no duplicated closing point); re-run replaces the
+  path (no duplicates); add-on version (0, 10, 0); sampling + travel
+  math in pure `amvfx/subject_path.py` + `tests/test_subject_path.py`,
+  headless test extended in `tests/test_blender_addon.py` — not
+  runnable on the dev VM, which has no Blender binary. **Bug fix:
+  motion-path start distance reset after camera animation** — Animate
+  Camera zeroes the camera location (Follow Path offset rule), and
+  Add Motion Path then fell back to 3.0, silently rebuilding the move
+  from a different distance than the one just animated; it now prefers
+  the existing path curve's greatest Z when the camera sits at the
+  origin (exact for dolly-in/truck, within ~0.5% for arc), with a
+  headless regression test. **Docs: Blender Export README
+  Verification section** rewritten — it was a 2026-10-30 snapshot
+  naming only the original plate checks; it now lists the full
+  headless coverage. **UI: app header names the subject path**;
+  **Docs: subject-path section** in
+  `docs/depth-3d-lighting-guide.md` + README Scene Planning line.
+  Research 2026-11-24: blocking cross-checked across four guides
+  (FilmDaft, academy.filmfreebies, storyboardart, toolsforfilm —
+  agree: blocking is actor + camera positions and movements planned
+  together before shooting; actor blocking is the path each person
+  walks and where they stop; light placement ties to blocking) —
+  this grounds the subject path as the actor half of blocking;
+  Blender 5.3 released 10 Nov 2026 (Gaussian Splats, DLSS denoiser,
+  Principled dispersion, EEVEE Material Lighting nodes, Vulkan
+  default) with no API change affecting the add-on; Gradio 6.32.0
+  (12 Nov) still the latest stable (7.0.0.dev0 is a pre-release), so
+  the `gradio>=6.32.0` pin stands.
+- **2026-11-23 (v0.9.0)** - **Blender add-on: animate the camera
+  along the motion path** (camera-rig track, sixth stone): new
+  `amvfx.animate_camera_on_path` operator + "Scene Planning" panel
+  props (`path_frames` 48 default, `path_start_frame` 1 default): a
+  Follow Path constraint puts the AMVFX camera on the
+  `AMVFX_MotionPath` curve (curve-follow off) and a Locked Track
+  constraint (track -Z, lock Y) aims it at a new `AMVFX_PlateTarget`
+  empty at the plate centre — the manual's flying-camera recipe; the
+  curve becomes a path (`use_path`, `path_duration` = frames) and its
+  Evaluation Time is keyframed 0 at the start frame and `frames` at
+  the end frame, both LINEAR for constant speed; the camera's own
+  location is zeroed first (Follow Path treats it as an offset);
+  missing camera/path are refused in plain language, re-running
+  replaces the constraints and re-keys (no duplicates); add-on
+  version (0, 9, 0); keyframe math in pure `amvfx/path_animation.py`
+  + `tests/test_path_animation.py`, headless test extended in
+  `tests/test_blender_addon.py` — not runnable on the dev VM, which
+  has no Blender binary. **Security fix: Gradio >= 6.32.0** —
+  CVE-2026-134825 (auth bypass in gradio/history.py, forged Host:
+  localhost, affects <=6.31.99, disclosed 2026-11-22) is fixed in
+  6.32.0; pinned `gradio>=6.32.0` in both requirements files and the
+  repo venv upgraded 6.31.0 -> 6.32.0 (app import check + full suite
+  re-run against 6.32.0). **UI: app header names the camera
+  animation** alongside the other scene-planning tools. **Docs:
+  camera-animation section** in `docs/depth-3d-lighting-guide.md` +
+  README Scene Planning line. Research 2026-11-23: Follow Path /
+  Locked Track semantics and `Curve.eval_time` / `path_duration` /
+  `use_path` verified in the official Blender manual and Python API
+  docs (eval_time is the parametric position in frames, max =
+  path_duration; use_path must be set); Gradio 6.32.0 (12 Nov) still
+  the latest stable, now a security requirement, not a nice-to-have;
+  Blender 5.3 manual is the current dev docs — no API change
+  affecting the add-on.
 - **2026-11-22 (v0.8.0)** - **Blender add-on: motion-path overlay**
   (camera-rig track, fifth stone): new `amvfx.add_motion_path` operator +
   "Scene Planning" panel props (`path_type` dolly-in / arc / truck,

@@ -123,8 +123,9 @@ C++ SDK plug-in) is a different deliverable than a script/plugin panel.
 
 ## Blender — `Blender Export/`
 
-An installable **Blender add-on** (`Blender Export/AMVFX_Blender_Export.zip`):
-point it at a job folder and it builds a plate whose `AMVFX_PBR` node
+An installable **Blender add-on** (`Blender Export/amvfx_blender_export/` —
+zip it with `Blender Export/build_zip.py` for a one-file install; the
+zip itself is not in git): point it at a job folder and it builds a plate whose `AMVFX_PBR` node
 group wires every pass into the right Principled sockets — Base Color
 (×AO), Roughness, Metallic, Specular, Normal via a Normal Map node,
 Alpha, and Depth into a Displacement node — with an optional
@@ -136,7 +137,22 @@ into depth bands on separate planes for 2.5D parallax previews, a
 **key light with a direction arrow** (azimuth/elevation, classic
 three-point defaults) for planning light direction, and a **motion
 path** (dolly-in / arc / truck as a curve with empties aimed at the
-plate) for planning camera moves. See
+plate) for planning camera moves — plus **Animate Camera on Path**,
+which drives the camera along that path (Follow Path + Locked Track
+aim, keyframed Evaluation Time) over a chosen frame range, and a
+**subject path** (walk / rise / circle in the plate plane, markers
+facing the direction of travel) for planning the subject's move
+against the camera's — plus **Animate Subject on Path**, which drives
+marker 00 along that path (Follow Path with Follow Curve, keyframed
+Evaluation Time) over a chosen frame range while the other markers
+stay as blocking reference — plus **Animate Key Light on Arc**, which
+sweeps the key light across the subject on its own arc (Follow Path +
+Damped Track aim at the plate, keyframed Evaluation Time) over a
+chosen frame range, so the light, the camera and the subject all play
+in the same timeline. Rebuilding a motion or subject path while the
+camera or marker 00 is animated on it now keeps the move (the
+constraint is re-pointed at the new curve and the curve re-keyed),
+instead of stranding it on a deleted path. See
 [Blender Export/README.md](Blender%20Export/README.md). The original
 one-shot script remains at `blender/amvfx_loader.py`.
 

@@ -4,8 +4,12 @@ Run:  AMVFX_JOB_DIR=<job> blender -b --factory-startup -P tests/test_blender_add
 Requires an AMVFX job folder (lite profile is enough) and Blender 3.6-4.x.
 Verified passing on Blender 4.0.2 (2026-10-30); camera checks added
 2026-11-18, ground-plane checks added 2026-11-19, depth-layer checks
-added 2026-11-20, key-light checks added 2026-11-21 (not runnable on
-the dev VM, which has no Blender binary - syntax-checked only).
+added 2026-11-20, key-light checks added 2026-11-21, motion-path
+checks added 2026-11-22, camera-animation checks added 2026-11-23,
+subject-path checks and the motion-path start-distance regression
+added 2026-11-24, subject-animation checks added 2026-11-25, key-light arc animation
+and path-rebuild preservation added 2026-11-26 (not runnable on the
+dev VM, which has no Blender binary - syntax-checked only).
 """
 import os
 import sys
@@ -291,6 +295,373 @@ props.path_length = 99.0
 res = bpy.ops.amvfx.add_motion_path()
 assert "CANCELLED" in res, res
 print("MOTION PATH:", curve.name, "| dolly/arc/truck verified")
+
+# ---- animate camera on path (v0.9.0) --------------------------------------
+# The curve still holds the TRUCK path from above (the dolly-in 99.0
+# run was refused before clearing it).
+props.path_frames = 48
+props.path_start_frame = 1
+res = bpy.ops.amvfx.animate_camera_on_path()
+assert "FINISHED" in res, res
+cam = bpy.data.objects["AMVFX_Camera"]
+follow = cam.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_MotionPath"]
+assert follow.use_curve_follow is False
+aim = cam.constraints.get("AMVFX_AimPlate")
+assert aim is not None and aim.type == "LOCKED_TRACK"
+assert aim.target == bpy.data.objects["AMVFX_PlateTarget"]
+assert aim.track_axis == "TRACK_NEGATIVE_Z"
+assert aim.lock_axis == "LOCK_Y"
+tgt = bpy.data.objects.get("AMVFX_PlateTarget")
+assert tgt is not None and tgt.type == "EMPTY"
+assert tuple(tgt.location) == (0.0, 0.0, 0.0)
+# the camera's own location is zeroed: Follow Path treats it as an
+# offset from the position on the curve
+assert tuple(cam.location) == (0.0, 0.0, 0.0)
+curve = bpy.data.objects["AMVFX_MotionPath"].data
+assert curve.use_path is True
+assert curve.path_duration == 48
+# keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
+fc = None
+for f in curve.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc = f
+assert fc is not None, "no eval_time F-curve"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc.keyframe_points)
+# re-running replaces the constraints (no duplicates) and re-keys
+res = bpy.ops.amvfx.animate_camera_on_path()
+assert "FINISHED" in res, res
+assert len([c for c in cam.constraints
+            if c.type == "FOLLOW_PATH"]) == 1
+assert len([c for c in cam.constraints
+            if c.type == "LOCKED_TRACK"]) == 1
+assert len([f for f in curve.animation_data.action.fcurves
+            if f.data_path == "eval_time"]) == 1
+# a missing path is refused, not half-applied; rebuild and re-animate
+# so the saved file is complete
+bpy.data.objects.remove(bpy.data.objects["AMVFX_MotionPath"],
+                        do_unlink=True)
+res = bpy.ops.amvfx.animate_camera_on_path()
+assert "CANCELLED" in res, res
+props.path_type = "TRUCK"
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_camera_on_path()
+assert "FINISHED" in res, res
+print("CAMERA ANIMATION: Follow Path + Locked Track, eval_time 0->48 "
+      "over frames 1-48 (LINEAR)")
+
+# ---- subject path (v0.10.0) ---------------------------------------------
+# The camera is animated at this point (location zeroed), which is
+# fine: the subject path lives in the plate plane, not off the camera.
+props.subject_path_type = "WALK"
+props.subject_path_steps = 6
+props.subject_path_span = 1.6
+props.subject_path_depth = 0.25
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+subj = bpy.data.objects.get("AMVFX_SubjectPath")
+assert subj is not None and subj.type == "CURVE", "no AMVFX_SubjectPath"
+assert len(subj.data.splines) == 1, subj.data.splines
+spline = subj.data.splines[0]
+assert spline.type == "POLY", spline.type
+assert spline.use_cyclic_u is False, "walk must not be cyclic"
+assert len(spline.points) == props.subject_path_steps
+# walk: lateral cross at mid-height, in front of the plate
+pts = [tuple(p.co[:3]) for p in spline.points]
+assert all(abs(p[1]) < 1e-6 and abs(p[2] - 0.25) < 1e-6 for p in pts), pts
+xs = [p[0] for p in pts]
+assert abs(xs[0] + 0.8) < 1e-6 and abs(xs[-1] - 0.8) < 1e-6, xs
+markers = sorted((o for o in bpy.data.objects
+                  if o.name.startswith("AMVFX_Subject_")),
+                 key=lambda o: o.name)
+assert len(markers) == props.subject_path_steps, \
+    [o.name for o in markers]
+assert all(o.type == "EMPTY" for o in markers)
+# every marker sits on the curve and faces the direction of travel:
+# rotation_quaternion @ (0,0,-1) is the travel direction (+X for a walk)
+for o, p in zip(markers, pts):
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(o.location, p)), (o.name, o.location, p)
+    d = o.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(d, (1.0, 0.0, 0.0))), (o.name, d)
+# rise: vertical climb at centre, markers face +Y
+props.subject_path_type = "RISE"
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+subj = bpy.data.objects["AMVFX_SubjectPath"]
+pts = [tuple(p.co[:3]) for p in subj.data.splines[0].points]
+assert all(abs(p[0]) < 1e-6 and abs(p[2] - 0.25) < 1e-6 for p in pts), pts
+ys = [p[1] for p in pts]
+assert abs(ys[0] + 0.8) < 1e-6 and abs(ys[-1] - 0.8) < 1e-6, ys
+markers = sorted((o for o in bpy.data.objects
+                  if o.name.startswith("AMVFX_Subject_")),
+                 key=lambda o: o.name)
+for o in markers:
+    d = o.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(d, (0.0, 1.0, 0.0))), (o.name, d)
+# circle: cyclic spline, constant radius, no duplicated closing point
+props.subject_path_type = "CIRCLE"
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+subj = bpy.data.objects["AMVFX_SubjectPath"]
+spline = subj.data.splines[0]
+assert spline.use_cyclic_u is True, "circle must be cyclic"
+pts = [tuple(p.co[:3]) for p in spline.points]
+radii = [math.sqrt(p[0] ** 2 + p[1] ** 2) for p in pts]
+assert all(abs(r - 0.8) < 1e-6 for r in radii), radii
+assert len({(round(p[0], 6), round(p[1], 6)) for p in pts}) == len(pts), \
+    "circle points must not repeat"
+markers = sorted((o for o in bpy.data.objects
+                  if o.name.startswith("AMVFX_Subject_")),
+                 key=lambda o: o.name)
+# the last marker wraps to the first point: its -Z is the chord
+# toward points[0], not the previous segment's direction
+last = markers[-1]
+d = last.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+exp = tuple((pts[0][i] - pts[-1][i]) for i in range(3))
+n = math.sqrt(sum(v * v for v in exp))
+exp = tuple(v / n for v in exp)
+assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), (last.name, d)
+# re-running reuses the path (no duplicates)
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_SubjectPath"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_Subject_")]) == \
+    props.subject_path_steps
+print("SUBJECT PATH: walk/rise/circle verified, markers face travel")
+
+# ---- motion-path start distance after camera animation (v0.10.0) --------
+# Regression: Animate Camera zeroes the camera location (Follow Path
+# offset rule), and Add Motion Path used to fall back to 3.0 then —
+# rebuilding the move from a different distance than the one just
+# animated. The existing curve is the TRUCK path from the animation
+# section; its greatest Z is the framing distance the camera was
+# built at. Re-adding a dolly-in path must start from that distance.
+path_obj = bpy.data.objects["AMVFX_MotionPath"]
+old_max_z = max(float(p.co[2])
+                for p in path_obj.data.splines[0].points)
+assert tuple(cam.location) == (0.0, 0.0, 0.0), cam.location
+props.path_type = "DOLLY_IN"
+props.path_length = 1.5
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+curve = bpy.data.objects["AMVFX_MotionPath"]
+pts = [tuple(p.co[:3]) for p in curve.data.splines[0].points]
+assert abs(pts[0][2] - old_max_z) < 1e-6, (pts[0][2], old_max_z)
+print("MOTION PATH START: preserved", round(old_max_z, 3),
+      "after camera animation (not reset to 3.0)")
+
+# ---- animate subject on path (v0.11.0) ------------------------------------
+# The subject path still holds the CIRCLE path from the subject-path
+# section above (the regression section only rebuilt the motion path).
+props.subject_frames = 48
+props.subject_start_frame = 1
+res = bpy.ops.amvfx.animate_subject_on_path()
+assert "FINISHED" in res, res
+marker = bpy.data.objects["AMVFX_Subject_00"]
+follow = marker.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_SubjectPath"]
+assert follow.use_curve_follow is True
+# the marker's own location is zeroed and its rotation cleared:
+# Follow Path treats location as an offset from the path, and with
+# Follow Curve the Y axis aligns with the curve direction only from
+# the marker's rest state (Blender manual)
+assert tuple(marker.location) == (0.0, 0.0, 0.0)
+assert tuple(marker.rotation_quaternion) == (1.0, 0.0, 0.0, 0.0)
+subj_curve = bpy.data.objects["AMVFX_SubjectPath"].data
+assert subj_curve.use_path is True
+assert subj_curve.path_duration == 48
+# keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
+fc = None
+for f in subj_curve.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc = f
+assert fc is not None, "no eval_time F-curve on subject path"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc.keyframe_points)
+# the other markers are untouched blocking reference — still on the
+# path, still facing travel, none of them zeroed
+others = sorted((o for o in bpy.data.objects
+                 if o.name.startswith("AMVFX_Subject_")
+                 and o.name != "AMVFX_Subject_00"),
+                key=lambda o: o.name)
+assert len(others) == props.subject_path_steps - 1
+assert all(tuple(o.location) != (0.0, 0.0, 0.0) for o in others), \
+    [o.name for o in others]
+# re-running replaces the constraint (no duplicates) and re-keys
+res = bpy.ops.amvfx.animate_subject_on_path()
+assert "FINISHED" in res, res
+assert len([c for c in marker.constraints
+            if c.type == "FOLLOW_PATH"]) == 1
+assert len([f for f in subj_curve.animation_data.action.fcurves
+            if f.data_path == "eval_time"]) == 1
+# a missing path is refused, not half-applied; rebuild and re-animate
+# so the saved file is complete
+bpy.data.objects.remove(bpy.data.objects["AMVFX_SubjectPath"],
+                        do_unlink=True)
+res = bpy.ops.amvfx.animate_subject_on_path()
+assert "CANCELLED" in res, res
+props.subject_path_type = "WALK"
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_subject_on_path()
+assert "FINISHED" in res, res
+print("SUBJECT ANIMATION: Follow Path (curve-follow on) + eval_time "
+      "0->48 over frames 1-48 (LINEAR), marker 00 travels, others stay")
+
+# ---- path rebuild under a live animation (v0.12.0) ---------------------
+# Rebuilding a path used to strand the animation: the Follow Path
+# constraint was left pointing at a deleted curve (camera) or died
+# with the deleted marker (subject). Rebuild both paths while their
+# moves are live — each move must survive on the new curve, with the
+# same frame count and start frame.
+props.path_type = "TRUCK"
+props.path_length = 1.5
+res = bpy.ops.amvfx.add_motion_path()
+assert "FINISHED" in res, res
+cam = bpy.data.objects["AMVFX_Camera"]
+follow = cam.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_MotionPath"]
+new_curve = bpy.data.objects["AMVFX_MotionPath"].data
+assert new_curve.use_path is True
+assert new_curve.path_duration == 48
+fc = None
+for f in new_curve.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc = f
+assert fc is not None, "camera move lost on motion-path rebuild"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc.keyframe_points)
+print("MOTION PATH REBUILD: camera animation survived (re-pointed + "
+      "re-keyed on the new curve)")
+
+props.subject_path_type = "RISE"
+res = bpy.ops.amvfx.add_subject_path()
+assert "FINISHED" in res, res
+marker = bpy.data.objects["AMVFX_Subject_00"]
+follow = marker.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_SubjectPath"]
+assert follow.use_curve_follow is True
+assert tuple(marker.location) == (0.0, 0.0, 0.0)
+assert tuple(marker.rotation_quaternion) == (1.0, 0.0, 0.0, 0.0)
+new_subj = bpy.data.objects["AMVFX_SubjectPath"].data
+assert new_subj.use_path is True
+assert new_subj.path_duration == 48
+fc = None
+for f in new_subj.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc = f
+assert fc is not None, "subject move lost on subject-path rebuild"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc.keyframe_points)
+# the other markers are fresh blocking reference on the new path —
+# still on the curve, none of them zeroed
+others = sorted((o for o in bpy.data.objects
+                 if o.name.startswith("AMVFX_Subject_")
+                 and o.name != "AMVFX_Subject_00"),
+                key=lambda o: o.name)
+assert len(others) == props.subject_path_steps - 1
+assert all(tuple(o.location) != (0.0, 0.0, 0.0) for o in others), \
+    [o.name for o in others]
+print("SUBJECT PATH REBUILD: marker 00 animation survived (re-made "
+      "on the new marker, re-keyed on the new curve)")
+
+# ---- animate key light on arc (v0.12.0) ----------------------------------
+props.light_azimuth = 315.0
+props.light_elevation = 45.0
+props.light_strength = 3.0
+props.light_arc = 60.0
+props.light_frames = 48
+props.light_start_frame = 1
+res = bpy.ops.amvfx.animate_key_light_on_arc()
+assert "FINISHED" in res, res
+light = bpy.data.objects["AMVFX_KeyLight"]
+follow = light.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_LightPath"]
+assert follow.use_curve_follow is False
+aim = light.constraints.get("AMVFX_AimPlate")
+assert aim is not None and aim.type == "DAMPED_TRACK"
+assert aim.target == bpy.data.objects["AMVFX_PlateTarget"]
+assert aim.track_axis == "TRACK_NEGATIVE_Z"
+# the light's own location is zeroed: Follow Path treats it as an
+# offset from the position on the curve
+assert tuple(light.location) == (0.0, 0.0, 0.0)
+arc = bpy.data.objects.get("AMVFX_LightPath")
+assert arc is not None and arc.type == "CURVE", "no AMVFX_LightPath"
+spline = arc.data.splines[0]
+assert spline.type == "POLY", spline.type
+assert len(spline.points) == 6, len(spline.points)
+pts = [tuple(p.co[:3]) for p in spline.points]
+# arc at elevation 45, radius 5, centred on az 315: constant radius,
+# constant height, sweeping right-to-left (X falls along the move)
+radii = [math.sqrt(sum(v * v for v in p)) for p in pts]
+assert all(abs(r - 5.0) < 1e-6 for r in radii), radii
+assert all(abs(p[1] - 5.0 * math.sin(math.radians(45.0))) < 1e-6
+           for p in pts), pts
+assert all(pts[i][0] > pts[i + 1][0] for i in range(len(pts) - 1)), pts
+# step empties sit on the curve and aim at the plate centre
+empties = sorted((o for o in bpy.data.objects
+                  if o.name.startswith("AMVFX_LightArc_")),
+                 key=lambda o: o.name)
+assert len(empties) == 6, [o.name for o in empties]
+for o, p in zip(empties, pts):
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(o.location, p)), (o.name, o.location, p)
+    d = o.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+    exp = tuple(-v / math.sqrt(sum(v * v for v in p)) for v in p)
+    assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), (o.name, d)
+# keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
+assert arc.data.use_path is True
+assert arc.data.path_duration == 48
+fc = None
+for f in arc.data.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc = f
+assert fc is not None, "no eval_time F-curve on light arc"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc.keyframe_points)
+# re-running replaces the constraints (no duplicates) and re-keys
+res = bpy.ops.amvfx.animate_key_light_on_arc()
+assert "FINISHED" in res, res
+assert len([c for c in light.constraints
+            if c.type == "FOLLOW_PATH"]) == 1
+assert len([c for c in light.constraints
+            if c.type == "DAMPED_TRACK"]) == 1
+# the arc curve is rebuilt on re-run, so re-fetch it (the old object
+# was deleted with the old curve)
+arc = bpy.data.objects["AMVFX_LightPath"]
+assert len([f for f in arc.data.animation_data.action.fcurves
+            if f.data_path == "eval_time"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_LightArc_")]) == 6
+# a missing key light is refused, not half-applied; rebuild and
+# re-animate so the saved file is complete
+bpy.data.objects.remove(bpy.data.objects["AMVFX_KeyLight"],
+                        do_unlink=True)
+res = bpy.ops.amvfx.animate_key_light_on_arc()
+assert "CANCELLED" in res, res
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_key_light_on_arc()
+assert "FINISHED" in res, res
+print("KEY LIGHT ANIMATION: Follow Path + Damped Track, eval_time "
+      "0->48 over frames 1-48 (LINEAR), light sweeps a 60 deg arc")
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.environ.get("TMPDIR", "/tmp"), "amvfx_blender_test.blend"))
 print("AMVFX BLENDER ADDON TEST: ALL PASS")

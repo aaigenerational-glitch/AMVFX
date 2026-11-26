@@ -101,7 +101,16 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         "Scene planning: the Blender add-on builds a camera, ground plane, "
         "depth-layer stage, key light and motion path (dolly-in / arc / "
         "truck) from a job folder, so moves and light direction can be "
-        "previewed before any keyframes are set.")
+        "previewed before any keyframes are set — and the camera can then "
+        "be animated along the path, aimed at the plate, over a chosen "
+        "frame range, while a subject path (walk / rise / circle) plans "
+        "the subject's move against the camera's — and the subject can "
+        "then be animated along that path too, marker 00 travelling the "
+        "move while the other markers stay as blocking reference — and "
+        "the key light can then be animated along an arc of its own, "
+        "sweeping across the subject while the camera and subject move, "
+        "so the light, the camera and the subject all play in the same "
+        "timeline.")
     with gr.Row():
         inp = gr.File(label="Image or video", file_types=["image", "video"])
         with gr.Column():

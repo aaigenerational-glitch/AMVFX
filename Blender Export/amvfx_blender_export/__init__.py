@@ -30,7 +30,15 @@ Builds a relightable plate from an AMVFX job folder (the output of
   azimuth/elevation, with a direction arrow showing where the light
   comes from, and a motion path (dolly-in / arc / truck) as a curve
   with empties at each step, all aimed at the plate, so a move can be
-  planned and previewed before any keyframes are set.
+  planned and previewed before any keyframes are set — and the AMVFX
+  camera can then be animated along that path (Follow Path constraint
+  + Locked Track aim at the plate centre + keyframed Evaluation Time),
+  so the planned move becomes a real camera move in the timeline;
+  the subject gets its own path (walk / rise / circle) and can be
+  animated along it too, and the key light can be animated along an
+  arc of its own (Follow Path + Damped Track aim at the plate), so
+  the light sweeps across the subject while the camera and subject
+  move — the three halves of blocking, moving together.
 
 Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
 (or drop the amvfx_blender_export folder into your addons directory).
@@ -48,14 +56,19 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 8, 0),
+    "version": (0, 12, 0),
     "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
                    "matched to the plate, a ground plane, a depth-layer "
-                   "parallax stage, a key light with a direction arrow "
-                   "and a motion path for planning moves and light "
-                   "direction.",
+                   "parallax stage, a key light with a direction arrow, "
+                   "a motion path for planning moves and light "
+                   "direction, animating the camera along that path, "
+                   "a subject path for planning the subject's move "
+                   "against the camera's, with the subject animated "
+                   "along that path, and the key light animated along "
+                   "an arc of its own, so the light sweeps across the "
+                   "subject while the camera and subject move.",
     "category": "Material",
 }
 
@@ -69,6 +82,14 @@ LAYER_PREFIX = "AMVFX_Layer"
 LAYER_MAT_PREFIX = "AMVFX_LayerMat"
 PATH_NAME = "AMVFX_MotionPath"
 PATH_EMPTY_PREFIX = "AMVFX_Path"
+SUBJECT_PATH_NAME = "AMVFX_SubjectPath"
+SUBJECT_EMPTY_PREFIX = "AMVFX_Subject"
+SUBJECT_FOLLOW_CONSTRAINT_NAME = "AMVFX_FollowPath"
+LIGHT_PATH_NAME = "AMVFX_LightPath"
+LIGHT_ARC_EMPTY_PREFIX = "AMVFX_LightArc"
+TARGET_NAME = "AMVFX_PlateTarget"
+FOLLOW_CONSTRAINT_NAME = "AMVFX_FollowPath"
+AIM_CONSTRAINT_NAME = "AMVFX_AimPlate"
 GROUP_NAME = "AMVFX_PBR"
 MAT_NAME = "AMVFX_Plate"
 OBJ_NAME = "AMVFX_Plate"
@@ -267,6 +288,26 @@ class AMVFXProps(PropertyGroup):
         description="Sun light energy for the key light "
                     "(planning value, not a calibrated sun)",
         default=3.0, min=0.1, max=10.0)
+    light_arc: FloatProperty(
+        name="Key Light Arc",
+        description="How far the key light sweeps, in degrees: the "
+                    "light starts arc/2 to the right of the key "
+                    "azimuth and ends arc/2 to the left of it, at "
+                    "the same elevation — the move of a passing "
+                    "source (car headlights, the sun) across the "
+                    "subject",
+        default=60.0, min=1.0, max=180.0)
+    light_frames: IntProperty(
+        name="Light Animation Frames",
+        description="How many frames the key-light move takes (48 = "
+                    "2 seconds at 24 fps): the light-arc curve's "
+                    "Evaluation Time is keyframed 0 at the start "
+                    "frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    light_start_frame: IntProperty(
+        name="Light Animation Start Frame",
+        description="First frame of the key-light move along the arc",
+        default=1, min=1, max=10000)
     path_type: EnumProperty(
         name="Motion Path Type",
         description="Camera move to preview on the stage: dolly-in "
@@ -297,6 +338,59 @@ class AMVFXProps(PropertyGroup):
                     "starts arc/2 to the right of centre and ends "
                     "arc/2 to the left",
         default=60.0, min=1.0, max=180.0)
+    path_frames: IntProperty(
+        name="Path Animation Frames",
+        description="How many frames the camera move takes (48 = 2 "
+                    "seconds at 24 fps): the motion-path curve's "
+                    "Evaluation Time is keyframed 0 at the start frame "
+                    "and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    path_start_frame: IntProperty(
+        name="Path Animation Start Frame",
+        description="First frame of the camera move along the path",
+        default=1, min=1, max=10000)
+    subject_path_type: EnumProperty(
+        name="Subject Path Type",
+        description="Subject move to preview on the stage: walk crosses "
+                    "the plate left to right, rise climbs bottom to top, "
+                    "circle turns in place — the actor half of blocking, "
+                    "planned against the camera's motion path",
+        items=[("WALK", "Walk (left to right)",
+                "Lateral cross at mid-height - walk-and-talk, crossing "
+                "the room"),
+               ("RISE", "Rise (bottom to top)",
+                "Vertical climb at centre - standing up, rising into "
+                "frame, a reveal"),
+               ("CIRCLE", "Circle (turn in place)",
+                "Turn in place around a fixed point on the plate")],
+        default="WALK")
+    subject_path_steps: IntProperty(
+        name="Subject Path Steps",
+        description="How many subject positions the path samples "
+                    "(one empty per step)",
+        default=6, min=3, max=12)
+    subject_path_span: FloatProperty(
+        name="Subject Path Span",
+        description="How far the subject travels across the plate: "
+                    "walk width / rise height / circle diameter "
+                    "(Blender units - the plate is 2 units tall)",
+        default=1.6, min=0.2, max=3.0)
+    subject_path_depth: FloatProperty(
+        name="Subject Path Depth",
+        description="How far in front of the plate the subject path "
+                    "sits (Blender units - 0 is exactly on the plate)",
+        default=0.25, min=0.0, max=2.0)
+    subject_frames: IntProperty(
+        name="Subject Animation Frames",
+        description="How many frames the subject move takes (48 = 2 "
+                    "seconds at 24 fps): the subject-path curve's "
+                    "Evaluation Time is keyframed 0 at the start frame "
+                    "and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    subject_start_frame: IntProperty(
+        name="Subject Animation Start Frame",
+        description="First frame of the subject move along the path",
+        default=1, min=1, max=10000)
 
 
 # --------------------------------------------------------------------------
@@ -902,6 +996,33 @@ def build_key_light(context):
                  f"{props.light_strength:.1f}.")
 
 
+def _motion_path_start_distance(context):
+    """Framing distance a rebuilt motion path starts from.
+
+    The AMVFX camera's Z when it is off the path (the normal case:
+    build_camera frames the plate from there). But Animate Camera on
+    Path zeroes the camera's location — a Follow Path owner's location
+    is used as an offset from its position on the curve, so a non-zero
+    location would shift the camera off the path — and re-running Add
+    Motion Path afterwards used to fall back to 3.0 and silently
+    rebuild the move from a different distance than the one just
+    animated. So when the camera sits at the origin, prefer the
+    existing path curve's greatest Z: exact for a dolly-in (first
+    point) and a truck (every point), and within half a percent for an
+    arc (its middle step is at angle 0). No camera and no path: 3.0.
+    """
+    cam = bpy.data.objects.get(CAM_NAME)
+    if cam is not None and cam.location.z > 0.5:
+        return float(cam.location.z)
+    path_obj = bpy.data.objects.get(PATH_NAME)
+    if path_obj is not None and path_obj.type == "CURVE" \
+            and len(path_obj.data.splines):
+        pts = path_obj.data.splines[0].points
+        if len(pts):
+            return max(float(p.co[2]) for p in pts)
+    return 3.0
+
+
 def _clear_motion_path():
     """Remove an earlier AMVFX motion path (curve + step empties)."""
     for obj in list(bpy.data.objects):
@@ -944,9 +1065,7 @@ def build_motion_path(context):
     from mathutils import Vector
 
     props = context.scene.amvfx
-    cam = bpy.data.objects.get(CAM_NAME)
-    start = float(cam.location.z) if cam is not None \
-        and cam.location.z > 0.5 else 3.0
+    start = _motion_path_start_distance(context)
     steps = max(3, props.path_steps)
     length = max(0.1, props.path_length)
     arc_deg = max(1.0, min(180.0, props.path_arc))
@@ -956,6 +1075,20 @@ def build_motion_path(context):
         return None, ("Dolly-in length must be less than the camera "
                       f"distance ({length:.1f} vs {start:.1f}) - shorten "
                       "the path or move the camera out first.")
+    # A rebuild must not strand a live camera animation: if the camera
+    # is animated on the path being replaced, its Follow Path
+    # constraint would be left pointing at a deleted object (a red,
+    # dead constraint, and a camera that stops following). Capture it
+    # now; the new curve is re-pointed and re-keyed below, so the move
+    # survives the rebuild on the new path.
+    cam_obj = bpy.data.objects.get(CAM_NAME)
+    follow_con = None
+    if cam_obj is not None:
+        follow_con = cam_obj.constraints.get(FOLLOW_CONSTRAINT_NAME)
+    old_path_obj = bpy.data.objects.get(PATH_NAME)
+    animated = (follow_con is not None
+                and old_path_obj is not None
+                and follow_con.target is old_path_obj)
     pts = []
     for i in range(steps):
         t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
@@ -992,11 +1125,559 @@ def build_motion_path(context):
         empty.rotation_mode = "QUATERNION"
         empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
         made.append(empty)
+    if animated:
+        # The camera's move survives the rebuild: point its Follow
+        # Path constraint at the new curve and re-key the new curve
+        # with the same frame count and start frame (the Locked Track
+        # aim is untouched — its AMVFX_PlateTarget still exists).
+        follow_con.target = curve_obj
+        _key_path_animation(curve_data, max(2, props.path_frames),
+                            max(1, props.path_start_frame))
     label = {"DOLLY_IN": "dolly-in", "ARC": "arc",
              "TRUCK": "truck"}.get(ptype, ptype)
     return (made, f"Motion path: {label}, {steps} steps from "
                   f"{start:.2f} units out (curve + {steps} empties, "
                   f"all aimed at the plate).")
+
+
+def _clear_path_keyframes(curve_data):
+    """Remove earlier AMVFX Evaluation Time keyframes from a path curve
+    (re-run reuse: the new keys replace them, they are not stacked)."""
+    anim = curve_data.animation_data
+    if anim is None or anim.action is None:
+        return
+    for fc in list(anim.action.fcurves):
+        if fc.data_path == "eval_time":
+            anim.action.fcurves.remove(fc)
+
+
+def _key_path_animation(curve_data, frames, start):
+    """Turn a curve into a path and key its Evaluation Time 0 -> frames.
+
+    The shared ramp for every AMVFX path animation (camera, subject,
+    key light): ``use_path`` on, ``path_duration`` = the frame count,
+    eval_time 0 at the start frame and ``frames`` at the end frame,
+    both keys LINEAR for a constant-speed move — the same values as
+    amvfx/path_animation.py, so the three moves stay in step at equal
+    frame counts. Also used when a path is rebuilt under a live
+    animation, so the move survives the rebuild (see
+    build_motion_path / build_subject_path).
+    """
+    curve_data.use_path = True
+    curve_data.path_duration = frames
+    _clear_path_keyframes(curve_data)
+    end = start + frames - 1
+    curve_data.eval_time = 0.0
+    curve_data.keyframe_insert(data_path="eval_time", frame=start)
+    curve_data.eval_time = float(frames)
+    curve_data.keyframe_insert(data_path="eval_time", frame=end)
+    anim = curve_data.animation_data
+    if anim is not None and anim.action is not None:
+        for fc in anim.action.fcurves:
+            if fc.data_path == "eval_time":
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "LINEAR"
+
+
+def build_animate_camera(context):
+    """Animate the camera along the motion path (roadmap camera-rig
+    track, next stone after the motion-path overlay): the planned move
+    becomes a real camera move in the timeline.
+
+    * needs the AMVFX camera and an AMVFX_MotionPath curve — both are
+      refused in plain language when missing, nothing half-applied;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — eval_time is the parametric position along the curve in
+      frames (Blender Python API docs), so those two keys are the path
+      start and end; the keys are LINEAR, so the camera travels at a
+      constant speed (ease in/out is a Graph Editor edit, not a
+      default) — the same values as amvfx/path_animation.py;
+    * a Follow Path constraint puts the camera on the curve
+      (``use_curve_follow`` off — the aim comes from the Locked Track,
+      not the curve tangent) and a Locked Track constraint (track -Z,
+      lock Y) keeps it aimed at an AMVFX_PlateTarget empty at the
+      plate centre — the manual's flying-camera recipe ("Follow Path
+      works well with Locked Track"). Locked Track aims exactly here
+      because every AMVFX path lies in the y=0 plane and the target is
+      at the origin, in the plane perpendicular to the locked Y axis
+      through the camera;
+    * the camera's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the camera off the
+      curve;
+    * re-running replaces the two constraints and re-keys the curve
+      (no duplicates, no stacked F-curves).
+    """
+    props = context.scene.amvfx
+    cam = bpy.data.objects.get(CAM_NAME)
+    if cam is None:
+        return None, ("No AMVFX camera yet — run 'Add Camera from "
+                      "Plate' first.")
+    path_obj = bpy.data.objects.get(PATH_NAME)
+    if path_obj is None:
+        return None, ("No motion path yet — run 'Add Motion Path' "
+                      "first.")
+    frames = max(2, props.path_frames)
+    start = max(1, props.path_start_frame)
+    end = start + frames - 1
+
+    # Aim target at the plate centre (reused on re-run).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX path constraints on the camera.
+    for con in list(cam.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            cam.constraints.remove(con)
+    follow = cam.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = path_obj
+    follow.use_curve_follow = False
+    aim = cam.constraints.new("LOCKED_TRACK")
+    aim.name = AIM_CONSTRAINT_NAME
+    aim.target = target
+    aim.track_axis = "TRACK_NEGATIVE_Z"
+    aim.lock_axis = "LOCK_Y"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the camera sits exactly on the curve.
+    cam.location = (0.0, 0.0, 0.0)
+
+    curve_data = path_obj.data
+    curve_data.use_path = True
+    curve_data.path_duration = frames
+    _clear_path_keyframes(curve_data)
+    curve_data.eval_time = 0.0
+    curve_data.keyframe_insert(data_path="eval_time", frame=start)
+    curve_data.eval_time = float(frames)
+    curve_data.keyframe_insert(data_path="eval_time", frame=end)
+    anim = curve_data.animation_data
+    if anim is not None and anim.action is not None:
+        for fc in anim.action.fcurves:
+            if fc.data_path == "eval_time":
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "LINEAR"
+
+    label = {"DOLLY_IN": "dolly-in", "ARC": "arc",
+             "TRUCK": "truck"}.get(props.path_type, props.path_type)
+    return (cam, f"Camera animated on path: {label} move, frames "
+                 f"{start}-{end} ({frames} frames), Evaluation Time "
+                 f"0 -> {frames} (constant speed), camera aimed at the "
+                 f"plate centre.")
+
+
+def _clear_subject_path():
+    """Remove an earlier AMVFX subject path (curve + marker empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == SUBJECT_PATH_NAME or \
+                obj.name.startswith(SUBJECT_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == SUBJECT_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_subject_path(context):
+    """Subject-path overlay (roadmap camera-rig track, next stone after
+    animating the camera): the subject's move drawn on the stage as a
+    curve with one marker empty per sampled step, so editors can plan
+    the actor's blocking against the camera's motion path — the two
+    halves of blocking, planned together, because a cross that looks
+    clear from one angle can hide an actor's face from another (see
+    docs/depth-3d-lighting-guide.md).
+
+    * the path lives in the plate plane at ``subject_path_depth`` in
+      front of it (default 0.25, so the markers read in the viewport
+      instead of z-fighting the plate): walk crosses left to right at
+      mid-height, rise climbs bottom to top at centre, circle turns
+      in place around a fixed point on the plate;
+    * the curve is a 3D POLY spline through the sampled points with a
+      thin bevel so it reads in the viewport; the circle's spline is
+      cyclic (it closes on itself — the sampled points are evenly
+      spaced around the loop with no duplicated closing point);
+    * the markers are PLAIN_AXES empties, each aimed along the
+      direction the subject travels at that step
+      (``to_track_quat('-Z', 'Y')`` on the travel vector — the same
+      idiom as the camera-path empties, which aim at the plate
+      centre; a subject marker faces where it is heading instead);
+      the last step of an open path reuses the previous segment's
+      direction, the last step of the circle wraps to the first
+      point;
+    * re-running clears the old path first (no duplicates).
+
+    The sampling math is the same as amvfx/subject_path.py (the add-on
+    ships standalone, so the two formulas are duplicated here, as with
+    the camera path in amvfx/motion_path.py and the key light in
+    amvfx/lighting.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    steps = max(3, props.subject_path_steps)
+    span = max(0.2, props.subject_path_span)
+    depth = max(0.0, props.subject_path_depth)
+    ptype = props.subject_path_type
+    closed = ptype == "CIRCLE"
+
+    pts = []
+    if ptype == "WALK":
+        for i in range(steps):
+            t = i / (steps - 1)  # 0 at the left edge, 1 at the right
+            pts.append((-span / 2.0 + span * t, 0.0, depth))
+    elif ptype == "RISE":
+        for i in range(steps):
+            t = i / (steps - 1)  # 0 at the bottom, 1 at the top
+            pts.append((0.0, -span / 2.0 + span * t, depth))
+    else:  # CIRCLE: evenly spaced around the loop, no duplicate close
+        r = span / 2.0
+        for i in range(steps):
+            ang = 2.0 * math.pi * i / steps
+            pts.append((r * math.cos(ang), r * math.sin(ang), depth))
+
+    # A rebuild must not strand a live subject animation: if marker 00
+    # is animated on the path being replaced, its Follow Path
+    # constraint would die with the deleted marker. Capture whether
+    # the move is live now; the animation is re-created on the new
+    # marker 00 below, so the move survives the rebuild on the new
+    # path (same rule as the motion path in build_motion_path, except
+    # the marker itself is rebuilt, so the constraint is re-made
+    # rather than re-pointed).
+    marker_obj = bpy.data.objects.get(f"{SUBJECT_EMPTY_PREFIX}_00")
+    follow_con = None
+    if marker_obj is not None:
+        follow_con = marker_obj.constraints.get(
+            SUBJECT_FOLLOW_CONSTRAINT_NAME)
+    old_path_obj = bpy.data.objects.get(SUBJECT_PATH_NAME)
+    animated = (follow_con is not None
+                and old_path_obj is not None
+                and follow_con.target is old_path_obj)
+
+    _clear_subject_path()
+    curve_data = bpy.data.curves.new(SUBJECT_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    if closed:
+        spline.use_cyclic_u = True
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(SUBJECT_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    made = []
+    for i, p in enumerate(pts):
+        if i + 1 < len(pts):
+            nxt = pts[i + 1]
+        elif closed:
+            nxt = pts[0]
+        else:
+            nxt = None
+        if nxt is not None:
+            direction = Vector(nxt) - Vector(p)
+        else:  # open path, last step: previous segment's direction
+            direction = Vector(p) - Vector(pts[i - 1])
+        name = f"{SUBJECT_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.12
+        context.collection.objects.link(empty)
+        empty.location = p
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+        made.append(empty)
+    if animated:
+        # Marker 00 itself was deleted with the old path and recreated
+        # above as made[0] — so the animation is re-created on the new
+        # marker, not re-pointed: a fresh Follow Path constraint
+        # (curve-follow on, as in build_animate_subject), location
+        # zeroed and rotation cleared to identity first, targeting the
+        # new curve, and the new curve re-keyed with the same frame
+        # count and start frame.
+        marker = made[0]
+        follow = marker.constraints.new("FOLLOW_PATH")
+        follow.name = SUBJECT_FOLLOW_CONSTRAINT_NAME
+        follow.target = curve_obj
+        follow.use_curve_follow = True
+        marker.location = (0.0, 0.0, 0.0)
+        marker.rotation_mode = "QUATERNION"
+        marker.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        _key_path_animation(curve_data, max(2, props.subject_frames),
+                            max(1, props.subject_start_frame))
+    label = {"WALK": "walk", "RISE": "rise",
+             "CIRCLE": "circle"}.get(ptype, ptype)
+    return (made, f"Subject path: {label}, {steps} steps across "
+                  f"{span:.2f} units at {depth:.2f} in front of the "
+                  f"plate (curve + {steps} markers, each facing the "
+                  f"direction of travel).")
+
+
+def build_animate_subject(context):
+    """Animate the subject along its subject path (roadmap camera-rig
+    track, next stone after the subject-path overlay): the planned
+    subject move becomes a real move in the timeline, playing against
+    the camera's move on the same stage.
+
+    * needs an AMVFX_SubjectPath curve and its first marker
+      (``AMVFX_Subject_00``) — both are refused in plain language
+      when missing, nothing half-applied;
+    * the animated subject is marker 00 only: the other markers stay
+      where they were sampled, as blocking reference — one marker
+      travels the move, the rest show where the subject stops along
+      the way;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — eval_time is the parametric position along the curve in
+      frames (Blender Python API docs), so those two keys are the path
+      start and end; the keys are LINEAR, so the subject travels at a
+      constant speed (ease in/out is a Graph Editor edit, not a
+      default) — the same values as amvfx/subject_animation.py, which
+      shares the ramp with the camera move so the two stay in step;
+    * a Follow Path constraint puts the marker on the curve with
+      ``use_curve_follow`` ON — the opposite of the camera, which uses
+      curve-follow off + a Locked Track aim at the plate. The subject
+      has no aim target: it faces where it travels, and curve-follow
+      is how the constraint does that. The manual's rule: with Follow
+      Curve the owner's Y axis aligns with the curve's direction when
+      the owner is in its rest state aligned with the global Y axis —
+      so the marker's rotation is cleared to identity first (the
+      manual's Alt-R advice). Note the honest difference from the
+      static markers: those face travel with their -Z axis
+      (``to_track_quat('-Z', 'Y')`` in build_subject_path), while the
+      animated marker's Y axis rides the travel direction;
+    * the marker's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the subject off the
+      curve;
+    * re-running replaces the constraint and re-keys the curve (no
+      duplicates, no stacked F-curves).
+    """
+    props = context.scene.amvfx
+    path_obj = bpy.data.objects.get(SUBJECT_PATH_NAME)
+    if path_obj is None:
+        return None, ("No subject path yet — run 'Add Subject Path' "
+                      "first.")
+    marker = bpy.data.objects.get(f"{SUBJECT_EMPTY_PREFIX}_00")
+    if marker is None:
+        return None, ("No subject marker yet — run 'Add Subject Path' "
+                      "first.")
+    frames = max(2, props.subject_frames)
+    start = max(1, props.subject_start_frame)
+    end = start + frames - 1
+
+    # Replace any earlier AMVFX path constraint on the marker.
+    for con in list(marker.constraints):
+        if con.name == SUBJECT_FOLLOW_CONSTRAINT_NAME:
+            marker.constraints.remove(con)
+    follow = marker.constraints.new("FOLLOW_PATH")
+    follow.name = SUBJECT_FOLLOW_CONSTRAINT_NAME
+    follow.target = path_obj
+    follow.use_curve_follow = True
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the subject sits exactly on the curve. And
+    # with Follow Curve the owner's Y axis aligns with the curve
+    # direction only from its rest state (manual), so clear the
+    # rotation too.
+    marker.location = (0.0, 0.0, 0.0)
+    marker.rotation_mode = "QUATERNION"
+    marker.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+
+    curve_data = path_obj.data
+    curve_data.use_path = True
+    curve_data.path_duration = frames
+    _clear_path_keyframes(curve_data)
+    curve_data.eval_time = 0.0
+    curve_data.keyframe_insert(data_path="eval_time", frame=start)
+    curve_data.eval_time = float(frames)
+    curve_data.keyframe_insert(data_path="eval_time", frame=end)
+    anim = curve_data.animation_data
+    if anim is not None and anim.action is not None:
+        for fc in anim.action.fcurves:
+            if fc.data_path == "eval_time":
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "LINEAR"
+
+    label = {"WALK": "walk", "RISE": "rise",
+             "CIRCLE": "circle"}.get(props.subject_path_type,
+                                     props.subject_path_type)
+    return (marker, f"Subject animated on path: {label} move, frames "
+                    f"{start}-{end} ({frames} frames), Evaluation Time "
+                    f"0 -> {frames} (constant speed), marker 00 follows "
+                    f"the curve — the other markers stay as blocking "
+                    f"reference.")
+
+
+def _clear_light_path():
+    """Remove an earlier AMVFX light arc (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == LIGHT_PATH_NAME or \
+                obj.name.startswith(LIGHT_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == LIGHT_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_light(context):
+    """Animate the key light along an arc (roadmap camera-rig track,
+    next stone after animating the subject): the planned key direction
+    becomes a real light move in the timeline, playing against the
+    camera's and the subject's moves on the same stage — the third
+    half of blocking moving with the other two.
+
+    * needs an AMVFX_KeyLight — refused in plain language when
+      missing, nothing half-applied. (Run 'Add Key Light + Direction
+      Arrow' first; its azimuth/elevation are the centre of the
+      sweep, and its strength is the light that travels.)
+    * the arc is built (or rebuilt) here from the panel props — it is
+      fully determined by them, so there is no separate planning
+      button: an AMVFX_LightPath curve through the sampled arc points
+      at a fixed elevation, centred on the panel azimuth, sweeping
+      ``light_arc`` degrees from camera-right toward camera-left,
+      plus one AMVFX_LightArc_NN empty per sampled step, each aimed
+      at the plate centre, so the sweep reads in the viewport before
+      anything plays;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — the same values as amvfx/light_animation.py, which
+      shares the ramp with the camera and subject moves so the three
+      stay in step at equal frame counts; the keys are LINEAR, so the
+      light travels at a constant speed (ease in/out is a Graph
+      Editor edit, not a default);
+    * a Follow Path constraint puts the light on the curve
+      (``use_curve_follow`` off — the aim comes from the Damped
+      Track, not the curve tangent) and a Damped Track constraint
+      (track -Z) keeps it aimed at the AMVFX_PlateTarget empty at
+      the plate centre — the same target the camera aims at. Damped
+      Track, not Locked Track: the manual's Damped Track constrains
+      one local axis to point at the target with a pure swing
+      rotation, from any position, while Locked Track confines its
+      track axis to the plane perpendicular to the locked axis — and
+      the light arc leaves the y=0 plane the camera paths live in
+      (at elevation 45 the light sits ~3.5 units above it), so a
+      lock-Y track could never aim down at the plate. For a Sun
+      light the unconstrained roll is irrelevant: only the -Z
+      direction reaches the render;
+    * the light's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the light off the
+      curve. A Sun's location does not affect the render, so zeroing
+      it costs nothing;
+    * the direction arrow is left where Add Key Light put it: it
+      marks the sweep centre (the panel azimuth/elevation), not the
+      light's current position — the light itself travels the arc;
+    * re-running rebuilds the arc, replaces the two constraints and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as amvfx/light_animation.py (the
+    add-on ships standalone, so the two formulas are duplicated here,
+    as with the key light in amvfx/lighting.py and the camera path in
+    amvfx/motion_path.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    light = bpy.data.objects.get(KEY_LIGHT_NAME)
+    if light is None:
+        return None, ("No key light yet — run 'Add Key Light + "
+                      "Direction Arrow' first.")
+    az = math.radians(max(0.0, min(360.0, props.light_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.light_elevation)))
+    arc_deg = max(1.0, min(180.0, props.light_arc))
+    radius = 5.0  # where build_key_light places the static light
+    steps = 6
+    frames = max(2, props.light_frames)
+    start = max(1, props.light_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        a = (math.degrees(az) + arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((radius * math.sin(a) * math.cos(el),
+                    radius * math.sin(el),
+                    radius * math.cos(a) * math.cos(el)))
+
+    # Aim target at the plate centre (reused on re-run; shared with
+    # the camera animation).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX constraints on the light, then rebuild
+    # the arc curve (the old curve's Follow Path target would dangle
+    # otherwise — the constraints are re-added below, targeting the
+    # new curve).
+    for con in list(light.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            light.constraints.remove(con)
+    _clear_light_path()
+    curve_data = bpy.data.curves.new(LIGHT_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(LIGHT_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{LIGHT_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+
+    follow = light.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    aim_con = light.constraints.new("DAMPED_TRACK")
+    aim_con.name = AIM_CONSTRAINT_NAME
+    aim_con.target = target
+    aim_con.track_axis = "TRACK_NEGATIVE_Z"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the light sits exactly on the curve.
+    light.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (light, f"Key light animated on arc: {label} key "
+                   f"(az {az_deg:.0f} deg, {el_deg:.0f} deg up) sweeps "
+                   f"{arc_deg:.0f} deg, frames {start}-{end} ({frames} "
+                   f"frames), Evaluation Time 0 -> {frames} (constant "
+                   f"speed), -Z aimed at the plate — the arrow still "
+                   f"marks the sweep centre.")
 
 
 # --------------------------------------------------------------------------
@@ -1087,6 +1768,62 @@ class AMVFX_OT_motion_path(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_animate_camera(Operator):
+    bl_idname = "amvfx.animate_camera_on_path"
+    bl_label = "Animate Camera on Path"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_camera(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_subject_path(Operator):
+    bl_idname = "amvfx.add_subject_path"
+    bl_label = "Add Subject Path"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_subject_path(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_subject(Operator):
+    bl_idname = "amvfx.animate_subject_on_path"
+    bl_label = "Animate Subject on Path"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_subject(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_light(Operator):
+    bl_idname = "amvfx.animate_key_light_on_arc"
+    bl_label = "Animate Key Light on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 class AMVFX_OT_compositor(Operator):
     bl_idname = "amvfx.add_exr_compositor"
     bl_label = "Add Multi-Layer EXR to Compositor"
@@ -1139,11 +1876,27 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "light_azimuth")
         plan_box.prop(props, "light_elevation")
         plan_box.prop(props, "light_strength")
+        plan_box.operator("amvfx.animate_key_light_on_arc", icon="PLAY")
+        plan_box.prop(props, "light_arc")
+        plan_box.prop(props, "light_frames")
+        plan_box.prop(props, "light_start_frame")
         plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
         plan_box.prop(props, "path_type")
         plan_box.prop(props, "path_steps")
         plan_box.prop(props, "path_length")
         plan_box.prop(props, "path_arc")
+        plan_box.operator("amvfx.animate_camera_on_path", icon="PLAY")
+        plan_box.prop(props, "path_frames")
+        plan_box.prop(props, "path_start_frame")
+        plan_box.label(text="Subject Path", icon="ARMATURE_DATA")
+        plan_box.operator("amvfx.add_subject_path", icon="CURVE_PATH")
+        plan_box.prop(props, "subject_path_type")
+        plan_box.prop(props, "subject_path_steps")
+        plan_box.prop(props, "subject_path_span")
+        plan_box.prop(props, "subject_path_depth")
+        plan_box.operator("amvfx.animate_subject_on_path", icon="PLAY")
+        plan_box.prop(props, "subject_frames")
+        plan_box.prop(props, "subject_start_frame")
         box = layout.box()
         box.label(text="Z-Depth Displacement", icon="MOD_DISPLACE")
         box.prop(props, "z_depth_enabled")
@@ -1160,8 +1913,10 @@ class AMVFX_PT_panel(Panel):
 
 classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
-           AMVFX_OT_key_light, AMVFX_OT_motion_path, AMVFX_OT_compositor,
-           AMVFX_PT_panel)
+           AMVFX_OT_key_light, AMVFX_OT_motion_path,
+           AMVFX_OT_animate_camera, AMVFX_OT_subject_path,
+           AMVFX_OT_animate_subject, AMVFX_OT_animate_light,
+           AMVFX_OT_compositor, AMVFX_PT_panel)
 
 
 def register():
