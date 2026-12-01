@@ -128,9 +128,9 @@ Each daily run aims for a **release bundle**, in this shape:
 | Motion vectors pass | Optical-flow MVs for post motion blur | RAFT flow | Useful in Nuke/AE; niche audience |
 | Frame interpolation | Slow-motion / fps conversion of passes | RIFE | Must interpolate all passes consistently |
 | Face / body tracking | Landmarks + segmentation for characters | MediaPipe | Different audience (VTuber/mocap); scope risk |
-| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Sixth stone SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path constraint + Locked Track aim at the plate centre + keyframed Evaluation Time, LINEAR, 48 frames from frame 1 by default; pure math in `amvfx/path_animation.py` + `tests/test_path_animation.py`, headless test extended). Seventh stone SHIPPED 2026-11-24 (v0.10.0): subject path (AMVFX_SubjectPath curve + AMVFX_Subject_NN markers in the plate plane, walk / rise / circle, each marker facing its direction of travel; pure math in `amvfx/subject_path.py` + `tests/test_subject_path.py`, headless test extended). Eighth stone SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker `AMVFX_Subject_00` driven along AMVFX_SubjectPath with Follow Path, curve-follow ON so its Y axis rides the travel direction, Evaluation Time keyframed 0 -> frames LINEAR; pure math in `amvfx/subject_animation.py` + `tests/test_subject_animation.py`, headless test extended). Ninth stone SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (AMVFX_LightPath curve + AMVFX_LightArc_NN empties, Follow Path curve-follow off + Damped Track -Z aim at the plate centre — Damped Track, not Locked Track, because the arc leaves the y=0 plane — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the panel elevation by default; pure math in `amvfx/light_animation.py` + `tests/test_light_animation.py`, headless test extended). Next stone: a fill light on its own arc — the second half of the three-point rig, moving against the key |
+| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Sixth stone SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path constraint + Locked Track aim at the plate centre + keyframed Evaluation Time, LINEAR, 48 frames from frame 1 by default; pure math in `amvfx/path_animation.py` + `tests/test_path_animation.py`, headless test extended). Seventh stone SHIPPED 2026-11-24 (v0.10.0): subject path (AMVFX_SubjectPath curve + AMVFX_Subject_NN markers in the plate plane, walk / rise / circle, each marker facing its direction of travel; pure math in `amvfx/subject_path.py` + `tests/test_subject_path.py`, headless test extended). Eighth stone SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker `AMVFX_Subject_00` driven along AMVFX_SubjectPath with Follow Path, curve-follow ON so its Y axis rides the travel direction, Evaluation Time keyframed 0 -> frames LINEAR; pure math in `amvfx/subject_animation.py` + `tests/test_subject_animation.py`, headless test extended). Ninth stone SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (AMVFX_LightPath curve + AMVFX_LightArc_NN empties, Follow Path curve-follow off + Damped Track -Z aim at the plate centre — Damped Track, not Locked Track, because the arc leaves the y=0 plane — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the panel elevation by default; pure math in `amvfx/light_animation.py` + `tests/test_light_animation.py`, headless test extended). Tenth stone SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (AMVFX_FillLight Sun + cool-blue AMVFX_FillArrow cone, az 45° / el 30° / strength 1.5 — half the key, the 2:1 key:fill ratio — arc sweeps left-to-right against the key's right-to-left, so the ratio travels during the shot; pure math in `amvfx/fill_animation.py` + `tests/test_fill_animation.py`, headless test extended). Eleventh stone SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (AMVFX_RimLight Sun + warm-orange AMVFX_RimArrow cone, az 225° / el 45° / strength 1.5 — back-left, same side as the 315 key, ~45° behind the subject, above head height, half the key — arc sweeps right-to-left WITH the key, so the edge light stays on the key side while the fill moves against both; pure math in `amvfx/rim_animation.py` + `tests/test_rim_animation.py`, headless test extended). Twelfth stone SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (AMVFX_BgLight Sun + green AMVFX_BgArrow cone, az 0° / el 20° / strength 1.0 — straight in front, camera side, low, a third of the key — arc sweeps left-to-right AGAINST the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; pure math in `amvfx/background_animation.py` + `tests/test_background_animation.py`, headless test extended). The four-point rig is now COMPLETE. Thirteenth stone SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (AMVFX_Practical parent empty + base/stand/shade/bulb meshes on the floor at the background azimuth, distance 2.5, height 0.9 — a lamp the camera can see — with an emissive warm-tungsten bulb ~2700 K and a 2.0 W Point light inside the shade, about an 800 lm LED bulb, so the backdrop wash has a visible source; pure math in `amvfx/practical_lamp.py` + `tests/test_practical_lamp.py`, headless test extended). Fourteenth stone SHIPPED 2026-12-01 (v0.17.0): animate the lamp along a floor arc with the wash (AMVFX_PracticalPath curve + AMVFX_PracticalArc_NN empties, Follow Path curve-follow off + NO aim constraint — the lamp stays upright and its Point light is omnidirectional — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the lamp's own distance on the floor, left-to-right WITH the background wash so the visible source travels with the light it motivates; pure math in `amvfx/practical_animation.py` + `tests/test_practical_animation.py`, headless test extended). Next stone: a second wash from the other side |
 | 3D diorama / parallax stage | Plate split into depth layers on a mini 3D stage to preview camera moves, parallax and light direction before committing | Existing depth/alpha passes; Blender planes or an in-app 3D preview | Part of the conceptual camera/diorama track (2026-11-16); research + small prototypes first. First stone SHIPPED 2026-11-20 (v0.6.0): Blender depth-layer stage (see camera-rig row). Research 2026-11-20 (mouzeclick, olaf-motion, actionvfx — agree): the standard 2.5D workflow is 3–5 layers spaced on Z, pushed layers rescaled by the distance ratio (twice as far = 200%), camera animated, layers still; depth-map + Displacement Map is the faster alternative but stretches edges when pushed |
-| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Third step SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path + Locked Track aim + keyframed Evaluation Time, LINEAR). Fourth step SHIPPED 2026-11-24 (v0.10.0): subject path (curve + markers in the plate plane, walk / rise / circle, markers facing travel direction — the actor half of blocking, planned against the camera path). Fifth step SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker 00 driven along the subject path with Follow Path, curve-follow on, Evaluation Time 0 -> frames LINEAR — the actor's move plays in the timeline against the camera's). Sixth step SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (arc curve + step empties, Follow Path + Damped Track aim at the plate — the light's move against the subject's and the camera's, so the key direction travels mid-shot). Next: a fill light on its own arc |
+| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Third step SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path + Locked Track aim + keyframed Evaluation Time, LINEAR). Fourth step SHIPPED 2026-11-24 (v0.10.0): subject path (curve + markers in the plate plane, walk / rise / circle, markers facing travel direction — the actor half of blocking, planned against the camera path). Fifth step SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker 00 driven along the subject path with Follow Path, curve-follow on, Evaluation Time 0 -> frames LINEAR — the actor's move plays in the timeline against the camera's). Sixth step SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (arc curve + step empties, Follow Path + Damped Track aim at the plate — the light's move against the subject's and the camera's, so the key direction travels mid-shot). Seventh step SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (fill Sun + cool-blue arrow, arc sweeps left-to-right against the key's right-to-left, so the key-to-fill ratio travels during the shot — the three-point rig is now two-thirds built). Eighth step SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (rim Sun + warm-orange arrow, az 225° back-left, el 45° above head height, half the key — arc sweeps right-to-left with the key, so the edge light stays on the key side while the fill moves against both; the three-point rig is now COMPLETE). Ninth step SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (background Sun + green arrow, az 0° straight in front, el 20° low, a third of the key — arc sweeps left-to-right against the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; the four-point rig is now COMPLETE). Tenth step SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (floor lamp on the ground plane at the background azimuth, emissive warm-tungsten bulb + 2.0 W Point light inside the shade — the visible source for the background wash, the alibi/worker split the lighting guides agree on). Eleventh step SHIPPED 2026-12-01 (v0.17.0): animate the practical lamp along a floor arc with the wash (Follow Path curve-follow off, no aim — the Point light is omnidirectional — step empties are unrotated floor markers; the lamp's azimuth at every step equals the wash's, so the source and the light never disagree mid-shot). Next: a second wash from the other side |
 | Depth-map 3D lighting guide | Show editors how to turn the depth pass into real 3D geometry (AE displacement / Blender displacement, both already in AMVFX) and throw a point light at it, so a flat clip can be relit in 3D | Existing depth pass + Blender add-on displacement | Research 2026-11-17: AMV tutorials already teach this exact move with generated depth maps ("3D Lighting with Depth Maps in After Effects", amvtutorial.com) and AE 2025+ native 3D camera/spotlight setups; a worked guide + preset fits the scene-planning track — docs-sized, not a new model. DONE 2026-11-19 (v0.5.0): docs/depth-3d-lighting-guide.md (AE Displacement Map + 3D layer + Point light; Blender Z-Depth + light + ground plane; normal-pass light-direction tip). Sources re-verified 2026-11-19: amvtutorial listing + two Adobe helpx pages. |
 
 ### Vision / long-term reference (not a build item)
@@ -170,6 +170,341 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-12-01 (v0.17.0)** - **Blender add-on: animate the
+  practical lamp along a floor arc with the wash** (camera-rig
+  track, fourteenth stone): new
+  `amvfx.animate_practical_lamp_on_arc` operator + "Scene
+  Planning" panel props (`practical_arc` 60 default,
+  `practical_frames` 48 default, `practical_start_frame` 1
+  default): an `AMVFX_PracticalPath` curve through the sampled
+  floor arc (on the ground plane, y = -1, at the lamp's own
+  distance — 2.5 by default, not the lights' 5.0, because a lamp
+  is a thing in the room and the floor arc is the only arc it can
+  take) plus one `AMVFX_PracticalArc_NN` empty per step, so the
+  sweep reads in the viewport before anything plays; the lamp
+  sweeps LEFT-to-RIGHT, WITH the background wash, against the
+  key — the lamp's azimuth at every step equals the wash's
+  azimuth at that step, so the visible source travels with the
+  light it motivates and the two never disagree mid-shot; the
+  lamp's parent empty is driven along it with a Follow Path
+  constraint (curve-follow off — a lamp stays upright, it does
+  not lean into its direction of travel) and NO aim constraint —
+  the Suns need a Damped Track to keep their -Z aimed at the
+  plate, but a lamp has nothing to aim, its Point light is
+  omnidirectional, and the base, stand, shade, bulb and Point
+  light are all parented to the empty, so the whole lamp rides
+  the curve as one; the step empties are deliberately NOT aimed
+  at the plate either — they mark floor positions, and a floor
+  position has no direction, so they stay unrotated; the curve's
+  Evaluation Time is keyframed 0 at the start frame and `frames`
+  at the end frame, both LINEAR for constant speed — the same
+  ramp as the wash, the key, the fill, the rim, the camera and
+  the subject moves, so the seven stay in step at equal frame
+  counts; the parent's location is zeroed first (Follow Path
+  offset rule — the children sit in local coordinates, so they
+  follow it); missing lamp is refused in plain language,
+  re-running rebuilds the arc and replaces the constraint and
+  keys (no duplicates); add-on version (0, 17, 0); arc sampling
+  + keyframe math in pure `amvfx/practical_animation.py`
+  (delegates to `amvfx/path_animation.py` so the ramps cannot
+  drift; `lamp_travels_with_the_wash` pins the azimuth match
+  step for step) + `tests/test_practical_animation.py`, headless
+  test extended in `tests/test_blender_addon.py` — not runnable
+  on the dev VM, which has no Blender binary. **Bug fix:
+  re-placing the lamp after animating it no longer leaves an
+  orphaned curve datablock** — `_clear_practical` removed the
+  arc's objects by name prefix but the `AMVFX_PracticalPath`
+  curve datablock lingered in `bpy.data.curves`; a new
+  `_clear_practical_path()` helper (mirroring
+  `_clear_background_path`) removes the curve object, the step
+  empties AND the datablock, and `build_practical_lamp` calls it
+  on every re-place; headless regression check asserts the
+  datablock is gone. **UI: app header names the lamp
+  animation** alongside the other scene-planning tools; the panel
+  groups the lamp animation controls under the "Practical Lamp"
+  label. **Docs: practical-lamp-animation section** in
+  `docs/depth-3d-lighting-guide.md` (retiring the v0.16.0 "lamp
+  does not travel" limit, including the honest limit that the
+  lamp's arc shares the wash's azimuth but not its radius) +
+  README Scene Planning line + Blender Export README Verification
+  line. Research 2026-12-01: moving practicals / moving sources
+  cross-checked across four guides (dfirentals, screenweaver,
+  premiumbeat, flashboards — agree: a practical anchors the
+  lighting, so the visible source and the light it motivates must
+  travel together; movement in the light makes it believable;
+  sketch start/end positions with a curved arrow and a timing
+  note; a light that travels with the move keeps the subject
+  separated from the background); Blender 5.3.0 (10 Nov 2026)
+  still the current release with no API change affecting the
+  add-on; Gradio 6.32.0 (12 Nov) still the latest stable
+  (7.0.0.dev0 is a pre-release), so the `gradio>=6.32.0` pin
+  stands.
+- **2026-11-30 (v0.16.0)** - **Blender add-on: visible practical lamp
+  in frame** (camera-rig track, thirteenth stone): new
+  `amvfx.add_practical_lamp` operator (an `AMVFX_Practical` parent
+  empty on the floor — y = -1, the ground plane's height — with four
+  child meshes parented to it so the lamp moves as one: a base disc
+  and a stand in dark metal, a shade cone wider at the bottom like a
+  real lampshade in warm dark fabric, and a bulb sphere sitting
+  mid-shade with an emissive warm-tungsten material
+  `AMVFX_PracticalGlow`, about 2700 K, emission strength 5, so the
+  bulb glows without clipping the plate) + a Point light
+  (`AMVFX_PracticalLight`) inside the shade at the bulb, same warm
+  colour, at the panel strength — 2.0 W by default, about an 800 lm
+  LED bulb — + "Scene Planning" panel props (`practical_azimuth` 0
+  default, `practical_distance` 2.5 default, `practical_height` 0.9
+  default, `practical_strength` 2.0 default): the lamp is the
+  thirteenth stone and the first visible source on the stage — the
+  four-point rig was complete after v0.15.0 but sourceless, the
+  background wash being thrown by an invisible Sun; the lamp stands
+  where the wash comes from by default (azimuth 0, straight in
+  front, camera side, like the background light), a short distance
+  in front of the plate on the floor, inside the ground plane's
+  default depth (4.0), and the parts all scale with the height, so
+  a taller lamp is the same lamp, bigger; re-running replaces the
+  whole lamp (no duplicates); add-on version (0, 16, 0); floor
+  position + part dimensions + bulb colour in pure
+  `amvfx/practical_lamp.py` + `tests/test_practical_lamp.py`,
+  headless test extended in `tests/test_blender_addon.py` — not
+  runnable on the dev VM, which has no Blender binary. **Bug fix:
+  re-placing a static light after animating it no longer orphans
+  its arc** — the four `build_*_light` functions cleared the Follow
+  Path + aim constraints (v0.13.0 fix) but left the arc curve +
+  step empties in the scene as dead objects; each now also calls
+  its `_clear_*_path()` helper, so the stale arc goes with the
+  constraints; the camera is deliberately untouched — its motion
+  path is a user-built planning object, not an animation artifact —
+  with headless regression checks for all four lights. **UI: app
+  header names the practical lamp** alongside the other
+  scene-planning tools. **Docs: practical-lamp section** in
+  `docs/depth-3d-lighting-guide.md` (including the alibi/worker
+  split, the Blender manual's Point-light watt table, and the honest
+  limit that the lamp does not travel with the background arc) +
+  README Scene Planning line + Blender Export README Verification
+  line. Research 2026-11-30: practicals / motivated lighting
+  cross-checked across four guides (LibreTexts ch.13, dfirentals
+  ×2, HSM University CINE-221 — agree: a practical is a working
+  fixture visible in frame that justifies the light and adds depth;
+  the lamp is the alibi, not the worker; shades glow 1–3 stops
+  above the face, not clipped; warm tungsten ~2700 K reads
+  domestic); Blender Point-light power verified in the official
+  manual (Watts of radiant flux, not electrical watts; 800 lm LED
+  = 2.1 W); Blender 5.3.0 (10 Nov 2026) still the current release,
+  with 5.2.5 LTS + 4.5.17 LTS maintenance releases (23 Nov 2026,
+  bug fixes only) and no API change affecting the add-on; Gradio
+  6.32.0 (12 Nov) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.32.0` pin stands. **Push status
+  (2026-11-30): the snapshot push did NOT land** — two attempts (the
+  v0.13.0–v0.16.0 union, then the one allowed retry) were both killed
+  by service restarts with no output; live remote main is still
+  720a59ee / VERSION 0.12.0 — the v0.13.0, v0.14.0, v0.15.0 and
+  v0.16.0 pushes never landed, and no sync record was written for
+  any of them. The union manifest (17 paths,
+  `git diff 8336ac2..HEAD`) is saved at
+  `~/workspace/amvfx-union-push-manifest-v013-v016.bin` for the
+  next run to retry; the local commit is complete and tested.
+- **2026-11-29 (v0.15.0)** - **Blender add-on: background/practical
+  light on its own arc** (camera-rig track, twelfth stone): new
+  `amvfx.add_background_light` operator (an `AMVFX_BgLight` Sun + a
+  green `AMVFX_BgArrow` cone, green against the key arrow's yellow,
+  the fill arrow's cool blue and the rim arrow's warm orange so the
+  four lights read apart in the viewport) + `amvfx.animate_background_light_on_arc`
+  operator + "Scene Planning" panel props (`bg_azimuth` 0 default,
+  `bg_elevation` 20 default, `bg_strength` 1.0 default,
+  `bg_arc` 60 default, `bg_frames` 48 default,
+  `bg_start_frame` 1 default): the background light is the fourth
+  light of the four-point rig, completing it — azimuth 0 (straight
+  in front, camera side), elevation 20 (low, near floor level, so
+  it washes the backdrop instead of shaping the subject),
+  strength 1.0 (a third of the key's 3.0, a wash that lifts the
+  backdrop without competing with the subject lighting); an
+  `AMVFX_BgPath` curve through the sampled arc (centred on the
+  panel background azimuth at the panel elevation, radius 5.0 —
+  where the static background light sits) plus one
+  `AMVFX_BgArc_NN` empty per step, each aimed at the plate centre,
+  so the sweep reads in the viewport before anything plays; the
+  background light sweeps LEFT-to-RIGHT, AGAINST the key, with the
+  fill — so the backdrop wash travels against the key while the rim
+  stays on the key side — and the default centre azimuth 0 with a
+  60° arc starts at 330° and ends at 30°, crossing the 0°/360°
+  seam; the `AMVFX_BgLight` Sun is driven along it with a Follow
+  Path constraint (curve-follow off) and a Damped Track constraint
+  (track -Z) aimed at the shared `AMVFX_PlateTarget` — Damped
+  Track, not Locked Track, for the same reason as the key, fill
+  and rim (the arc leaves the y=0 plane; at elevation 20 the light
+  sits ~1.7 units above it); the curve's Evaluation Time is
+  keyframed 0 at the start frame and `frames` at the end frame,
+  both LINEAR for constant speed — the same ramp as the key, fill,
+  rim, camera and subject moves, so the six stay in step at equal
+  frame counts; the light's location is zeroed first (Follow Path
+  offset rule); the direction arrow stays where Add Background
+  Light put it — it marks the sweep centre, not the light's current
+  position; missing background light is refused in plain language,
+  re-running rebuilds the arc and replaces the constraints and keys
+  (no duplicates); add-on version (0, 15, 0); arc sampling +
+  keyframe math in pure `amvfx/background_animation.py`
+  (delegates to `amvfx/path_animation.py` so the ramps cannot
+  drift; `bg_arc_points` is exactly `fill_arc_points` at the same
+  centre, pinned by a test) + `tests/test_background_animation.py`,
+  headless test extended in `tests/test_blender_addon.py` — not
+  runnable on the dev VM, which has no Blender binary. **Why the
+  wash sits in front, low:** a Sun's position does not affect the
+  render, only its direction — the backdrop the camera sees is lit
+  by light travelling toward it (-Z), so a light placed behind the
+  plate would light only the backs of the depth layers, which the
+  camera never sees; the panel azimuth stays adjustable. **UI: app
+  header names the background light** alongside the other
+  scene-planning tools; the panel groups the background controls
+  under a "Background Light" label. **Docs: background-light +
+  background-animation sections** in
+  `docs/depth-3d-lighting-guide.md` (including the four-point
+  sources and the front-low reasoning) + README Scene Planning line
+  + Blender Export README Verification line. Research 2026-11-29:
+  four-point background-light placement cross-checked across four
+  guides (Sequence Handbook, HSM University, tutkit,
+  tacticalgearguy — agree: the fourth light is aimed at the
+  backdrop behind the subject, controlling how bright and how
+  separated the background looks; coloured background lights add
+  atmosphere); Blender 5.3 (10 Nov 2026) still the current release
+  with no API change affecting the add-on; Gradio 6.32.0 (12 Nov)
+  still the latest stable (7.0.0.dev0 is a pre-release), so the
+  `gradio>=6.32.0` pin stands. **Push status (2026-11-29): the
+  snapshot push did NOT land** — two attempts (v0.15.0 alone, then
+  the v0.13.0+v0.14.0+v0.15.0 union) were both killed by service
+  restarts; live remote main is still 720a59ee / VERSION 0.12.0 —
+  the v0.13.0 and v0.14.0 pushes never landed either, and no sync
+  record was written for any of them. The union manifest (15
+  paths, `git diff 8336ac2..HEAD`) is saved at
+  `~/workspace/amvfx-union-push-manifest-v013-v015.bin` for the
+  next run to retry; the local commit is complete and tested.
+- **2026-11-28 (v0.14.0)** - **Blender add-on: back/rim light on its
+  own arc** (camera-rig track, eleventh stone): new
+  `amvfx.add_rim_light` operator (an `AMVFX_RimLight` Sun + a
+  warm-orange `AMVFX_RimArrow` cone, orange against the key arrow's
+  yellow and the fill arrow's cool blue so the three lights read
+  apart in the viewport) + `amvfx.animate_rim_light_on_arc`
+  operator + "Scene Planning" panel props (`rim_azimuth` 225
+  default, `rim_elevation` 45 default, `rim_strength` 1.5 default,
+  `rim_arc` 60 default, `rim_frames` 48 default,
+  `rim_start_frame` 1 default): the rim is the third light of the
+  three-point rig, completing it — azimuth 225 (back-left, on the
+  same side as the 315 key, about 45° behind the subject, per Campus
+  Technology's explicit angle; the guides disagree on the side and
+  the guide records it — MediaGear puts the rim opposite the key,
+  azimuth 135, and the panel prop is adjustable), elevation 45
+  (above head height, so it traces the hair and shoulders),
+  strength 1.5 (half the key's 3.0, the usual back-light starting
+  level); an `AMVFX_RimPath` curve through the sampled arc (centred
+  on the panel rim azimuth at the panel elevation, radius 5.0 —
+  where the static rim sits) plus one `AMVFX_RimArc_NN` empty per
+  step, each aimed at the plate centre, so the sweep reads in the
+  viewport before anything plays; the rim sweeps RIGHT-to-LEFT,
+  WITH the key, against the fill's left-to-right, so the edge light
+  stays on the key side while the fill moves against both — the
+  key-to-fill ratio still travels, but the separation holds on the
+  lit side; the `AMVFX_RimLight` Sun is driven along it with a
+  Follow Path constraint (curve-follow off) and a Damped Track
+  constraint (track -Z) aimed at the shared `AMVFX_PlateTarget` —
+  Damped Track, not Locked Track, for the same reason as the key
+  and fill (the arc leaves the y=0 plane; at elevation 45 the light
+  sits ~3.5 units above it); the curve's Evaluation Time is
+  keyframed 0 at the start frame and `frames` at the end frame,
+  both LINEAR for constant speed — the same ramp as the key, fill,
+  camera and subject moves, so the five stay in step at equal frame
+  counts; the light's location is zeroed first (Follow Path offset
+  rule); the direction arrow stays where Add Rim Light put it — it
+  marks the sweep centre, not the light's current position; missing
+  rim light is refused in plain language, re-running rebuilds the
+  arc and replaces the constraints and keys (no duplicates); add-on
+  version (0, 14, 0); arc sampling + keyframe math in pure
+  `amvfx/rim_animation.py` (delegates to `amvfx/path_animation.py`
+  so the ramps cannot drift; `rim_arc_points` is exactly
+  `light_arc_points` at the same centre, pinned by a test) +
+  `tests/test_rim_animation.py`, headless test extended in
+  `tests/test_blender_addon.py` — not runnable on the dev VM, which
+  has no Blender binary. **Review catch (fixed before shipping):**
+  the new module's seam-wrap comment said a 350°-centre arc "ends
+  at 20" — true for the fill's sweep, wrong for the rim's (it
+  starts at 20 and ends at 320); corrected, and the installer
+  copies whole trees so the new module ships with no wiring change.
+  **UI: app header names the rim light** alongside the other
+  scene-planning tools; the panel groups the rim controls under a
+  "Rim Light" label. **Docs: rim-light + rim-animation sections**
+  in `docs/depth-3d-lighting-guide.md` (including the same-side /
+  opposite-side disagreement and six rim-placement sources) +
+  README Scene Planning line + Blender Export README Verification
+  line. Research 2026-11-28: rim/back-light placement cross-checked
+  across six guides (aurafocusstudio, expertphotography,
+  francalvoactor, filmmakingcentral, campustechnology, mediagear —
+  agree: behind, above head height, ~45° behind, about half the
+  key; disagree on the side, recorded); Blender 5.3 (10 Nov 2026)
+  still the current release with no API change affecting the add-on;
+  Gradio 6.32.0 (12 Nov) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.32.0` pin stands.
+- **2026-11-27 (v0.13.0)** - **Blender add-on: fill light on its own
+  arc** (camera-rig track, tenth stone): new `amvfx.add_fill_light`
+  operator (an `AMVFX_FillLight` Sun + a cool-blue
+  `AMVFX_FillArrow` cone, blue against the key arrow's yellow so the
+  two lights read apart in the viewport) + `amvfx.animate_fill_light_on_arc`
+  operator + "Scene Planning" panel props (`fill_azimuth` 45 default,
+  `fill_elevation` 30 default, `fill_strength` 1.5 default,
+  `fill_arc` 60 default, `fill_frames` 48 default,
+  `fill_start_frame` 1 default): the fill is the second half of the
+  three-point rig — azimuth 45 (camera-right, opposite the 315 key),
+  elevation 30 (lower than the key, near camera height), strength
+  1.5 (half the key's 3.0, the standard 2:1 key:fill ratio); an
+  `AMVFX_FillPath` curve through the sampled arc (centred on the
+  panel fill azimuth at the panel elevation, radius 5.0 — where the
+  static fill sits) plus one `AMVFX_FillArc_NN` empty per step, each
+  aimed at the plate centre, so the sweep reads in the viewport
+  before anything plays; the fill sweeps LEFT-to-RIGHT, against the
+  key's right-to-left, so the key-to-fill ratio — and the shadow
+  side — travels during the shot instead of both lights sliding the
+  same way together; the `AMVFX_FillLight` Sun is driven along it
+  with a Follow Path constraint (curve-follow off) and a Damped
+  Track constraint (track -Z) aimed at the shared
+  `AMVFX_PlateTarget` — Damped Track, not Locked Track, for the same
+  reason as the key (the arc leaves the y=0 plane; at elevation 30
+  the light sits 2.5 units above it); the curve's Evaluation Time is
+  keyframed 0 at the start frame and `frames` at the end frame, both
+  LINEAR for constant speed — the same ramp as the key, camera and
+  subject moves, so the four stay in step at equal frame counts; the
+  light's location is zeroed first (Follow Path offset rule); the
+  direction arrow stays where Add Fill Light put it — it marks the
+  sweep centre, not the light's current position; missing fill light
+  is refused in plain language, re-running rebuilds the arc and
+  replaces the constraints and keys (no duplicates); add-on version
+  (0, 13, 0); arc sampling + keyframe math in pure
+  `amvfx/fill_animation.py` (delegates to `amvfx/path_animation.py`
+  so the ramps cannot drift; `fill_arc_points` is the exact reverse
+  of `light_arc_points` at the same centre, pinned by a test) +
+  `tests/test_fill_animation.py`, headless test extended in
+  `tests/test_blender_addon.py` — not runnable on the dev VM, which
+  has no Blender binary. **Bug fix: re-adding the key light or the
+  camera after animating it no longer strands a live animation** —
+  the static placement used to keep the Follow Path + aim
+  constraints, so the panel position was treated as an offset from
+  the curve and the object ended up shifted off it; re-placing now
+  strips the AMVFX path/aim constraints first (new shared
+  `_clear_path_constraints` helper) and says so in its report, and
+  the fill light is built with the same guard from the start; headless
+  regression checks for the camera, the key light and the fill light.
+  **UI: app header names the fill-light animation** alongside the
+  other scene-planning tools; the panel groups the fill controls
+  under a "Fill Light" label. **Docs: fill-light + fill-animation
+  sections** in `docs/depth-3d-lighting-guide.md` (including the
+  five-guide fill-placement sources) + README Scene Planning line +
+  Blender Export README Verification line. Research 2026-11-27:
+  Blender 5.3 released 10 Nov 2026 (official release notes +
+  cgpress/alternativeto/indietooling/Linux Journal agree — Gaussian
+  Splats, DLSS 4.5 denoiser, Principled dispersion, EEVEE Material
+  Lighting nodes, Vulkan default; 5.2.4 LTS alongside) with no API
+  change affecting the add-on; Gradio 6.32.0 (12 Nov) still the
+  latest stable (7.0.0.dev0 is a pre-release), so the
+  `gradio>=6.32.0` pin stands; fill-light placement cross-checked
+  across five guides (LibreTexts ch.12, Wikipedia, LibreTexts 9.6,
+  StudioBinder, Artlist — agree: opposite side, 30–45° off-axis,
+  lower than the key, about half the key's brightness, 2:1 ratio).
 - **2026-11-26 (v0.12.0)** - **Blender add-on: animate the key light
   along an arc** (camera-rig track, ninth stone): new
   `amvfx.animate_key_light_on_arc` operator + "Scene Planning" panel

@@ -28,17 +28,33 @@ Builds a relightable plate from an AMVFX job folder (the output of
   spaced along Z, so editors can preview camera moves against the shot
   before committing — a Sun key light aimed from a chosen
   azimuth/elevation, with a direction arrow showing where the light
-  comes from, and a motion path (dolly-in / arc / truck) as a curve
-  with empties at each step, all aimed at the plate, so a move can be
-  planned and previewed before any keyframes are set — and the AMVFX
-  camera can then be animated along that path (Follow Path constraint
-  + Locked Track aim at the plate centre + keyframed Evaluation Time),
-  so the planned move becomes a real camera move in the timeline;
-  the subject gets its own path (walk / rise / circle) and can be
-  animated along it too, and the key light can be animated along an
-  arc of its own (Follow Path + Damped Track aim at the plate), so
-  the light sweeps across the subject while the camera and subject
-  move — the three halves of blocking, moving together.
+  comes from, and a fill light on the opposite side (the second half
+  of the three-point rig, half the key's strength, with its own
+  cooler arrow), and a back/rim light behind the subject (the third
+  light of the rig, tracing the hair and shoulders so the subject
+  lifts off the background, with its own warm arrow), and a motion
+  path (dolly-in / arc / truck) as a curve with empties at each step,
+  all aimed at the plate, so a move can be planned and previewed
+  before any keyframes are set — and the AMVFX camera can then be
+  animated along that path (Follow Path constraint + Locked Track aim
+  at the plate centre + keyframed Evaluation Time), so the planned
+  move becomes a real camera move in the timeline; the subject gets
+  its own path (walk / rise / circle) and can be animated along it
+  too, and the key light can be animated along an arc of its own
+  (Follow Path + Damped Track aim at the plate), so the light sweeps
+  across the subject while the camera and subject move — and the fill
+  light can be animated along an arc of its own the other way, so the
+  two lights move against each other and the key-to-fill ratio travels
+  during the shot — and the rim light can be animated along an arc of
+  its own the same way as the key, so the edge light stays on the key
+  side while the fill moves against both — the three lights of the
+  rig, the camera and the subject, moving together — and a
+  background light low in front of the plate (the fourth light of
+  the four-point rig, a wash aimed at the backdrop behind the
+  subject, a third of the key's strength, with its own green
+  arrow) that can be animated along an arc of its own the other
+  way to the key, so the backdrop wash travels against the key
+  while the rim stays on the key side.
 
 Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
 (or drop the amvfx_blender_export folder into your addons directory).
@@ -56,7 +72,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 12, 0),
+    "version": (0, 17, 0),
     "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -68,7 +84,26 @@ bl_info = {
                    "against the camera's, with the subject animated "
                    "along that path, and the key light animated along "
                    "an arc of its own, so the light sweeps across the "
-                   "subject while the camera and subject move.",
+                   "subject while the camera and subject move, and a "
+                   "fill light on the opposite side — the second half "
+                   "of the three-point rig — animated along an arc of "
+                   "its own the other way, so the two lights move "
+                   "against each other, and a back/rim light behind "
+                   "the subject — the third light of the rig — "
+                   "animated along an arc of its own the same way as "
+                   "the key, so the edge light stays on the key side, "
+                   "and a background light low in front of the plate — "
+                   "the fourth light of the four-point rig, a wash "
+                   "aimed at the backdrop — animated along an arc of "
+                   "its own the other way to the key, so the backdrop "
+                   "wash travels against the key, and a visible "
+                   "practical lamp standing on the ground plane in "
+                   "front of the plate — a lamp the camera can see, "
+                   "with a warm Point light inside its shade — so "
+                   "the backdrop wash has a source in frame, and "
+                   "the lamp animated along a floor arc of its own "
+                   "with the wash, so the visible source travels "
+                   "with the light it motivates.",
     "category": "Material",
 }
 
@@ -78,6 +113,12 @@ GROUND_MAT_NAME = "AMVFX_Ground"
 KEY_LIGHT_NAME = "AMVFX_KeyLight"
 ARROW_NAME = "AMVFX_LightArrow"
 ARROW_MAT_NAME = "AMVFX_LightArrow"
+FILL_LIGHT_NAME = "AMVFX_FillLight"
+FILL_ARROW_NAME = "AMVFX_FillArrow"
+FILL_ARROW_MAT_NAME = "AMVFX_FillArrow"
+RIM_LIGHT_NAME = "AMVFX_RimLight"
+RIM_ARROW_NAME = "AMVFX_RimArrow"
+RIM_ARROW_MAT_NAME = "AMVFX_RimArrow"
 LAYER_PREFIX = "AMVFX_Layer"
 LAYER_MAT_PREFIX = "AMVFX_LayerMat"
 PATH_NAME = "AMVFX_MotionPath"
@@ -87,6 +128,26 @@ SUBJECT_EMPTY_PREFIX = "AMVFX_Subject"
 SUBJECT_FOLLOW_CONSTRAINT_NAME = "AMVFX_FollowPath"
 LIGHT_PATH_NAME = "AMVFX_LightPath"
 LIGHT_ARC_EMPTY_PREFIX = "AMVFX_LightArc"
+FILL_PATH_NAME = "AMVFX_FillPath"
+FILL_ARC_EMPTY_PREFIX = "AMVFX_FillArc"
+RIM_PATH_NAME = "AMVFX_RimPath"
+RIM_ARC_EMPTY_PREFIX = "AMVFX_RimArc"
+BG_LIGHT_NAME = "AMVFX_BgLight"
+BG_ARROW_NAME = "AMVFX_BgArrow"
+BG_ARROW_MAT_NAME = "AMVFX_BgArrow"
+BG_PATH_NAME = "AMVFX_BgPath"
+BG_ARC_EMPTY_PREFIX = "AMVFX_BgArc"
+PRACTICAL_NAME = "AMVFX_Practical"
+PRACTICAL_BASE_NAME = "AMVFX_Practical_Base"
+PRACTICAL_STAND_NAME = "AMVFX_Practical_Stand"
+PRACTICAL_SHADE_NAME = "AMVFX_Practical_Shade"
+PRACTICAL_BULB_NAME = "AMVFX_Practical_Bulb"
+PRACTICAL_LIGHT_NAME = "AMVFX_PracticalLight"
+PRACTICAL_GLOW_MAT_NAME = "AMVFX_PracticalGlow"
+PRACTICAL_SHADE_MAT_NAME = "AMVFX_PracticalShade"
+PRACTICAL_METAL_MAT_NAME = "AMVFX_PracticalMetal"
+PRACTICAL_PATH_NAME = "AMVFX_PracticalPath"
+PRACTICAL_ARC_EMPTY_PREFIX = "AMVFX_PracticalArc"
 TARGET_NAME = "AMVFX_PlateTarget"
 FOLLOW_CONSTRAINT_NAME = "AMVFX_FollowPath"
 AIM_CONSTRAINT_NAME = "AMVFX_AimPlate"
@@ -307,6 +368,190 @@ class AMVFXProps(PropertyGroup):
     light_start_frame: IntProperty(
         name="Light Animation Start Frame",
         description="First frame of the key-light move along the arc",
+        default=1, min=1, max=10000)
+    fill_azimuth: FloatProperty(
+        name="Fill Light Azimuth",
+        description="Compass angle of the fill light around the plate: "
+                    "0 = straight in front (camera side), 90 = "
+                    "camera-right, 180 = behind, 270/315 = camera-left. "
+                    "The fill sits on the opposite side of the camera "
+                    "from the key — the classic three-point fill is 45 "
+                    "(camera-right, against the 315 key)",
+        default=45.0, min=0.0, max=360.0)
+    fill_elevation: FloatProperty(
+        name="Fill Light Elevation",
+        description="How high the fill light sits above the plate — "
+                    "lower than the key, near camera height (the "
+                    "classic three-point fill is ~30 deg). Capped "
+                    "below 90 so the light direction stays well-defined",
+        default=30.0, min=5.0, max=89.0)
+    fill_strength: FloatProperty(
+        name="Fill Light Strength",
+        description="Sun light energy for the fill light — about half "
+                    "the key's, the standard 2:1 key:fill ratio "
+                    "(planning value, not a calibrated sun)",
+        default=1.5, min=0.1, max=10.0)
+    fill_arc: FloatProperty(
+        name="Fill Light Arc",
+        description="How far the fill light sweeps, in degrees: the "
+                    "fill starts arc/2 to the left of the fill azimuth "
+                    "and ends arc/2 to the right of it — the opposite "
+                    "direction to the key, so the two lights move "
+                    "against each other and the key-to-fill ratio "
+                    "travels during the shot",
+        default=60.0, min=1.0, max=180.0)
+    fill_frames: IntProperty(
+        name="Fill Animation Frames",
+        description="How many frames the fill-light move takes (48 = "
+                    "2 seconds at 24 fps): the fill-arc curve's "
+                    "Evaluation Time is keyframed 0 at the start "
+                    "frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    fill_start_frame: IntProperty(
+        name="Fill Animation Start Frame",
+        description="First frame of the fill-light move along the arc",
+        default=1, min=1, max=10000)
+    rim_azimuth: FloatProperty(
+        name="Rim Light Azimuth",
+        description="Compass angle of the rim light around the plate: "
+                    "0 = straight in front (camera side), 90 = "
+                    "camera-right, 180 = behind, 270/315 = camera-left. "
+                    "The rim sits BEHIND the subject — the classic "
+                    "three-point rim is 225 (back-left, on the same "
+                    "side as the 315 key, about 45 deg behind it); "
+                    "some guides put it opposite the key (135) — the "
+                    "azimuth is yours to set",
+        default=225.0, min=0.0, max=360.0)
+    rim_elevation: FloatProperty(
+        name="Rim Light Elevation",
+        description="How high the rim light sits above the plate — "
+                    "above head height, so it traces the hair and "
+                    "shoulders (the classic three-point rim is ~45 "
+                    "deg). Capped below 90 so the light direction "
+                    "stays well-defined",
+        default=45.0, min=5.0, max=89.0)
+    rim_strength: FloatProperty(
+        name="Rim Light Strength",
+        description="Sun light energy for the rim light — about half "
+                    "the key's, the usual back-light starting level "
+                    "(planning value, not a calibrated sun)",
+        default=1.5, min=0.1, max=10.0)
+    rim_arc: FloatProperty(
+        name="Rim Light Arc",
+        description="How far the rim light sweeps, in degrees: the "
+                    "rim starts arc/2 to the right of the rim azimuth "
+                    "and ends arc/2 to the left of it — the SAME "
+                    "direction as the key, so the edge light stays on "
+                    "the key side while the fill moves against both",
+        default=60.0, min=1.0, max=180.0)
+    rim_frames: IntProperty(
+        name="Rim Animation Frames",
+        description="How many frames the rim-light move takes (48 = "
+                    "2 seconds at 24 fps): the rim-arc curve's "
+                    "Evaluation Time is keyframed 0 at the start "
+                    "frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    rim_start_frame: IntProperty(
+        name="Rim Animation Start Frame",
+        description="First frame of the rim-light move along the arc",
+        default=1, min=1, max=10000)
+    bg_azimuth: FloatProperty(
+        name="Background Light Azimuth",
+        description="Compass angle of the background light around the "
+                    "plate: 0 = straight in front (camera side), 90 = "
+                    "camera-right, 180 = behind, 270/315 = camera-left. "
+                    "The background light is a wash aimed at the "
+                    "backdrop behind the subject — it sits low in "
+                    "front of the plate (the classic four-point "
+                    "background light is centred, near floor level)",
+        default=0.0, min=0.0, max=360.0)
+    bg_elevation: FloatProperty(
+        name="Background Light Elevation",
+        description="How high the background light sits above the "
+                    "plate — low, near floor level, so it washes the "
+                    "backdrop instead of shaping the subject (the "
+                    "classic background wash is ~20 deg). Capped "
+                    "below 90 so the light direction stays well-defined",
+        default=20.0, min=5.0, max=89.0)
+    bg_strength: FloatProperty(
+        name="Background Light Strength",
+        description="Sun light energy for the background light — about "
+                    "a third of the key's, a wash that lifts the "
+                    "backdrop without competing with the subject "
+                    "lighting (planning value, not a calibrated sun)",
+        default=1.0, min=0.1, max=10.0)
+    bg_arc: FloatProperty(
+        name="Background Light Arc",
+        description="How far the background light sweeps, in degrees: "
+                    "the wash starts arc/2 to the left of the "
+                    "background azimuth and ends arc/2 to the right "
+                    "of it — the opposite direction to the key, so "
+                    "the backdrop wash travels against the key while "
+                    "the rim stays on the key side",
+        default=60.0, min=1.0, max=180.0)
+    bg_frames: IntProperty(
+        name="Background Animation Frames",
+        description="How many frames the background-light move takes "
+                    "(48 = 2 seconds at 24 fps): the background-arc "
+                    "curve's Evaluation Time is keyframed 0 at the "
+                    "start frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    bg_start_frame: IntProperty(
+        name="Background Animation Start Frame",
+        description="First frame of the background-light move along "
+                    "the arc",
+        default=1, min=1, max=10000)
+    practical_azimuth: FloatProperty(
+        name="Practical Lamp Azimuth",
+        description="Compass angle of the practical lamp around the "
+                    "plate: 0 = straight in front (camera side), 90 = "
+                    "camera-right, 180 = behind, 270/315 = camera-left. "
+                    "The lamp stands where the background wash comes "
+                    "from by default (0, like the background light), "
+                    "so the wash has a visible source in frame",
+        default=0.0, min=0.0, max=360.0)
+    practical_distance: FloatProperty(
+        name="Practical Lamp Distance",
+        description="How far in front of the plate the lamp stands, "
+                    "on the ground plane (Blender units — the plate "
+                    "is 2 units tall). Keep it inside the ground "
+                    "plane's depth, or extend the ground plane to "
+                    "match",
+        default=2.5, min=0.5, max=10.0)
+    practical_height: FloatProperty(
+        name="Practical Lamp Height",
+        description="How tall the lamp is (Blender units — the plate "
+                    "is 2 units tall, so 0.9 is a floor lamp against "
+                    "it). Base, stand, shade and bulb all scale with "
+                    "the height, so the proportions hold",
+        default=0.9, min=0.3, max=2.0)
+    practical_strength: FloatProperty(
+        name="Practical Lamp Strength",
+        description="Power of the Point light inside the lampshade, "
+                    "in Watts (radiant flux, not the watts on a "
+                    "bulb's box — Blender manual: an 800 lm LED bulb "
+                    "is about 2.1 W). The bulb glows warm regardless; "
+                    "this is the light the lamp actually throws",
+        default=2.0, min=0.05, max=22.0)
+    practical_arc: FloatProperty(
+        name="Practical Lamp Arc",
+        description="How far the lamp sweeps along the floor, in "
+                    "degrees: the lamp starts arc/2 to the left of "
+                    "the lamp azimuth and ends arc/2 to the right "
+                    "of it — the same direction as the background "
+                    "wash, so the visible source travels with the "
+                    "light it motivates, against the key",
+        default=60.0, min=1.0, max=180.0)
+    practical_frames: IntProperty(
+        name="Practical Lamp Animation Frames",
+        description="How many frames the lamp move takes "
+                    "(48 = 2 seconds at 24 fps): the lamp-arc "
+                    "curve's Evaluation Time is keyframed 0 at the "
+                    "start frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    practical_start_frame: IntProperty(
+        name="Practical Lamp Animation Start Frame",
+        description="First frame of the lamp move along the floor arc",
         default=1, min=1, max=10000)
     path_type: EnumProperty(
         name="Motion Path Type",
@@ -604,6 +849,27 @@ def build_plate(context):
                  f"{'ON' if props.z_depth_enabled else 'off'}.")
 
 
+def _clear_path_constraints(obj):
+    """Remove an object's AMVFX path/aim constraints (Follow Path +
+    Damped/Locked Track aimed at the plate) and return how many were
+    removed.
+
+    Used when an animated object is re-placed statically (Add Camera
+    from Plate, Add Key/Fill/Rim Light): a Follow Path constraint left
+    over from an earlier animation would treat the new static
+    location as an offset from the curve and shift the object off
+    it, so re-placing must clear the animation first — the button
+    means "put it back at the panel position, unanimated". Returns 0
+    when the object was never animated, so the message stays quiet.
+    """
+    removed = 0
+    for con in list(obj.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            obj.constraints.remove(con)
+            removed += 1
+    return removed
+
+
 def build_camera(context):
     """Camera-from-plate (roadmap backlog #2): a camera matched to the
     source plate, so editors can plan moves against the shot.
@@ -670,6 +936,11 @@ def build_camera(context):
     else:
         obj.data = cam_data
     context.scene.camera = obj
+    # A stale Follow Path constraint from an earlier camera animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the camera off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
 
     scene = context.scene
     scene.render.resolution_x = width
@@ -683,8 +954,9 @@ def build_camera(context):
     obj.location = (0.0, 0.0, dist)
     obj.rotation_euler = (0.0, 0.0, 0.0)  # looks down -Z, at the plate
     cam_data.clip_end = max(100.0, dist * 10.0)
+    note = " (previous path animation cleared)" if cleared else ""
     return (obj, f"Camera from plate: {width}x{height}, "
-                 f"background = {img.name}, distance {dist:.2f}.")
+                 f"background = {img.name}, distance {dist:.2f}.{note}")
 
 
 def build_ground_plane(context):
@@ -928,7 +1200,9 @@ def build_key_light(context):
     * defaults are the classic three-point key: azimuth 315
       (front-left, 45 deg off the camera axis) and elevation 45
       (see docs/depth-3d-lighting-guide.md for the sources),
-    * re-running re-aims the same objects (no duplicates).
+    * re-running re-aims the same objects (no duplicates), and removes
+      a stale arc curve + step empties left by an earlier animation
+      (v0.16.0: re-placing used to orphan them in the scene).
 
     The direction math is the same as amvfx/lighting.py (the add-on
     ships standalone, so the two formulas are duplicated here):
@@ -957,6 +1231,17 @@ def build_key_light(context):
         context.collection.objects.link(obj)
     else:
         obj.data = light_data
+    # A stale Follow Path constraint from an earlier arc animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the light off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
+    # The arc curve + step empties are animation artifacts too: an
+    # earlier "Animate Key Light on Arc" built them, and the static
+    # light no longer follows them — leaving them behind would strand
+    # a dead curve in the scene. Re-placing the static light removes
+    # its stale arc as well as its constraints (v0.16.0).
+    _clear_light_path()
     obj.location = pos * 5.0
     obj.rotation_mode = "QUATERNION"
     obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
@@ -991,9 +1276,348 @@ def build_key_light(context):
     label = ("front", "front-right", "right", "back-right",
              "back", "back-left", "left",
              "front-left")[int(round(az_deg / 45.0)) % 8]
+    note = " (previous arc animation cleared)" if cleared else ""
     return (obj, f"Key light: {label}, {el_deg:.0f} deg above "
                  f"(az {az_deg:.0f} deg), strength "
-                 f"{props.light_strength:.1f}.")
+                 f"{props.light_strength:.1f}.{note}")
+
+
+def build_fill_light(context):
+    """Fill light (roadmap camera-rig track, next stone after the key
+    light's arc animation): the second half of the three-point rig —
+    a Sun fill light on the opposite side of the camera from the key,
+    plus a cone arrow showing where the fill comes from.
+
+    * creates (or reuses) an AMVFX_FillLight Sun light — a Sun is
+      directional, so its location does not affect the render (Blender
+      manual); it is placed out on the fill side so the viewport gizmo
+      sits where the light comes from,
+    * the light shines along its local -Z, so it is aimed with
+      ``Vector(direction).to_track_quat('-Z', 'Y')``,
+    * creates (or reuses) an AMVFX_FillArrow cone between the light
+      and the plate, apex pointing along the light-travel direction,
+      in a cool blue material — the key's arrow is yellow, so the two
+      lights read apart in the viewport at a glance,
+    * defaults are the classic three-point fill: azimuth 45
+      (front-right, opposite the 315 key), elevation 30 (lower than
+      the key, near camera height) and strength 1.5 — half the key's
+      3.0, the standard 2:1 key:fill ratio (see
+      docs/depth-3d-lighting-guide.md for the sources),
+    * re-running re-aims the same objects (no duplicates), and clears
+      any stale arc-animation constraints first, so re-placing the
+      static fill after animating it cannot leave it offset off its
+      arc (see _clear_path_constraints), and removes the stale arc
+      curve + step empties the animation left behind (v0.16.0:
+      re-placing used to orphan them in the scene).
+
+    The direction math is the same as amvfx/lighting.py (the add-on
+    ships standalone, so the two formulas are duplicated here):
+    position = (sin(az)*cos(el), sin(el), cos(az)*cos(el)) with
+    azimuth 0 = straight in front of the plate (camera side, +Z),
+    increasing toward camera-right; travel direction = -position.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.fill_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.fill_elevation)))
+    pos = Vector((math.sin(az) * math.cos(el),
+                  math.sin(el),
+                  math.cos(az) * math.cos(el)))
+    direction = -pos  # the light travels from the light toward the subject
+
+    light_data = bpy.data.lights.get(FILL_LIGHT_NAME) or \
+        bpy.data.lights.new(FILL_LIGHT_NAME, "SUN")
+    light_data.energy = props.fill_strength
+    obj = bpy.data.objects.get(FILL_LIGHT_NAME)
+    if obj is None:
+        obj = bpy.data.objects.new(FILL_LIGHT_NAME, light_data)
+        context.collection.objects.link(obj)
+    else:
+        obj.data = light_data
+    # A stale Follow Path constraint from an earlier arc animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the light off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
+    # The arc curve + step empties are animation artifacts too (see
+    # build_key_light): re-placing the static fill removes its stale
+    # arc as well as its constraints (v0.16.0).
+    _clear_fill_path()
+    obj.location = pos * 5.0
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+
+    arrow = bpy.data.objects.get(FILL_ARROW_NAME)
+    if arrow is None:
+        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12,
+                                        radius2=0.0, depth=0.7,
+                                        location=tuple(pos * 2.2))
+        arrow = context.active_object
+        arrow.name = FILL_ARROW_NAME
+    arrow.location = pos * 2.2
+    arrow.rotation_mode = "QUATERNION"
+    # cone apex is +Z: aim +Z along the travel direction
+    arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
+    mat = bpy.data.materials.get(FILL_ARROW_MAT_NAME) or \
+        bpy.data.materials.new(FILL_ARROW_MAT_NAME)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        # Cool blue, against the key arrow's yellow: the two lights
+        # read apart in the viewport at a glance.
+        bsdf.inputs["Base Color"].default_value = (0.35, 0.6, 1.0, 1.0)
+        rough = bsdf.inputs.get("Roughness")
+        if rough is not None:
+            rough.default_value = 0.5
+    if not arrow.data.materials:
+        arrow.data.materials.append(mat)
+    else:
+        arrow.data.materials[0] = mat
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    note = " (previous arc animation cleared)" if cleared else ""
+    return (obj, f"Fill light: {label}, {el_deg:.0f} deg above "
+                 f"(az {az_deg:.0f} deg), strength "
+                 f"{props.fill_strength:.1f} — half the key, the "
+                 f"2:1 key:fill ratio.{note}")
+
+
+def build_rim_light(context):
+    """Back/rim light (roadmap camera-rig track, next stone after the
+    fill light's arc animation): the third light of the three-point
+    rig — a Sun rim light behind the subject, plus a cone arrow
+    showing where the rim comes from.
+
+    * creates (or reuses) an AMVFX_RimLight Sun light — a Sun is
+      directional, so its location does not affect the render (Blender
+      manual); it is placed out behind the subject so the viewport
+      gizmo sits where the light comes from,
+    * the light shines along its local -Z, so it is aimed with
+      ``Vector(direction).to_track_quat('-Z', 'Y')``,
+    * creates (or reuses) an AMVFX_RimArrow cone between the light
+      and the plate, apex pointing along the light-travel direction,
+      in a warm orange material — the key's arrow is yellow and the
+      fill's is cool blue, so the three lights read apart in the
+      viewport at a glance (and a warm rim is the common look),
+    * defaults are the classic three-point rim: azimuth 225
+      (back-left, on the same side as the 315 key, about 45 degrees
+      behind the subject — Campus Technology's explicit angle; some
+      guides put the rim opposite the key, see
+      docs/depth-3d-lighting-guide.md), elevation 45 (above head
+      height, so it traces the hair and shoulders) and strength 1.5
+      — half the key's 3.0, the usual back-light starting level,
+    * re-running re-aims the same objects (no duplicates), and clears
+      any stale arc-animation constraints first, so re-placing the
+      static rim after animating it cannot leave it offset off its
+      arc (see _clear_path_constraints), and removes the stale arc
+      curve + step empties the animation left behind (v0.16.0:
+      re-placing used to orphan them in the scene).
+
+    The direction math is the same as amvfx/lighting.py (the add-on
+    ships standalone, so the two formulas are duplicated here):
+    position = (sin(az)*cos(el), sin(el), cos(az)*cos(el)) with
+    azimuth 0 = straight in front of the plate (camera side, +Z),
+    increasing toward camera-right; travel direction = -position.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.rim_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.rim_elevation)))
+    pos = Vector((math.sin(az) * math.cos(el),
+                  math.sin(el),
+                  math.cos(az) * math.cos(el)))
+    direction = -pos  # the light travels from the light toward the subject
+
+    light_data = bpy.data.lights.get(RIM_LIGHT_NAME) or \
+        bpy.data.lights.new(RIM_LIGHT_NAME, "SUN")
+    light_data.energy = props.rim_strength
+    obj = bpy.data.objects.get(RIM_LIGHT_NAME)
+    if obj is None:
+        obj = bpy.data.objects.new(RIM_LIGHT_NAME, light_data)
+        context.collection.objects.link(obj)
+    else:
+        obj.data = light_data
+    # A stale Follow Path constraint from an earlier arc animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the light off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
+    # The arc curve + step empties are animation artifacts too (see
+    # build_key_light): re-placing the static rim removes its stale
+    # arc as well as its constraints (v0.16.0).
+    _clear_rim_path()
+    obj.location = pos * 5.0
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+
+    arrow = bpy.data.objects.get(RIM_ARROW_NAME)
+    if arrow is None:
+        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12,
+                                        radius2=0.0, depth=0.7,
+                                        location=tuple(pos * 2.2))
+        arrow = context.active_object
+        arrow.name = RIM_ARROW_NAME
+    arrow.location = pos * 2.2
+    arrow.rotation_mode = "QUATERNION"
+    # cone apex is +Z: aim +Z along the travel direction
+    arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
+    mat = bpy.data.materials.get(RIM_ARROW_MAT_NAME) or \
+        bpy.data.materials.new(RIM_ARROW_MAT_NAME)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        # Warm orange, against the key arrow's yellow and the fill
+        # arrow's cool blue: the three lights read apart in the
+        # viewport at a glance, and a warm rim is the common look.
+        bsdf.inputs["Base Color"].default_value = (1.0, 0.55, 0.2, 1.0)
+        rough = bsdf.inputs.get("Roughness")
+        if rough is not None:
+            rough.default_value = 0.5
+    if not arrow.data.materials:
+        arrow.data.materials.append(mat)
+    else:
+        arrow.data.materials[0] = mat
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    note = " (previous arc animation cleared)" if cleared else ""
+    return (obj, f"Rim light: {label}, {el_deg:.0f} deg above "
+                 f"(az {az_deg:.0f} deg), strength "
+                 f"{props.rim_strength:.1f} — half the key, the "
+                 f"back-light starting level.{note}")
+
+
+def build_background_light(context):
+    """Background light (roadmap camera-rig track, next stone after
+    the rim light's arc animation): the fourth light of the
+    four-point rig — a Sun background light washing the backdrop
+    behind the subject, plus a cone arrow showing where the wash
+    comes from.
+
+    * creates (or reuses) an AMVFX_BgLight Sun light — a Sun is
+      directional, so its location does not affect the render
+      (Blender manual); it is placed out on the background side so
+      the viewport gizmo sits where the light comes from,
+    * the light shines along its local -Z, so it is aimed with
+      ``Vector(direction).to_track_quat('-Z', 'Y')``,
+    * creates (or reuses) an AMVFX_BgArrow cone between the light
+      and the plate, apex pointing along the light-travel direction,
+      in a green material — the key's arrow is yellow, the fill's
+      is cool blue and the rim's is warm orange, so the four lights
+      read apart in the viewport at a glance,
+    * defaults are the classic four-point background wash: azimuth 0
+      (straight in front, camera side), elevation 20 (low, near
+      floor level, so it washes the backdrop instead of shaping
+      the subject) and strength 1.0 — a third of the key's 3.0, a
+      wash that lifts the backdrop without competing with the
+      subject lighting (see docs/depth-3d-lighting-guide.md for
+      the sources),
+    * re-running re-aims the same objects (no duplicates), and clears
+      any stale arc-animation constraints first, so re-placing the
+      static background light after animating it cannot leave it
+      offset off its arc (see _clear_path_constraints), and removes
+      the stale arc curve + step empties the animation left behind
+      (v0.16.0: re-placing used to orphan them in the scene).
+
+    Why the wash sits in front, not behind the plate: a Sun's
+    position does not affect the render, only its direction — and
+    the backdrop the camera sees is lit by light travelling toward
+    it (-Z). A light placed behind the plate would light only the
+    backs of the depth layers, which the camera never sees. The
+    panel azimuth stays adjustable, so an editor who wants the
+    wash to come in from a side just sets it.
+
+    The direction math is the same as amvfx/lighting.py (the add-on
+    ships standalone, so the two formulas are duplicated here):
+    position = (sin(az)*cos(el), sin(el), cos(az)*cos(el)) with
+    azimuth 0 = straight in front of the plate (camera side, +Z),
+    increasing toward camera-right; travel direction = -position.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.bg_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.bg_elevation)))
+    pos = Vector((math.sin(az) * math.cos(el),
+                  math.sin(el),
+                  math.cos(az) * math.cos(el)))
+    direction = -pos  # the light travels from the light toward the subject
+
+    light_data = bpy.data.lights.get(BG_LIGHT_NAME) or \
+        bpy.data.lights.new(BG_LIGHT_NAME, "SUN")
+    light_data.energy = props.bg_strength
+    obj = bpy.data.objects.get(BG_LIGHT_NAME)
+    if obj is None:
+        obj = bpy.data.objects.new(BG_LIGHT_NAME, light_data)
+        context.collection.objects.link(obj)
+    else:
+        obj.data = light_data
+    # A stale Follow Path constraint from an earlier arc animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the light off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
+    # The arc curve + step empties are animation artifacts too (see
+    # build_key_light): re-placing the static background light
+    # removes its stale arc as well as its constraints (v0.16.0).
+    _clear_background_path()
+    obj.location = pos * 5.0
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+
+    arrow = bpy.data.objects.get(BG_ARROW_NAME)
+    if arrow is None:
+        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12,
+                                        radius2=0.0, depth=0.7,
+                                        location=tuple(pos * 2.2))
+        arrow = context.active_object
+        arrow.name = BG_ARROW_NAME
+    arrow.location = pos * 2.2
+    arrow.rotation_mode = "QUATERNION"
+    # cone apex is +Z: aim +Z along the travel direction
+    arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
+    mat = bpy.data.materials.get(BG_ARROW_MAT_NAME) or \
+        bpy.data.materials.new(BG_ARROW_MAT_NAME)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        # Green, against the key arrow's yellow, the fill arrow's
+        # cool blue and the rim arrow's warm orange: the four
+        # lights read apart in the viewport at a glance.
+        bsdf.inputs["Base Color"].default_value = (0.3, 0.85, 0.4, 1.0)
+        rough = bsdf.inputs.get("Roughness")
+        if rough is not None:
+            rough.default_value = 0.5
+    if not arrow.data.materials:
+        arrow.data.materials.append(mat)
+    else:
+        arrow.data.materials[0] = mat
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    note = " (previous arc animation cleared)" if cleared else ""
+    return (obj, f"Background light: {label}, {el_deg:.0f} deg above "
+                 f"(az {az_deg:.0f} deg), strength "
+                 f"{props.bg_strength:.1f} — a third of the key, the "
+                 f"backdrop wash.{note}")
 
 
 def _motion_path_start_distance(context):
@@ -1680,6 +2304,878 @@ def build_animate_light(context):
                    f"marks the sweep centre.")
 
 
+def _clear_fill_path():
+    """Remove an earlier AMVFX fill arc (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == FILL_PATH_NAME or \
+                obj.name.startswith(FILL_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == FILL_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_fill_light(context):
+    """Animate the fill light along an arc (roadmap camera-rig track,
+    next stone after animating the key light): the planned fill
+    direction becomes a real light move in the timeline, playing
+    against the key's arc on the same stage — the second half of the
+    three-point rig, moving against the key.
+
+    * needs an AMVFX_FillLight — refused in plain language when
+      missing, nothing half-applied. (Run 'Add Fill Light +
+      Direction Arrow' first; its azimuth/elevation are the centre
+      of the sweep, and its strength is the light that travels.)
+    * the arc is built (or rebuilt) here from the panel props — it is
+      fully determined by them, so there is no separate planning
+      button: an AMVFX_FillPath curve through the sampled arc points
+      at a fixed elevation, centred on the panel fill azimuth,
+      sweeping ``fill_arc`` degrees from camera-left toward
+      camera-right — the OPPOSITE direction to the key, which sweeps
+      right-to-left, so the two lights move against each other and
+      the key-to-fill ratio travels during the shot — plus one
+      AMVFX_FillArc_NN empty per sampled step, each aimed at the
+      plate centre, so the sweep reads in the viewport before
+      anything plays;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — the same values as amvfx/fill_animation.py, which
+      shares the ramp with the key, camera and subject moves so the
+      four stay in step at equal frame counts; the keys are LINEAR,
+      so the light travels at a constant speed (ease in/out is a
+      Graph Editor edit, not a default);
+    * a Follow Path constraint puts the light on the curve
+      (``use_curve_follow`` off — the aim comes from the Damped
+      Track, not the curve tangent) and a Damped Track constraint
+      (track -Z) keeps it aimed at the AMVFX_PlateTarget empty at
+      the plate centre — the same target the camera and the key aim
+      at. Damped Track, not Locked Track: the manual's Damped Track
+      constrains one local axis to point at the target with a pure
+      swing rotation, from any position, while Locked Track confines
+      its track axis to the plane perpendicular to the locked axis —
+      and the fill arc leaves the y=0 plane the camera paths live in
+      (at elevation 30 the light sits 2.5 units above it), so a
+      lock-Y track could never aim down at the plate. For a Sun
+      light the unconstrained roll is irrelevant: only the -Z
+      direction reaches the render;
+    * the light's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the light off the
+      curve. A Sun's location does not affect the render, so zeroing
+      it costs nothing;
+    * the direction arrow is left where Add Fill Light put it: it
+      marks the sweep centre (the panel azimuth/elevation), not the
+      light's current position — the light itself travels the arc;
+    * re-running rebuilds the arc, replaces the two constraints and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as amvfx/fill_animation.py (the
+    add-on ships standalone, so the two formulas are duplicated here,
+    as with the key light in amvfx/lighting.py and the camera path in
+    amvfx/motion_path.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    light = bpy.data.objects.get(FILL_LIGHT_NAME)
+    if light is None:
+        return None, ("No fill light yet — run 'Add Fill Light + "
+                      "Direction Arrow' first.")
+    az = math.radians(max(0.0, min(360.0, props.fill_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.fill_elevation)))
+    arc_deg = max(1.0, min(180.0, props.fill_arc))
+    radius = 5.0  # where build_fill_light places the static light
+    steps = 6
+    frames = max(2, props.fill_frames)
+    start = max(1, props.fill_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the fill sweeps LEFT-to-RIGHT (az - arc/2
+        # toward az + arc/2), against the key's right-to-left sweep.
+        a = (math.degrees(az) - arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((radius * math.sin(a) * math.cos(el),
+                    radius * math.sin(el),
+                    radius * math.cos(a) * math.cos(el)))
+
+    # Aim target at the plate centre (reused on re-run; shared with
+    # the camera and key-light animations).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX constraints on the light, then rebuild
+    # the arc curve (the old curve's Follow Path target would dangle
+    # otherwise — the constraints are re-added below, targeting the
+    # new curve).
+    for con in list(light.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            light.constraints.remove(con)
+    _clear_fill_path()
+    curve_data = bpy.data.curves.new(FILL_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(FILL_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{FILL_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+
+    follow = light.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    aim_con = light.constraints.new("DAMPED_TRACK")
+    aim_con.name = AIM_CONSTRAINT_NAME
+    aim_con.target = target
+    aim_con.track_axis = "TRACK_NEGATIVE_Z"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the light sits exactly on the curve.
+    light.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (light, f"Fill light animated on arc: {label} fill "
+                   f"(az {az_deg:.0f} deg, {el_deg:.0f} deg up) sweeps "
+                   f"{arc_deg:.0f} deg the other way to the key, frames "
+                   f"{start}-{end} ({frames} frames), Evaluation Time "
+                   f"0 -> {frames} (constant speed), -Z aimed at the "
+                   f"plate — the arrow still marks the sweep centre.")
+
+
+def _clear_rim_path():
+    """Remove an earlier AMVFX rim arc (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == RIM_PATH_NAME or \
+                obj.name.startswith(RIM_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == RIM_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_rim_light(context):
+    """Animate the rim light along an arc (roadmap camera-rig track,
+    next stone after animating the fill light): the planned rim
+    direction becomes a real light move in the timeline, playing
+    with the key's arc on the same stage — the third light of the
+    three-point rig, moving with the key.
+
+    * needs an AMVFX_RimLight — refused in plain language when
+      missing, nothing half-applied. (Run 'Add Rim Light +
+      Direction Arrow' first; its azimuth/elevation are the centre
+      of the sweep, and its strength is the light that travels.)
+    * the arc is built (or rebuilt) here from the panel props — it is
+      fully determined by them, so there is no separate planning
+      button: an AMVFX_RimPath curve through the sampled arc points
+      at a fixed elevation, centred on the panel rim azimuth,
+      sweeping ``rim_arc`` degrees from camera-right toward
+      camera-left — the SAME direction as the key, which also sweeps
+      right-to-left, so the rim stays on the key side while the fill
+      arcs the other way and the key-to-fill ratio travels during
+      the shot — plus one AMVFX_RimArc_NN empty per sampled step,
+      each aimed at the plate centre, so the sweep reads in the
+      viewport before anything plays;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — the same values as amvfx/rim_animation.py, which
+      shares the ramp with the key, fill, camera and subject moves so
+      the five stay in step at equal frame counts; the keys are LINEAR,
+      so the light travels at a constant speed (ease in/out is a
+      Graph Editor edit, not a default);
+    * a Follow Path constraint puts the light on the curve
+      (``use_curve_follow`` off — the aim comes from the Damped
+      Track, not the curve tangent) and a Damped Track constraint
+      (track -Z) keeps it aimed at the AMVFX_PlateTarget empty at
+      the plate centre — the same target the camera, the key and the
+      fill aim at. Damped Track, not Locked Track: the manual's
+      Damped Track constrains one local axis to point at the target
+      with a pure swing rotation, from any position, while Locked
+      Track confines its track axis to the plane perpendicular to
+      the locked axis — and the rim arc leaves the y=0 plane the
+      camera paths live in (at elevation 45 the light sits ~3.5
+      units above it), so a lock-Y track could never aim down at
+      the plate. For a Sun light the unconstrained roll is
+      irrelevant: only the -Z direction reaches the render;
+    * the light's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the light off the
+      curve. A Sun's location does not affect the render, so zeroing
+      it costs nothing;
+    * the direction arrow is left where Add Rim Light put it: it
+      marks the sweep centre (the panel azimuth/elevation), not the
+      light's current position — the light itself travels the arc;
+    * re-running rebuilds the arc, replaces the two constraints and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as amvfx/rim_animation.py (the
+    add-on ships standalone, so the two formulas are duplicated here,
+    as with the key light in amvfx/lighting.py and the camera path in
+    amvfx/motion_path.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    light = bpy.data.objects.get(RIM_LIGHT_NAME)
+    if light is None:
+        return None, ("No rim light yet — run 'Add Rim Light + "
+                      "Direction Arrow' first.")
+    az = math.radians(max(0.0, min(360.0, props.rim_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.rim_elevation)))
+    arc_deg = max(1.0, min(180.0, props.rim_arc))
+    radius = 5.0  # where build_rim_light places the static light
+    steps = 6
+    frames = max(2, props.rim_frames)
+    start = max(1, props.rim_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the rim sweeps RIGHT-to-LEFT (az + arc/2
+        # toward az - arc/2), WITH the key and against the fill.
+        a = (math.degrees(az) + arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((radius * math.sin(a) * math.cos(el),
+                    radius * math.sin(el),
+                    radius * math.cos(a) * math.cos(el)))
+
+    # Aim target at the plate centre (reused on re-run; shared with
+    # the camera, key-light and fill-light animations).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX constraints on the light, then rebuild
+    # the arc curve (the old curve's Follow Path target would dangle
+    # otherwise — the constraints are re-added below, targeting the
+    # new curve).
+    for con in list(light.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            light.constraints.remove(con)
+    _clear_rim_path()
+    curve_data = bpy.data.curves.new(RIM_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(RIM_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{RIM_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+
+    follow = light.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    aim_con = light.constraints.new("DAMPED_TRACK")
+    aim_con.name = AIM_CONSTRAINT_NAME
+    aim_con.target = target
+    aim_con.track_axis = "TRACK_NEGATIVE_Z"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the light sits exactly on the curve.
+    light.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (light, f"Rim light animated on arc: {label} rim "
+                   f"(az {az_deg:.0f} deg, {el_deg:.0f} deg up) sweeps "
+                   f"{arc_deg:.0f} deg with the key, frames "
+                   f"{start}-{end} ({frames} frames), Evaluation Time "
+                   f"0 -> {frames} (constant speed), -Z aimed at the "
+                   f"plate — the arrow still marks the sweep centre.")
+
+
+def _clear_background_path():
+    """Remove an earlier AMVFX background arc (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == BG_PATH_NAME or \
+                obj.name.startswith(BG_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == BG_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_background_light(context):
+    """Animate the background light along an arc (roadmap camera-rig
+    track, next stone after animating the rim light): the planned
+    backdrop wash becomes a real light move in the timeline, playing
+    against the key's arc on the same stage — the fourth light of
+    the four-point rig, moving against the key.
+
+    * needs an AMVFX_BgLight — refused in plain language when
+      missing, nothing half-applied. (Run 'Add Background Light +
+      Direction Arrow' first; its azimuth/elevation are the centre
+      of the sweep, and its strength is the light that travels.)
+    * the arc is built (or rebuilt) here from the panel props — it is
+      fully determined by them, so there is no separate planning
+      button: an AMVFX_BgPath curve through the sampled arc points
+      at a fixed elevation, centred on the panel background azimuth,
+      sweeping ``bg_arc`` degrees from camera-left toward
+      camera-right — the OPPOSITE direction to the key, which sweeps
+      right-to-left, so the backdrop wash travels against the key
+      while the rim stays on the key side — plus one
+      AMVFX_BgArc_NN empty per sampled step, each aimed at the plate
+      centre, so the sweep reads in the viewport before anything
+      plays;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — the same values as amvfx/background_animation.py,
+      which shares the ramp with the key, fill, rim, camera and
+      subject moves so the six stay in step at equal frame counts;
+      the keys are LINEAR, so the light travels at a constant speed
+      (ease in/out is a Graph Editor edit, not a default);
+    * a Follow Path constraint puts the light on the curve
+      (``use_curve_follow`` off — the aim comes from the Damped
+      Track, not the curve tangent) and a Damped Track constraint
+      (track -Z) keeps it aimed at the AMVFX_PlateTarget empty at
+      the plate centre — the same target the camera, the key, the
+      fill and the rim aim at. Damped Track, not Locked Track: the
+      manual's Damped Track constrains one local axis to point at
+      the target with a pure swing rotation, from any position,
+      while Locked Track confines its track axis to the plane
+      perpendicular to the locked axis — and the background arc
+      leaves the y=0 plane the camera paths live in (at elevation
+      20 the light sits ~1.7 units above it), so a lock-Y track
+      could never aim down at the plate. For a Sun light the
+      unconstrained roll is irrelevant: only the -Z direction
+      reaches the render;
+    * the light's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the light off the
+      curve. A Sun's location does not affect the render, so zeroing
+      it costs nothing;
+    * the direction arrow is left where Add Background Light put it:
+      it marks the sweep centre (the panel azimuth/elevation), not
+      the light's current position — the light itself travels the
+      arc;
+    * re-running rebuilds the arc, replaces the two constraints and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as
+    amvfx/background_animation.py (the add-on ships standalone, so
+    the two formulas are duplicated here, as with the key light in
+    amvfx/lighting.py and the camera path in amvfx/motion_path.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    light = bpy.data.objects.get(BG_LIGHT_NAME)
+    if light is None:
+        return None, ("No background light yet — run 'Add Background "
+                      "Light + Direction Arrow' first.")
+    az = math.radians(max(0.0, min(360.0, props.bg_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.bg_elevation)))
+    arc_deg = max(1.0, min(180.0, props.bg_arc))
+    radius = 5.0  # where build_background_light places the static light
+    steps = 6
+    frames = max(2, props.bg_frames)
+    start = max(1, props.bg_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the background light sweeps LEFT-to-RIGHT
+        # (az - arc/2 toward az + arc/2), WITH the fill and against
+        # the key. The default centre azimuth 0 with a 60-degree arc
+        # starts at 330 and ends at 30.
+        a = (math.degrees(az) - arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((radius * math.sin(a) * math.cos(el),
+                    radius * math.sin(el),
+                    radius * math.cos(a) * math.cos(el)))
+
+    # Aim target at the plate centre (reused on re-run; shared with
+    # the camera, key-light, fill-light and rim-light animations).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX constraints on the light, then rebuild
+    # the arc curve (the old curve's Follow Path target would dangle
+    # otherwise — the constraints are re-added below, targeting the
+    # new curve).
+    for con in list(light.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            light.constraints.remove(con)
+    _clear_background_path()
+    curve_data = bpy.data.curves.new(BG_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(BG_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{BG_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+
+    follow = light.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    aim_con = light.constraints.new("DAMPED_TRACK")
+    aim_con.name = AIM_CONSTRAINT_NAME
+    aim_con.target = target
+    aim_con.track_axis = "TRACK_NEGATIVE_Z"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the light sits exactly on the curve.
+    light.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (light, f"Background light animated on arc: {label} wash "
+                   f"(az {az_deg:.0f} deg, {el_deg:.0f} deg up) sweeps "
+                   f"{arc_deg:.0f} deg against the key, frames "
+                   f"{start}-{end} ({frames} frames), Evaluation Time "
+                   f"0 -> {frames} (constant speed), -Z aimed at the "
+                   f"plate — the arrow still marks the sweep centre.")
+
+
+def _clear_practical():
+    """Remove an earlier AMVFX practical lamp (parent + parts + light)."""
+    names = (PRACTICAL_NAME, PRACTICAL_BASE_NAME, PRACTICAL_STAND_NAME,
+             PRACTICAL_SHADE_NAME, PRACTICAL_BULB_NAME,
+             PRACTICAL_LIGHT_NAME)
+    for obj in list(bpy.data.objects):
+        if obj.name in names or obj.name.startswith(PRACTICAL_NAME):
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def build_practical_lamp(context):
+    """Visible practical lamp (roadmap camera-rig track, thirteenth
+    stone): a lamp the camera can see, standing on the ground plane
+    in front of the plate, so the background wash has a source in
+    frame — the next stone after the background light's arc
+    animation, which left the four-point rig complete but sourceless.
+
+    * creates (or reuses) an ``AMVFX_Practical`` parent empty on the
+      floor (y = -1, the ground plane's height) at the panel azimuth
+      and distance — azimuth 0, straight in front, by default, the
+      same side the background wash comes from — with four child
+      meshes parented to it: a base disc, a stand, a shade cone
+      (wider at the bottom, like a real lampshade) and a bulb sphere
+      sitting mid-shade;
+    * the bulb gets an emissive warm-tungsten material
+      (``AMVFX_PracticalGlow``, about 2700 K, emission strength 5)
+      so it glows without clipping the plate, and a Point light
+      (``AMVFX_PracticalLight``) sits inside the shade at the bulb,
+      same warm colour, at the panel strength — about an 800 lm LED
+      bulb by default (2.0 W; Blender manual's "Power of Lights"
+      table: 800 lm LED = 2.1 W). The lamp is the alibi the audience
+      reads; the Point light is the worker that throws the warm
+      pool — the split the lighting guides agree on (see
+      docs/depth-3d-lighting-guide.md);
+    * the parts are built at local coordinates (parent empty has
+      identity rotation, so local Y is world up) and scaled from the
+      panel height — base, stand, shade and bulb all stay in
+      proportion, so a taller lamp is the same lamp, bigger;
+    * re-running replaces the whole lamp (no duplicates).
+
+    The placement math is the same as amvfx/practical_lamp.py (the
+    add-on ships standalone, so the two formulas are duplicated
+    here): position = (sin(az) * distance, -1, cos(az) * distance)
+    with azimuth 0 = straight in front of the plate (camera side,
+    +Z), the same compass as amvfx/lighting.py. The lamp stands ON
+    the floor, not at the background light's height: a Sun's position
+    does not affect the render, but a lamp is a thing in the room,
+    and things in rooms stand on the floor. The default distance
+    (2.5) sits inside the ground plane's default depth (4.0); an
+    editor who pushes the lamp further out should extend the ground
+    plane to match.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.practical_azimuth)))
+    dist = max(0.5, min(10.0, props.practical_distance))
+    height = max(0.3, min(2.0, props.practical_height))
+    strength = max(0.05, min(22.0, props.practical_strength))
+    # Floor position: sin(az) across, cos(az) toward the camera, on
+    # the ground plane (y = -1). Same compass as the lights.
+    base_pos = Vector((math.sin(az) * dist, -1.0, math.cos(az) * dist))
+    # Part dimensions as fractions of the height (same ratios as
+    # amvfx/practical_lamp.py lamp_parts).
+    base_h = 0.035 * height
+    shade_h = 0.25 * height
+    stand_top = height - shade_h
+    parts = {
+        "base_radius": 0.14 * height,
+        "base_height": base_h,
+        "base_y": base_h / 2.0,
+        "stand_radius": 0.022 * height,
+        "stand_height": stand_top - base_h,
+        "stand_y": base_h + (stand_top - base_h) / 2.0,
+        "shade_height": shade_h,
+        "shade_bottom_radius": 0.20 * height,
+        "shade_top_radius": 0.11 * height,
+        "shade_y": height - shade_h / 2.0,
+        "bulb_radius": 0.06 * height,
+        "bulb_y": height - shade_h / 2.0,
+    }
+    warm = (1.0, 0.65, 0.35, 1.0)  # warm tungsten, ~2700 K
+
+    _clear_practical()
+    # Also drop a stale lamp arc (curve object + datablock): the
+    # name-prefix clear above removes the arc's objects, but the
+    # curve datablock would linger orphaned in bpy.data.curves —
+    # the same stale-arc class of bug the four lights fixed in
+    # v0.16.0, now for the lamp too.
+    _clear_practical_path()
+    parent = bpy.data.objects.new(PRACTICAL_NAME, None)
+    parent.empty_display_type = "PLAIN_AXES"
+    parent.empty_display_size = 0.15
+    context.collection.objects.link(parent)
+    parent.location = base_pos
+
+    def _metal_mat():
+        mat = bpy.data.materials.get(PRACTICAL_METAL_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL_METAL_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (0.12, 0.09, 0.06, 1.0)
+            rough = bsdf.inputs.get("Roughness")
+            if rough is not None:
+                rough.default_value = 0.4
+            metal = bsdf.inputs.get("Metallic")
+            if metal is not None:
+                metal.default_value = 0.8
+        return mat
+
+    def _shade_mat():
+        mat = bpy.data.materials.get(PRACTICAL_SHADE_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL_SHADE_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            # Warm dark fabric, like a linen shade.
+            bsdf.inputs["Base Color"].default_value = (0.35, 0.22, 0.12, 1.0)
+            rough = bsdf.inputs.get("Roughness")
+            if rough is not None:
+                rough.default_value = 0.9
+        return mat
+
+    def _glow_mat():
+        mat = bpy.data.materials.get(PRACTICAL_GLOW_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL_GLOW_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = warm
+            emission = bsdf.inputs.get("Emission Color")
+            if emission is not None:
+                emission.default_value = warm
+            strength_in = bsdf.inputs.get("Emission Strength")
+            if strength_in is not None:
+                strength_in.default_value = 5.0
+        return mat
+
+    # Cylinder/cone primitives point along local Z; -90 deg about X
+    # stands them on local Y (up). For the shade cone the apex
+    # (radius2, +Z) ends up on top, so the wide end sits at the
+    # bottom — a lampshade, not a funnel.
+    metal = _metal_mat()
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=32, radius=parts["base_radius"],
+        depth=parts["base_height"],
+        location=(0.0, parts["base_y"], 0.0))
+    base = context.active_object
+    base.name = PRACTICAL_BASE_NAME
+    base.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    base.parent = parent
+    base.data.materials.append(metal)
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=16, radius=parts["stand_radius"],
+        depth=parts["stand_height"],
+        location=(0.0, parts["stand_y"], 0.0))
+    stand = context.active_object
+    stand.name = PRACTICAL_STAND_NAME
+    stand.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    stand.parent = parent
+    stand.data.materials.append(metal)
+    shade_mat = _shade_mat()
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=32, radius1=parts["shade_bottom_radius"],
+        radius2=parts["shade_top_radius"],
+        depth=parts["shade_height"],
+        location=(0.0, parts["shade_y"], 0.0))
+    shade = context.active_object
+    shade.name = PRACTICAL_SHADE_NAME
+    shade.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    shade.parent = parent
+    shade.data.materials.append(shade_mat)
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        radius=parts["bulb_radius"],
+        location=(0.0, parts["bulb_y"], 0.0))
+    bulb = context.active_object
+    bulb.name = PRACTICAL_BULB_NAME
+    bulb.parent = parent
+    bulb.data.materials.append(_glow_mat())
+
+    light_data = bpy.data.lights.get(PRACTICAL_LIGHT_NAME) or \
+        bpy.data.lights.new(PRACTICAL_LIGHT_NAME, "POINT")
+    light_data.energy = strength
+    light_data.color = warm[:3]
+    light_obj = bpy.data.objects.new(PRACTICAL_LIGHT_NAME, light_data)
+    context.collection.objects.link(light_obj)
+    light_obj.location = (0.0, parts["bulb_y"], 0.0)
+    light_obj.parent = parent
+
+    az_deg = math.degrees(az)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (parent, f"Practical lamp: floor lamp at {label} "
+                    f"(az {az_deg:.0f} deg), {dist:.1f} out, "
+                    f"{height:.2f} tall, warm {strength:.1f} W Point "
+                    f"light inside the shade — the visible source "
+                    f"for the background wash.")
+
+
+def _clear_practical_path():
+    """Remove an earlier AMVFX lamp arc (curve + step empties).
+
+    Mirrors _clear_background_path: the curve object AND its
+    datablock go, so re-placing the lamp after animating it leaves
+    no orphaned curve behind. (The plain _clear_practical name
+    clear removes the arc's objects by prefix, but the datablock
+    would linger in bpy.data.curves.)
+    """
+    for obj in list(bpy.data.objects):
+        if obj.name == PRACTICAL_PATH_NAME or \
+                obj.name.startswith(PRACTICAL_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == PRACTICAL_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_practical_lamp(context):
+    """Animate the practical lamp along a floor arc (roadmap
+    camera-rig track, fourteenth stone): the visible source for the
+    background wash becomes a real move in the timeline, travelling
+    WITH the wash — the next stone after the lamp itself (v0.16.0),
+    which left the lamp standing still at the sweep centre while
+    the wash arced across the backdrop.
+
+    * needs an AMVFX_Practical lamp — refused in plain language
+      when missing, nothing half-applied. (Run 'Add Practical Lamp
+      (Visible Source)' first; its azimuth and distance are the
+      centre of the sweep, and its Point light rides inside the
+      shade.)
+    * the arc is built (or rebuilt) here from the panel props — it
+      is fully determined by them, so there is no separate planning
+      button: an AMVFX_PracticalPath curve through the sampled arc
+      points on the floor (y = -1, the ground plane's height) at
+      the lamp's own distance — the radius is the panel distance
+      (2.5 by default), not the lights' 5.0, because a lamp is a
+      thing in the room and the floor arc is the only arc it can
+      take — centred on the panel lamp azimuth, sweeping
+      ``practical_arc`` degrees from camera-left toward
+      camera-right — the SAME direction as the background wash,
+      against the key, so the visible source travels with the light
+      it motivates and the two never disagree mid-shot — plus one
+      AMVFX_PracticalArc_NN empty per sampled step, so the sweep
+      reads in the viewport before anything plays. Unlike the
+      lights' step empties, these are NOT aimed at the plate: they
+      mark floor positions, and a floor position has no direction,
+      so they stay unrotated;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its
+      Evaluation Time is keyframed 0 at the start frame and
+      ``frames`` at the end frame — the same values as
+      amvfx/practical_animation.py, which shares the ramp with the
+      background light, the key, the fill, the rim, the camera and
+      the subject moves so the seven stay in step at equal frame
+      counts; the keys are LINEAR, so the lamp travels at a
+      constant speed (ease in/out is a Graph Editor edit, not a
+      default);
+    * a Follow Path constraint puts the lamp's parent empty on the
+      curve (``use_curve_follow`` off — a lamp stays upright, it
+      does not lean into its direction of travel the way a camera
+      or a subject marker does) and there is NO aim constraint:
+      the Suns need a Damped Track to keep their -Z aimed at the
+      plate, but a lamp has nothing to aim — its Point light is
+      omnidirectional, and the child meshes and the Point light
+      are parented to the empty, so the whole lamp rides the curve
+      as one;
+    * the parent's own location is zeroed first: a Follow Path
+      owner's location is used as an offset from its position on
+      the path (manual), so a non-zero location would shift the
+      lamp off the curve. The children sit in local coordinates
+      relative to the parent, so zeroing the parent costs them
+      nothing — they follow it;
+    * re-running rebuilds the arc, replaces the constraint and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as
+    amvfx/practical_animation.py (the add-on ships standalone, so
+    the two formulas are duplicated here, as with the background
+    light in amvfx/background_animation.py).
+    """
+    import math
+
+    props = context.scene.amvfx
+    lamp = bpy.data.objects.get(PRACTICAL_NAME)
+    if lamp is None:
+        return None, ("No practical lamp yet — run 'Add Practical "
+                      "Lamp (Visible Source)' first.")
+    az = math.radians(max(0.0, min(360.0, props.practical_azimuth)))
+    dist = max(0.5, min(10.0, props.practical_distance))
+    arc_deg = max(1.0, min(180.0, props.practical_arc))
+    steps = 6
+    frames = max(2, props.practical_frames)
+    start = max(1, props.practical_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the lamp sweeps LEFT-to-RIGHT (az - arc/2
+        # toward az + arc/2), WITH the background wash and against
+        # the key. The default centre azimuth 0 with a 60-degree
+        # arc starts at 330 and ends at 30.
+        a = (math.degrees(az) - arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((dist * math.sin(a), -1.0, dist * math.cos(a)))
+
+    # Replace any earlier AMVFX Follow Path constraint on the lamp
+    # parent, then rebuild the arc curve (the old curve's Follow
+    # Path target would dangle otherwise — the constraint is
+    # re-added below, targeting the new curve).
+    for con in list(lamp.constraints):
+        if con.name == FOLLOW_CONSTRAINT_NAME:
+            lamp.constraints.remove(con)
+    _clear_practical_path()
+    curve_data = bpy.data.curves.new(PRACTICAL_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(PRACTICAL_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{PRACTICAL_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        # Deliberately NOT aimed at the plate: these mark floor
+        # positions, and a floor position has no direction.
+
+    follow = lamp.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the lamp sits exactly on the curve. The
+    # children are in local coordinates, so they follow the parent.
+    lamp.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (lamp, f"Practical lamp animated on floor arc: {label} "
+                  f"lamp (az {az_deg:.0f} deg, {dist:.1f} out) sweeps "
+                  f"{arc_deg:.0f} deg with the background wash, "
+                  f"frames {start}-{end} ({frames} frames), "
+                  f"Evaluation Time 0 -> {frames} (constant speed) "
+                  f"— the visible source travels with the wash, "
+                  f"upright, no aim needed.")
+
+
 # --------------------------------------------------------------------------
 # operators + panel
 # --------------------------------------------------------------------------
@@ -1824,6 +3320,118 @@ class AMVFX_OT_animate_light(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_fill_light(Operator):
+    bl_idname = "amvfx.add_fill_light"
+    bl_label = "Add Fill Light + Direction Arrow"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_fill_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_fill_light(Operator):
+    bl_idname = "amvfx.animate_fill_light_on_arc"
+    bl_label = "Animate Fill Light on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_fill_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_rim_light(Operator):
+    bl_idname = "amvfx.add_rim_light"
+    bl_label = "Add Rim Light + Direction Arrow"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_rim_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_rim_light(Operator):
+    bl_idname = "amvfx.animate_rim_light_on_arc"
+    bl_label = "Animate Rim Light on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_rim_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_background_light(Operator):
+    bl_idname = "amvfx.add_background_light"
+    bl_label = "Add Background Light + Direction Arrow"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_background_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_background_light(Operator):
+    bl_idname = "amvfx.animate_background_light_on_arc"
+    bl_label = "Animate Background Light on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_background_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_practical_lamp(Operator):
+    bl_idname = "amvfx.add_practical_lamp"
+    bl_label = "Add Practical Lamp (Visible Source)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_practical_lamp(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_practical_lamp(Operator):
+    bl_idname = "amvfx.animate_practical_lamp_on_arc"
+    bl_label = "Animate Practical Lamp on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_practical_lamp(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 class AMVFX_OT_compositor(Operator):
     bl_idname = "amvfx.add_exr_compositor"
     bl_label = "Add Multi-Layer EXR to Compositor"
@@ -1880,6 +3488,45 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "light_arc")
         plan_box.prop(props, "light_frames")
         plan_box.prop(props, "light_start_frame")
+        plan_box.label(text="Fill Light", icon="LIGHT_SUN")
+        plan_box.operator("amvfx.add_fill_light", icon="LIGHT_SUN")
+        plan_box.prop(props, "fill_azimuth")
+        plan_box.prop(props, "fill_elevation")
+        plan_box.prop(props, "fill_strength")
+        plan_box.operator("amvfx.animate_fill_light_on_arc", icon="PLAY")
+        plan_box.prop(props, "fill_arc")
+        plan_box.prop(props, "fill_frames")
+        plan_box.prop(props, "fill_start_frame")
+        plan_box.label(text="Rim Light", icon="LIGHT_SUN")
+        plan_box.operator("amvfx.add_rim_light", icon="LIGHT_SUN")
+        plan_box.prop(props, "rim_azimuth")
+        plan_box.prop(props, "rim_elevation")
+        plan_box.prop(props, "rim_strength")
+        plan_box.operator("amvfx.animate_rim_light_on_arc", icon="PLAY")
+        plan_box.prop(props, "rim_arc")
+        plan_box.prop(props, "rim_frames")
+        plan_box.prop(props, "rim_start_frame")
+        plan_box.label(text="Background Light", icon="LIGHT_SUN")
+        plan_box.operator("amvfx.add_background_light", icon="LIGHT_SUN")
+        plan_box.prop(props, "bg_azimuth")
+        plan_box.prop(props, "bg_elevation")
+        plan_box.prop(props, "bg_strength")
+        plan_box.operator("amvfx.animate_background_light_on_arc",
+                          icon="PLAY")
+        plan_box.prop(props, "bg_arc")
+        plan_box.prop(props, "bg_frames")
+        plan_box.prop(props, "bg_start_frame")
+        plan_box.label(text="Practical Lamp", icon="LIGHT_AREA")
+        plan_box.operator("amvfx.add_practical_lamp", icon="LIGHT_AREA")
+        plan_box.prop(props, "practical_azimuth")
+        plan_box.prop(props, "practical_distance")
+        plan_box.prop(props, "practical_height")
+        plan_box.prop(props, "practical_strength")
+        plan_box.operator("amvfx.animate_practical_lamp_on_arc",
+                          icon="PLAY")
+        plan_box.prop(props, "practical_arc")
+        plan_box.prop(props, "practical_frames")
+        plan_box.prop(props, "practical_start_frame")
         plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
         plan_box.prop(props, "path_type")
         plan_box.prop(props, "path_steps")
@@ -1916,6 +3563,10 @@ classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_key_light, AMVFX_OT_motion_path,
            AMVFX_OT_animate_camera, AMVFX_OT_subject_path,
            AMVFX_OT_animate_subject, AMVFX_OT_animate_light,
+           AMVFX_OT_fill_light, AMVFX_OT_animate_fill_light,
+           AMVFX_OT_rim_light, AMVFX_OT_animate_rim_light,
+           AMVFX_OT_background_light, AMVFX_OT_animate_background_light,
+           AMVFX_OT_practical_lamp, AMVFX_OT_animate_practical_lamp,
            AMVFX_OT_compositor, AMVFX_PT_panel)
 
 

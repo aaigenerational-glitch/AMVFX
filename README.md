@@ -135,7 +135,10 @@ same panel adds a camera matched to the plate, a ground plane at the
 plate's bottom edge, a **depth-layer stage** that splits the plate
 into depth bands on separate planes for 2.5D parallax previews, a
 **key light with a direction arrow** (azimuth/elevation, classic
-three-point defaults) for planning light direction, and a **motion
+three-point defaults) for planning light direction, and a **fill
+light with its own cooler arrow** (opposite side, half the key's
+strength, the 2:1 key:fill ratio) — the second half of the
+three-point rig — and a **motion
 path** (dolly-in / arc / truck as a curve with empties aimed at the
 plate) for planning camera moves — plus **Animate Camera on Path**,
 which drives the camera along that path (Follow Path + Locked Track
@@ -148,11 +151,42 @@ Evaluation Time) over a chosen frame range while the other markers
 stay as blocking reference — plus **Animate Key Light on Arc**, which
 sweeps the key light across the subject on its own arc (Follow Path +
 Damped Track aim at the plate, keyframed Evaluation Time) over a
-chosen frame range, so the light, the camera and the subject all play
-in the same timeline. Rebuilding a motion or subject path while the
+chosen frame range, and **Animate Fill Light on Arc**, which sweeps
+the fill light across the subject on its own arc the other way
+(Follow Path + Damped Track aim at the plate, keyframed Evaluation
+Time) over a chosen frame range, so the two lights move against each
+other and the key-to-fill ratio travels during the shot, and a
+**back/rim light behind the subject with its own warm arrow**
+(back-left, above head height, half the key's strength) — the third
+light of the three-point rig — plus **Animate Rim Light on Arc**,
+which sweeps the rim light across the subject on its own arc the
+same way as the key (Follow Path + Damped Track aim at the plate,
+keyframed Evaluation Time) over a chosen frame range, so the edge
+light stays on the key side while the fill moves against both, and a
+**background light low in front of the plate with its own green arrow**
+(centred, near floor level, a third of the key's strength) — the fourth
+light of the four-point rig, a wash aimed at the backdrop behind the
+subject — plus **Animate Background Light on Arc**, which sweeps the
+wash across the backdrop on its own arc the other way to the key
+(Follow Path + Damped Track aim at the plate, keyframed Evaluation
+Time) over a chosen frame range, so the backdrop wash travels against
+the key while the rim stays on the key side, and a **practical lamp
+standing on the ground plane in front of the plate** — a lamp the
+camera can see, with a warm Point light inside its shade (about an
+800 lm LED bulb) — so the backdrop wash has a visible source in
+frame, plus **Animate Practical Lamp on Arc**, which drives the lamp
+along a floor arc of its own with the wash (Follow Path,
+curve-follow off, no aim — the Point light is omnidirectional)
+over a chosen frame range, so the visible source travels with the
+light it motivates, and the lights, the
+camera and the subject all play in the same timeline.
+Rebuilding a motion or subject path while the
 camera or marker 00 is animated on it now keeps the move (the
 constraint is re-pointed at the new curve and the curve re-keyed),
-instead of stranding it on a deleted path. See
+instead of stranding it on a deleted path, and re-adding the key
+light or the camera after animating it now clears the stale path
+animation first, so the static placement lands back at the panel
+position instead of being offset off the curve. See
 [Blender Export/README.md](Blender%20Export/README.md). The original
 one-shot script remains at `blender/amvfx_loader.py`.
 

@@ -85,7 +85,41 @@ location zeroed and rotation cleared, Evaluation Time keyframed
 reference, missing path refused); and the
 motion-path start distance surviving a camera animation (re-adding
 a path after animating keeps the old framing distance instead of
-resetting to 3.0). The test needs an AMVFX job folder and a Blender
+resetting to 3.0); animating the key light on an arc (Follow Path +
+Damped Track, Evaluation Time keyframed 0 → frames LINEAR, arc
+sweeping right-to-left at a fixed elevation, missing key light
+refused); the fill light (Sun energy, rotation for azimuth/elevation,
+cool-blue arrow, re-aim on re-run); animating the fill light on an
+arc the other way (Follow Path + Damped Track, Evaluation Time
+keyframed 0 → frames LINEAR, arc sweeping left-to-right at a fixed
+elevation, missing fill light refused); the rim light (Sun energy,
+rotation for azimuth/elevation, warm-orange arrow, re-aim on
+re-run); animating the rim light on an arc the same way as the key
+(Follow Path + Damped Track, Evaluation Time keyframed 0 → frames
+LINEAR, arc sweeping right-to-left at a fixed elevation behind the
+plate, missing rim light refused); the background light (Sun energy,
+rotation for azimuth/elevation, green arrow, re-aim on re-run);
+animating the background light on an arc the other way to the key
+(Follow Path + Damped Track, Evaluation Time keyframed 0 → frames
+LINEAR, arc sweeping left-to-right at a fixed low elevation in front
+of the plate, crossing the 0°/360° seam, missing background light
+refused); and re-adding the camera,
+key light, fill light, rim light or background light after animating
+it clearing the
+stale path animation (the object lands back at its panel position,
+unanimated, instead of being offset off the curve) and removing the
+stale arc curve + step empties it left behind (no orphaned curve in
+the scene); and the practical lamp (parent empty on the floor at the
+panel azimuth and distance, base/stand/shade/bulb parts parented to
+it and stacked from the floor, emissive warm-tungsten bulb, Point
+light inside the shade at the panel watts, re-run replaces, azimuth
+and height follow the panel); and animating the practical lamp on a
+floor arc (Follow Path with curve-follow off and no aim constraint —
+the Point light is omnidirectional — Evaluation Time keyframed
+0 → frames LINEAR, arc sweeping left-to-right on the floor at the
+lamp's distance with the background wash, step empties unrotated
+floor markers, missing lamp refused, re-adding the lamp removing the
+stale arc curve + datablock + step empties). The test needs an AMVFX job folder and a Blender
 binary — it is syntax-checked only on the dev VM, which has neither.
 The After Effects panel is syntax-checked only — it has not been run
 inside AE.

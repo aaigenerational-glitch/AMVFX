@@ -109,8 +109,28 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         "move while the other markers stay as blocking reference — and "
         "the key light can then be animated along an arc of its own, "
         "sweeping across the subject while the camera and subject move, "
-        "so the light, the camera and the subject all play in the same "
-        "timeline.")
+        "and a fill light on the opposite side — the second half of "
+        "the three-point rig, half the key's strength — can then be "
+        "animated along an arc of its own the other way, so the two "
+        "lights move against each other and the key-to-fill ratio "
+        "travels during the shot, and a back/rim light behind the "
+        "subject — the third light of the rig, half the key's "
+        "strength — can then be animated along an arc of its own "
+        "the same way as the key, so the edge light stays on the "
+        "key side while the fill moves against both, and a "
+        "background light low in front of the plate — the fourth "
+        "light of the four-point rig, a wash aimed at the backdrop, "
+        "a third of the key's strength — can then be animated along "
+        "an arc of its own the other way to the key, so the backdrop "
+        "wash travels against the key while the rim stays on the key "
+        "side, and the lights, the camera and the subject all play "
+        "in the same timeline — and a practical lamp can stand on "
+        "the ground plane in front of the plate, a lamp the camera "
+        "can see with a warm Point light inside its shade, so the "
+        "backdrop wash has a visible source in frame, and the lamp "
+        "can then be animated along a floor arc of its own with the "
+        "wash, so the visible source travels with the light it "
+        "motivates.")
     with gr.Row():
         inp = gr.File(label="Image or video", file_types=["image", "video"])
         with gr.Column():
