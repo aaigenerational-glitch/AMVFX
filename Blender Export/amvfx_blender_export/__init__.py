@@ -54,7 +54,14 @@ Builds a relightable plate from an AMVFX job folder (the output of
   subject, a third of the key's strength, with its own green
   arrow) that can be animated along an arc of its own the other
   way to the key, so the backdrop wash travels against the key
-  while the rim stays on the key side.
+  while the rim stays on the key side — and a second background
+  wash from the other side of the stage (behind the plate, the
+  same strength as the first wash, with its own magenta arrow)
+  that can be animated along an arc of its own the other way to
+  the first wash, so the two washes cross each other while the
+  key and the back wash move the same way — and each wash takes
+  a gel colour from the panel, the Sun and its arrow coloured
+  alike, so the colour-split background is planned, not fixed.
 
 Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
 (or drop the amvfx_blender_export folder into your addons directory).
@@ -72,7 +79,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 17, 0),
+    "version": (0, 25, 0),
     "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -96,14 +103,32 @@ bl_info = {
                    "the fourth light of the four-point rig, a wash "
                    "aimed at the backdrop — animated along an arc of "
                    "its own the other way to the key, so the backdrop "
-                   "wash travels against the key, and a visible "
+                   "wash travels against the key, and a second "
+                   "background wash from the other side of the stage "
+                   "— behind the plate, the same strength as the "
+                   "first — animated along an arc of its own the "
+                   "other way to the first wash, so the two washes "
+                   "cross each other, and a visible "
                    "practical lamp standing on the ground plane in "
                    "front of the plate — a lamp the camera can see, "
-                   "with a warm Point light inside its shade — so "
+                   "with a gelled Point light inside its shade "
+                   "(warm tungsten by default) — so "
                    "the backdrop wash has a source in frame, and "
                    "the lamp animated along a floor arc of its own "
                    "with the wash, so the visible source travels "
-                   "with the light it motivates.",
+                   "with the light it motivates, and a gel colour "
+                   "on each background wash — the Sun and its "
+                   "direction arrow take the same gel — so the "
+                   "colour-split background is planned, not fixed, "
+                   "and a second practical lamp standing on the "
+                   "ground plane behind the plate — the same lamp, "
+                   "built twice — so the back wash has a visible "
+                   "source in frame too, and the two lamps straddle "
+                   "the plate the way the two washes straddle the "
+                   "backdrop, and a gel colour on each practical "
+                   "lamp — the bulb and its Point light take the "
+                   "same gel, warm tungsten by default — so the two "
+                   "lamps can sit at opposite colour temperatures.",
     "category": "Material",
 }
 
@@ -137,6 +162,147 @@ BG_ARROW_NAME = "AMVFX_BgArrow"
 BG_ARROW_MAT_NAME = "AMVFX_BgArrow"
 BG_PATH_NAME = "AMVFX_BgPath"
 BG_ARC_EMPTY_PREFIX = "AMVFX_BgArc"
+BG2_LIGHT_NAME = "AMVFX_BgLight2"
+BG2_ARROW_NAME = "AMVFX_Bg2Arrow"
+BG2_ARROW_MAT_NAME = "AMVFX_Bg2Arrow"
+BG2_PATH_NAME = "AMVFX_Bg2Path"
+BG2_ARC_EMPTY_PREFIX = "AMVFX_Bg2Arc"
+
+# Gel colours for the scene-planning lights (amvfx/wash_gel.py is the
+# canonical table; this is the add-on's standalone copy — the add-on
+# ships as its own zip, so it cannot import the amvfx package.
+# tests/test_wash_gel.py pins the two tables equal, so they cannot
+# drift). Linear RGB planning colours, NOT measured gel spectra: a
+# real gel is a spectral curve, not one RGB triple. The wash defaults
+# reproduce the washes as they already looked — the first wash's
+# arrow was green, the second wash's was magenta — so the default
+# look of the backdrop is unchanged, except the Suns now carry the
+# colour their arrows already showed. The key/fill/rim defaults do
+# NOT reproduce the old look, on purpose: the three Suns were plain
+# white before gels, and the warm-key / cool-fill / warm-rim split
+# is the feature — a pale warm key (kept light so skin tones stay
+# believable), a pale cool fill, a warm orange rim. The lamp gels
+# (v0.24.0) are different in kind: a gel on a lamp is a different
+# bulb, not a sheet in front of one, and "tungsten" is the warm bulb
+# the lamps already had — so both lamps default to tungsten and the
+# default look of the lamps is unchanged. "None (white)" on any gel
+# gives back the plain white light that light threw before gels.
+GEL_RGB = {
+    "none": (1.0, 1.0, 1.0),
+    "green": (0.30, 0.85, 0.40),
+    "magenta": (0.95, 0.35, 0.75),
+    "blue": (0.15, 0.35, 1.00),
+    "orange": (1.00, 0.55, 0.15),
+    "red": (1.00, 0.12, 0.08),
+    "teal": (0.10, 0.75, 0.85),
+    "purple": (0.55, 0.25, 1.00),
+    "warm": (1.00, 0.80, 0.55),
+    "cool": (0.65, 0.82, 1.00),
+    "tungsten": (1.00, 0.65, 0.35),
+}
+GEL_ITEMS = [
+    ("none", "None (white)", "No gel — plain white light"),
+    ("green", "Green", "Green gel on the wash"),
+    ("magenta", "Magenta", "Magenta gel on the wash"),
+    ("blue", "Blue", "Blue gel on the wash"),
+    ("orange", "Orange", "Warm orange gel on the wash"),
+    ("red", "Red", "Primary red gel on the wash"),
+    ("teal", "Teal", "Teal gel on the wash"),
+    ("purple", "Purple", "Purple gel on the wash"),
+    ("warm", "Warm (pale CTO)", "Pale warm gel on the light"),
+    ("cool", "Cool (pale CTB)", "Pale cool gel on the light"),
+    ("tungsten", "Warm tungsten (~2700 K)",
+     "Warm tungsten bulb — the practical lamps' default gel"),
+]
+GEL_LABEL = {item[0]: item[1] for item in GEL_ITEMS}
+# Named lighting presets (roadmap camera-rig track, v0.21.0): one
+# click sets all five lights' azimuth, elevation, strength and gel,
+# plus both practical lamps' gel and strength (v0.25.0 — a preset
+# that sets a look sets the whole look, lamps included, so the
+# visible sources match the washes they motivate; the lamps'
+# positions are never touched), so an editor starts from a known
+# look instead of dialling each light by hand. The values are the
+# panel's own values (azimuth 0-360, elevation 5-89, strength
+# 0.1-10, a gel id from GEL_RGB; lamp strength 0.05-22.0 W), so a
+# preset can never hand the panel a value it would refuse.
+# The table is a standalone copy of amvfx/lighting_presets.py —
+# tests/test_lighting_presets.py pins the two equal so they cannot
+# drift. Interview is the panel's own defaults, named; Music video
+# is the same geometry with saturated complementary gels and a
+# strong magenta rim; Noir is low-key 15:1 — a steep hard white key,
+# almost no fill, a strong rim, and the washes dropped so the
+# backdrop falls into darkness — with the lamps dropped to a dim
+# warm bulb, the one pool of light the noir guides name. See
+# docs/depth-3d-lighting-guide.md for the guides behind each look.
+PRESETS = {
+    "interview": {
+        "label": "Interview",
+        "key": (315.0, 45.0, 3.0, "warm"),
+        "fill": (45.0, 30.0, 1.5, "cool"),
+        "rim": (225.0, 45.0, 1.5, "orange"),
+        "bg": (0.0, 20.0, 1.0, "green"),
+        "bg2": (180.0, 20.0, 1.0, "magenta"),
+        "lamp": ("tungsten", 2.0),
+        "lamp2": ("tungsten", 2.0),
+    },
+    "music_video": {
+        "label": "Music video",
+        "key": (315.0, 45.0, 3.0, "orange"),
+        "fill": (45.0, 30.0, 1.0, "blue"),
+        "rim": (225.0, 45.0, 2.5, "magenta"),
+        "bg": (0.0, 20.0, 1.5, "green"),
+        "bg2": (180.0, 20.0, 1.5, "magenta"),
+        "lamp": ("warm", 2.0),
+        "lamp2": ("magenta", 2.0),
+    },
+    "noir": {
+        "label": "Noir",
+        "key": (300.0, 60.0, 3.0, "none"),
+        "fill": (45.0, 30.0, 0.2, "none"),
+        "rim": (225.0, 45.0, 2.5, "none"),
+        "bg": (0.0, 20.0, 0.3, "none"),
+        "bg2": (180.0, 20.0, 0.3, "none"),
+        "lamp": ("warm", 0.5),
+        "lamp2": ("warm", 0.5),
+    },
+}
+PRESET_ITEMS = [
+    ("interview", "Interview",
+     "The classic three-point interview — soft 2:1 key:fill, warm "
+     "key, cool fill, even green + magenta washes"),
+    ("music_video", "Music video",
+     "Saturated complementary gels, a strong magenta rim, colour "
+     "washes at full strength"),
+    ("noir", "Noir",
+     "Low-key 15:1 — a steep hard white key, almost no fill, a "
+     "strong rim, and the backdrop dropped into darkness"),
+]
+# Rig master dimmer (roadmap camera-rig track, v0.26.0): one
+# exposure slider scaling all five Suns and both practical lamps'
+# Point lights by the same factor, so the ratios an editor dialled
+# in (2:1 key:fill, the even wash pair, a preset's 15:1 noir)
+# survive the ride and gels/positions are untouched. This is the
+# lighting-console grand master (one fader scaling every fixture's
+# intensity proportionally; 1.0 = as built, 0 = blackout without
+# changing any programmed level), widened to 2.0 so the rig can
+# also be ridden up against a brighter grade. The dimmer is a
+# multiplier on top of the panel strengths, never a rewrite of
+# them, and a preset never touches it (a grand master is not
+# stored in a cue). Standalone copy of amvfx/master_dimmer.py --
+# tests/test_master_dimmer.py pins the constants equal.
+MASTER_DIMMER_MIN = 0.0
+MASTER_DIMMER_MAX = 2.0
+MASTER_DIMMER_DEFAULT = 1.0
+BULB_EMISSION = 5.0
+
+
+def _scaled_energy(base_strength, dimmer):
+    """One rig light's energy under the master dimmer."""
+    dimmer = max(MASTER_DIMMER_MIN,
+                 min(MASTER_DIMMER_MAX, float(dimmer)))
+    return float(base_strength) * dimmer
+
+
 PRACTICAL_NAME = "AMVFX_Practical"
 PRACTICAL_BASE_NAME = "AMVFX_Practical_Base"
 PRACTICAL_STAND_NAME = "AMVFX_Practical_Stand"
@@ -144,10 +310,19 @@ PRACTICAL_SHADE_NAME = "AMVFX_Practical_Shade"
 PRACTICAL_BULB_NAME = "AMVFX_Practical_Bulb"
 PRACTICAL_LIGHT_NAME = "AMVFX_PracticalLight"
 PRACTICAL_GLOW_MAT_NAME = "AMVFX_PracticalGlow"
+PRACTICAL2_GLOW_MAT_NAME = "AMVFX_Practical2Glow"
 PRACTICAL_SHADE_MAT_NAME = "AMVFX_PracticalShade"
 PRACTICAL_METAL_MAT_NAME = "AMVFX_PracticalMetal"
 PRACTICAL_PATH_NAME = "AMVFX_PracticalPath"
 PRACTICAL_ARC_EMPTY_PREFIX = "AMVFX_PracticalArc"
+PRACTICAL2_NAME = "AMVFX_Practical2"
+PRACTICAL2_BASE_NAME = "AMVFX_Practical2_Base"
+PRACTICAL2_STAND_NAME = "AMVFX_Practical2_Stand"
+PRACTICAL2_SHADE_NAME = "AMVFX_Practical2_Shade"
+PRACTICAL2_BULB_NAME = "AMVFX_Practical2_Bulb"
+PRACTICAL2_LIGHT_NAME = "AMVFX_Practical2Light"
+PRACTICAL2_PATH_NAME = "AMVFX_Practical2Path"
+PRACTICAL2_ARC_EMPTY_PREFIX = "AMVFX_Practical2Arc"
 TARGET_NAME = "AMVFX_PlateTarget"
 FOLLOW_CONSTRAINT_NAME = "AMVFX_FollowPath"
 AIM_CONSTRAINT_NAME = "AMVFX_AimPlate"
@@ -282,6 +457,47 @@ def _on_prop_change(self, context):
     _sync_from_props(context)
 
 
+def _apply_master_dimmer(context):
+    """Push the master dimmer into every rig light already built.
+
+    Energies are recomputed from the panel strengths (never scaled
+    from the current energy), so riding the slider back to 1.0
+    restores the exact rig and repeated moves cannot compound.
+    Missing lights are skipped -- they take the dimmer when added.
+    The bulb glow materials scale too, so a blacked-out rig does
+    not leave two bulbs glowing at full.
+    """
+    props = context.scene.amvfx
+    dimmer = props.master_dimmer
+    for name, strength in (
+            (KEY_LIGHT_NAME, props.light_strength),
+            (FILL_LIGHT_NAME, props.fill_strength),
+            (RIM_LIGHT_NAME, props.rim_strength),
+            (BG_LIGHT_NAME, props.bg_strength),
+            (BG2_LIGHT_NAME, props.bg2_strength),
+            (PRACTICAL_LIGHT_NAME, props.practical_strength),
+            (PRACTICAL2_LIGHT_NAME, props.practical2_strength)):
+        light_data = bpy.data.lights.get(name)
+        if light_data is not None:
+            light_data.energy = _scaled_energy(strength, dimmer)
+    for mat_name in (PRACTICAL_GLOW_MAT_NAME,
+                     PRACTICAL2_GLOW_MAT_NAME):
+        mat = bpy.data.materials.get(mat_name)
+        if mat is not None and mat.use_nodes:
+            bsdf = mat.node_tree.nodes.get("Principled BSDF")
+            if bsdf is not None:
+                strength_in = bsdf.inputs.get("Emission Strength")
+                if strength_in is not None:
+                    strength_in.default_value = \
+                        BULB_EMISSION * max(
+                            MASTER_DIMMER_MIN,
+                            min(MASTER_DIMMER_MAX, float(dimmer)))
+
+
+def _on_master_dimmer_change(self, context):
+    _apply_master_dimmer(context)
+
+
 # --------------------------------------------------------------------------
 # properties
 # --------------------------------------------------------------------------
@@ -331,6 +547,36 @@ class AMVFXProps(PropertyGroup):
         description="Total Z distance between the nearest and farthest "
                     "stage layers (Blender units)",
         default=1.5, min=0.2, max=5.0)
+    preset: EnumProperty(
+        name="Lighting Preset",
+        description="One click sets all five scene-planning lights' "
+                    "azimuth, elevation, strength and gel, plus both "
+                    "practical lamps' gel and strength, from a "
+                    "known look — Interview is the rig's default "
+                    "look, named; Music video turns the gels and "
+                    "the rim up; Noir is low-key 15:1 with the "
+                    "lamps dropped to a dim warm bulb. Pick a "
+                    "preset, then press Apply Lighting Preset. "
+                    "Arcs and frame counts are yours, and a preset "
+                    "never touches them; the lamps' positions are "
+                    "yours too, only their gel and watts follow "
+                    "the preset",
+        items=PRESET_ITEMS,
+        default="interview")
+    master_dimmer: FloatProperty(
+        name="Rig Master Dimmer",
+        description="One exposure slider for the whole rig: scales "
+                    "all five scene-planning Suns and both "
+                    "practical lamps' Point lights (and bulb glow) "
+                    "by the same factor, live, so the ratios you "
+                    "dialled in survive and gels and positions are "
+                    "untouched. 1.0 is the rig as built, 0.5 is "
+                    "one stop down, 0 is a blackout that changes "
+                    "no panel strength, 2.0 is one stop up. "
+                    "Lighting presets never touch it",
+        default=MASTER_DIMMER_DEFAULT,
+        min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX,
+        update=_on_master_dimmer_change)
     light_azimuth: FloatProperty(
         name="Key Light Azimuth",
         description="Compass angle of the key light around the plate: "
@@ -349,6 +595,20 @@ class AMVFXProps(PropertyGroup):
         description="Sun light energy for the key light "
                     "(planning value, not a calibrated sun)",
         default=3.0, min=0.1, max=10.0)
+    light_gel: EnumProperty(
+        name="Key Light Gel",
+        description="Gel colour on the key light: the Sun light and "
+                    "its direction arrow both take this gel, so the "
+                    "arrow still shows which light is which and the "
+                    "face takes the gel's colour in the render. Warm "
+                    "(pale CTO) is the default — the warm half of the "
+                    "warm-key / cool-fill split the studio guides "
+                    "describe — and it is kept pale on purpose: a "
+                    "full orange gel on the key turns the face orange, "
+                    "a quarter CTO simply warms it. None (white) "
+                    "gives back the plain white key",
+        items=GEL_ITEMS,
+        default="warm")
     light_arc: FloatProperty(
         name="Key Light Arc",
         description="How far the key light sweeps, in degrees: the "
@@ -391,6 +651,20 @@ class AMVFXProps(PropertyGroup):
                     "the key's, the standard 2:1 key:fill ratio "
                     "(planning value, not a calibrated sun)",
         default=1.5, min=0.1, max=10.0)
+    fill_gel: EnumProperty(
+        name="Fill Light Gel",
+        description="Gel colour on the fill light: the Sun light and "
+                    "its direction arrow both take this gel, so the "
+                    "arrow still shows which light is which and the "
+                    "shadow side takes the gel's colour in the "
+                    "render. Cool (pale CTB) is the default — the "
+                    "cool half of the warm-key / cool-fill split the "
+                    "studio guides describe: a pale cool fill makes "
+                    "the warm key read warm by contrast, while a "
+                    "saturated blue fill would flatten skin. None "
+                    "(white) gives back the plain white fill",
+        items=GEL_ITEMS,
+        default="cool")
     fill_arc: FloatProperty(
         name="Fill Light Arc",
         description="How far the fill light sweeps, in degrees: the "
@@ -436,6 +710,21 @@ class AMVFXProps(PropertyGroup):
                     "the key's, the usual back-light starting level "
                     "(planning value, not a calibrated sun)",
         default=1.5, min=0.1, max=10.0)
+    rim_gel: EnumProperty(
+        name="Rim Light Gel",
+        description="Gel colour on the rim light: the Sun light and "
+                    "its direction arrow both take this gel, so the "
+                    "arrow still shows which light is which and the "
+                    "edge light takes the gel's colour in the render. "
+                    "Orange is the default — the colour the arrow "
+                    "already was, and the warm kicker the guides "
+                    "pair with a cool fill: it restores warmth at "
+                    "the edges. The rim lights hair and shoulders, "
+                    "not the face, so it can carry a fuller warm "
+                    "than the key. None (white) gives back the plain "
+                    "white rim",
+        items=GEL_ITEMS,
+        default="orange")
     rim_arc: FloatProperty(
         name="Rim Light Arc",
         description="How far the rim light sweeps, in degrees: the "
@@ -480,6 +769,19 @@ class AMVFXProps(PropertyGroup):
                     "backdrop without competing with the subject "
                     "lighting (planning value, not a calibrated sun)",
         default=1.0, min=0.1, max=10.0)
+    bg_gel: EnumProperty(
+        name="Background Light Gel",
+        description="Gel colour on the background wash: the Sun light "
+                    "and its direction arrow both take this gel, so the "
+                    "backdrop takes the gel's colour and the arrow "
+                    "still shows which light is which. Green is the "
+                    "default — the colour the arrow already was — and "
+                    "with the second wash's magenta it is the "
+                    "high-energy modern colour split; blue + orange "
+                    "is the most popular complementary pair. None "
+                    "(white) gives back the plain even white backdrop",
+        items=GEL_ITEMS,
+        default="green")
     bg_arc: FloatProperty(
         name="Background Light Arc",
         description="How far the background light sweeps, in degrees: "
@@ -500,6 +802,68 @@ class AMVFXProps(PropertyGroup):
         name="Background Animation Start Frame",
         description="First frame of the background-light move along "
                     "the arc",
+        default=1, min=1, max=10000)
+    bg2_azimuth: FloatProperty(
+        name="Second Wash Azimuth",
+        description="Compass angle of the second background wash "
+                    "around the plate: 180 = directly behind it (the "
+                    "other side of the stage from the first wash), "
+                    "90 = camera-right, 270/315 = camera-left. The "
+                    "second wash is the second head of the background "
+                    "pair — same strength as the first, aimed at the "
+                    "plate from behind, so the backdrop gets a wash "
+                    "from the other side",
+        default=180.0, min=0.0, max=360.0)
+    bg2_elevation: FloatProperty(
+        name="Second Wash Elevation",
+        description="How high the second wash sits above the plate — "
+                    "low, near floor level, like the first wash, so "
+                    "it washes instead of shaping the subject (the "
+                    "classic background wash is ~20 deg). Capped "
+                    "below 90 so the light direction stays well-defined",
+        default=20.0, min=5.0, max=89.0)
+    bg2_strength: FloatProperty(
+        name="Second Wash Strength",
+        description="Sun light energy for the second wash — the same "
+                    "as the first wash's, a third of the key's: an "
+                    "evenly lit backdrop needs two heads delivering "
+                    "the same light, so the two washes are equals, "
+                    "not a main and a spare (planning value, not a "
+                    "calibrated sun)",
+        default=1.0, min=0.1, max=10.0)
+    bg2_gel: EnumProperty(
+        name="Second Wash Gel",
+        description="Gel colour on the second background wash: the Sun "
+                    "light and its direction arrow both take this gel, "
+                    "so the backdrop takes the gel's colour from the "
+                    "other side and the arrow still shows which light "
+                    "is which. Magenta is the default — the colour the "
+                    "arrow already was — and with the first wash's "
+                    "green it is the high-energy modern colour split; "
+                    "orange + blue is the most popular complementary "
+                    "pair. None (white) gives back the plain even "
+                    "white backdrop",
+        items=GEL_ITEMS,
+        default="magenta")
+    bg2_arc: FloatProperty(
+        name="Second Wash Arc",
+        description="How far the second wash sweeps, in degrees: "
+                    "the wash starts arc/2 to the right of the "
+                    "second-wash azimuth and ends arc/2 to the left "
+                    "of it — the opposite direction to the first "
+                    "wash, so the two washes cross each other while "
+                    "the key and the back wash move the same way",
+        default=60.0, min=1.0, max=180.0)
+    bg2_frames: IntProperty(
+        name="Second Wash Animation Frames",
+        description="How many frames the second-wash move takes "
+                    "(48 = 2 seconds at 24 fps): the second-wash-arc "
+                    "curve's Evaluation Time is keyframed 0 at the "
+                    "start frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    bg2_start_frame: IntProperty(
+        name="Second Wash Animation Start Frame",
+        description="First frame of the second-wash move along the arc",
         default=1, min=1, max=10000)
     practical_azimuth: FloatProperty(
         name="Practical Lamp Azimuth",
@@ -530,9 +894,24 @@ class AMVFXProps(PropertyGroup):
         description="Power of the Point light inside the lampshade, "
                     "in Watts (radiant flux, not the watts on a "
                     "bulb's box — Blender manual: an 800 lm LED bulb "
-                    "is about 2.1 W). The bulb glows warm regardless; "
-                    "this is the light the lamp actually throws",
+                    "is about 2.1 W). The bulb takes the lamp gel's "
+                    "colour (warm tungsten by default); this is the "
+                    "light the lamp actually throws",
         default=2.0, min=0.05, max=22.0)
+    lamp_gel: EnumProperty(
+        name="Practical Lamp Gel",
+        description="Colour of the lamp's bulb — the bulb AND its "
+                    "Point light both take this gel, so the glow and "
+                    "the light never disagree. Warm tungsten (~2700 K) "
+                    "by default, the bulb the lamp already had; a "
+                    "cool bulb is a daylight bulb, a red bulb is a "
+                    "red bulb. Gel the two lamps at opposite colour "
+                    "temperatures (tungsten + cool) for a "
+                    "mixed-temperature room — no single white balance "
+                    "neutralises both, so pick which lamp reads "
+                    "'right' and let the other read as colour "
+                    "contrast",
+        items=GEL_ITEMS, default="tungsten")
     practical_arc: FloatProperty(
         name="Practical Lamp Arc",
         description="How far the lamp sweeps along the floor, in "
@@ -552,6 +931,75 @@ class AMVFXProps(PropertyGroup):
     practical_start_frame: IntProperty(
         name="Practical Lamp Animation Start Frame",
         description="First frame of the lamp move along the floor arc",
+        default=1, min=1, max=10000)
+    practical2_azimuth: FloatProperty(
+        name="Second Practical Lamp Azimuth",
+        description="Compass angle of the second practical lamp around "
+                    "the plate: 0 = straight in front (camera side), "
+                    "90 = camera-right, 180 = behind, 270/315 = "
+                    "camera-left. The lamp stands where the second "
+                    "background wash comes from by default (180, like "
+                    "the second wash), so the back wash has a visible "
+                    "source in frame",
+        default=180.0, min=0.0, max=360.0)
+    practical2_distance: FloatProperty(
+        name="Second Practical Lamp Distance",
+        description="How far behind the plate the second lamp stands, "
+                    "on the ground plane (Blender units — the plate "
+                    "is 2 units tall). Keep it inside the ground "
+                    "plane's depth, or extend the ground plane to "
+                    "match",
+        default=2.5, min=0.5, max=10.0)
+    practical2_height: FloatProperty(
+        name="Second Practical Lamp Height",
+        description="How tall the second lamp is (Blender units — the "
+                    "plate is 2 units tall, so 0.9 is a floor lamp "
+                    "against it). Base, stand, shade and bulb all "
+                    "scale with the height, so the proportions hold — "
+                    "the same lamp as the first, built twice",
+        default=0.9, min=0.3, max=2.0)
+    practical2_strength: FloatProperty(
+        name="Second Practical Lamp Strength",
+        description="Power of the Point light inside the second "
+                    "lampshade, in Watts (radiant flux, not the watts "
+                    "on a bulb's box — Blender manual: an 800 lm LED "
+                    "bulb is about 2.1 W). The bulb takes the second "
+                    "lamp gel's colour (warm tungsten by default); "
+                    "this is the light the lamp actually throws",
+        default=2.0, min=0.05, max=22.0)
+    lamp2_gel: EnumProperty(
+        name="Second Practical Lamp Gel",
+        description="Colour of the second lamp's bulb — the bulb AND "
+                    "its Point light both take this gel, so the glow "
+                    "and the light never disagree. Warm tungsten "
+                    "(~2700 K) by default, the bulb the lamp already "
+                    "had. Each lamp has its own glow material, so "
+                    "gelling this lamp never recolours the first one: "
+                    "tungsten here + cool on the first lamp is the "
+                    "opposite-temperature pair for a mixed-temperature "
+                    "room",
+        items=GEL_ITEMS, default="tungsten")
+    practical2_arc: FloatProperty(
+        name="Second Practical Lamp Arc",
+        description="How far the second lamp sweeps along the floor, "
+                    "in degrees: the lamp starts arc/2 to the right "
+                    "of the lamp azimuth and ends arc/2 to the left "
+                    "of it — the same direction as the second "
+                    "background wash, so the visible source travels "
+                    "with the light it motivates, with the key and "
+                    "against the first wash and the first lamp",
+        default=60.0, min=1.0, max=180.0)
+    practical2_frames: IntProperty(
+        name="Second Practical Lamp Animation Frames",
+        description="How many frames the second lamp move takes "
+                    "(48 = 2 seconds at 24 fps): the lamp-arc "
+                    "curve's Evaluation Time is keyframed 0 at the "
+                    "start frame and this many frames at the end frame",
+        default=48, min=2, max=1000)
+    practical2_start_frame: IntProperty(
+        name="Second Practical Lamp Animation Start Frame",
+        description="First frame of the second lamp move along the "
+                    "floor arc",
         default=1, min=1, max=10000)
     path_type: EnumProperty(
         name="Motion Path Type",
@@ -1195,8 +1643,11 @@ def build_key_light(context):
       ``Vector(direction).to_track_quat('-Z', 'Y')``,
     * creates (or reuses) an AMVFX_LightArrow cone between the light
       and the plate, apex pointing along the light-travel direction,
-      in a bright yellow material so the direction reads in the
-      viewport at a glance,
+      in the panel gel's colour — pale warm by default, the warm
+      half of the warm-key / cool-fill split — so the direction
+      reads in the viewport at a glance and the arrow still shows
+      which light is which. The Sun takes the same gel, so the
+      arrow never lies about the colour the key throws at the face,
     * defaults are the classic three-point key: azimuth 315
       (front-left, 45 deg off the camera axis) and elevation 45
       (see docs/depth-3d-lighting-guide.md for the sources),
@@ -1224,7 +1675,14 @@ def build_key_light(context):
 
     light_data = bpy.data.lights.get(KEY_LIGHT_NAME) or \
         bpy.data.lights.new(KEY_LIGHT_NAME, "SUN")
-    light_data.energy = props.light_strength
+    light_data.energy = _scaled_energy(props.light_strength,
+                                        props.master_dimmer)
+    # The Sun takes the panel gel too, not just its arrow: the key
+    # is the light the face actually sees, so a pale-warm arrow over
+    # a white Sun would be a lie about the colour in the render.
+    # Re-running with a different gel re-colours the same light (no
+    # duplicates), and "None (white)" is plain (1, 1, 1).
+    light_data.color = GEL_RGB[props.light_gel]
     obj = bpy.data.objects.get(KEY_LIGHT_NAME)
     if obj is None:
         obj = bpy.data.objects.new(KEY_LIGHT_NAME, light_data)
@@ -1262,7 +1720,14 @@ def build_key_light(context):
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        bsdf.inputs["Base Color"].default_value = (1.0, 0.8, 0.1, 1.0)
+        # The arrow takes the panel gel, not a fixed yellow: the
+        # default gel IS pale warm (the colour the arrow already
+        # was, lightened), so the default look is close to before —
+        # but the arrow must follow the gel, or it would stop
+        # showing which light is which the moment an editor picks
+        # another colour.
+        bsdf.inputs["Base Color"].default_value = \
+            (*GEL_RGB[props.light_gel], 1.0)
         rough = bsdf.inputs.get("Roughness")
         if rough is not None:
             rough.default_value = 0.5
@@ -1279,7 +1744,8 @@ def build_key_light(context):
     note = " (previous arc animation cleared)" if cleared else ""
     return (obj, f"Key light: {label}, {el_deg:.0f} deg above "
                  f"(az {az_deg:.0f} deg), strength "
-                 f"{props.light_strength:.1f}.{note}")
+                 f"{props.light_strength:.1f}, "
+                 f"{GEL_LABEL[props.light_gel]} gel.{note}")
 
 
 def build_fill_light(context):
@@ -1296,8 +1762,11 @@ def build_fill_light(context):
       ``Vector(direction).to_track_quat('-Z', 'Y')``,
     * creates (or reuses) an AMVFX_FillArrow cone between the light
       and the plate, apex pointing along the light-travel direction,
-      in a cool blue material — the key's arrow is yellow, so the two
-      lights read apart in the viewport at a glance,
+      in the panel gel's colour — pale cool by default, the cool
+      half of the warm-key / cool-fill split — so the two lights
+      read apart in the viewport at a glance. The Sun takes the
+      same gel, so the arrow never lies about the colour the fill
+      throws at the shadow side,
     * defaults are the classic three-point fill: azimuth 45
       (front-right, opposite the 315 key), elevation 30 (lower than
       the key, near camera height) and strength 1.5 — half the key's
@@ -1330,7 +1799,14 @@ def build_fill_light(context):
 
     light_data = bpy.data.lights.get(FILL_LIGHT_NAME) or \
         bpy.data.lights.new(FILL_LIGHT_NAME, "SUN")
-    light_data.energy = props.fill_strength
+    light_data.energy = _scaled_energy(props.fill_strength,
+                                        props.master_dimmer)
+    # The Sun takes the panel gel too, not just its arrow: the fill
+    # is the light the shadow side actually sees, so a pale-cool
+    # arrow over a white Sun would be a lie about the colour in the
+    # render. Re-running with a different gel re-colours the same
+    # light (no duplicates), and "None (white)" is plain (1, 1, 1).
+    light_data.color = GEL_RGB[props.fill_gel]
     obj = bpy.data.objects.get(FILL_LIGHT_NAME)
     if obj is None:
         obj = bpy.data.objects.new(FILL_LIGHT_NAME, light_data)
@@ -1366,9 +1842,14 @@ def build_fill_light(context):
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        # Cool blue, against the key arrow's yellow: the two lights
-        # read apart in the viewport at a glance.
-        bsdf.inputs["Base Color"].default_value = (0.35, 0.6, 1.0, 1.0)
+        # The arrow takes the panel gel, not a fixed cool blue: the
+        # default gel IS pale cool (the colour the arrow already
+        # was, lightened), so the default look is close to before —
+        # but the arrow must follow the gel, or it would stop
+        # showing which light is which the moment an editor picks
+        # another colour.
+        bsdf.inputs["Base Color"].default_value = \
+            (*GEL_RGB[props.fill_gel], 1.0)
         rough = bsdf.inputs.get("Roughness")
         if rough is not None:
             rough.default_value = 0.5
@@ -1386,7 +1867,8 @@ def build_fill_light(context):
     return (obj, f"Fill light: {label}, {el_deg:.0f} deg above "
                  f"(az {az_deg:.0f} deg), strength "
                  f"{props.fill_strength:.1f} — half the key, the "
-                 f"2:1 key:fill ratio.{note}")
+                 f"2:1 key:fill ratio, "
+                 f"{GEL_LABEL[props.fill_gel]} gel.{note}")
 
 
 def build_rim_light(context):
@@ -1403,9 +1885,11 @@ def build_rim_light(context):
       ``Vector(direction).to_track_quat('-Z', 'Y')``,
     * creates (or reuses) an AMVFX_RimArrow cone between the light
       and the plate, apex pointing along the light-travel direction,
-      in a warm orange material — the key's arrow is yellow and the
-      fill's is cool blue, so the three lights read apart in the
-      viewport at a glance (and a warm rim is the common look),
+      in the panel gel's colour — warm orange by default, the colour
+      the arrow already was — so the three lights read apart in the
+      viewport at a glance (and a warm rim is the common look). The
+      Sun takes the same gel, so the arrow never lies about the
+      colour the rim throws at the hair and shoulders,
     * defaults are the classic three-point rim: azimuth 225
       (back-left, on the same side as the 315 key, about 45 degrees
       behind the subject — Campus Technology's explicit angle; some
@@ -1440,7 +1924,15 @@ def build_rim_light(context):
 
     light_data = bpy.data.lights.get(RIM_LIGHT_NAME) or \
         bpy.data.lights.new(RIM_LIGHT_NAME, "SUN")
-    light_data.energy = props.rim_strength
+    light_data.energy = _scaled_energy(props.rim_strength,
+                                        props.master_dimmer)
+    # The Sun takes the panel gel too, not just its arrow: the rim
+    # is the light the hair and shoulders actually see, so a warm
+    # orange arrow over a white Sun would be a lie about the colour
+    # in the render. Re-running with a different gel re-colours the
+    # same light (no duplicates), and "None (white)" is plain
+    # (1, 1, 1).
+    light_data.color = GEL_RGB[props.rim_gel]
     obj = bpy.data.objects.get(RIM_LIGHT_NAME)
     if obj is None:
         obj = bpy.data.objects.new(RIM_LIGHT_NAME, light_data)
@@ -1476,10 +1968,13 @@ def build_rim_light(context):
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        # Warm orange, against the key arrow's yellow and the fill
-        # arrow's cool blue: the three lights read apart in the
-        # viewport at a glance, and a warm rim is the common look.
-        bsdf.inputs["Base Color"].default_value = (1.0, 0.55, 0.2, 1.0)
+        # The arrow takes the panel gel, not a fixed warm orange:
+        # the default gel IS orange (the colour the arrow already
+        # was), so the default look is unchanged — but the arrow
+        # must follow the gel, or it would stop showing which light
+        # is which the moment an editor picks another colour.
+        bsdf.inputs["Base Color"].default_value = \
+            (*GEL_RGB[props.rim_gel], 1.0)
         rough = bsdf.inputs.get("Roughness")
         if rough is not None:
             rough.default_value = 0.5
@@ -1497,7 +1992,8 @@ def build_rim_light(context):
     return (obj, f"Rim light: {label}, {el_deg:.0f} deg above "
                  f"(az {az_deg:.0f} deg), strength "
                  f"{props.rim_strength:.1f} — half the key, the "
-                 f"back-light starting level.{note}")
+                 f"back-light starting level, "
+                 f"{GEL_LABEL[props.rim_gel]} gel.{note}")
 
 
 def build_background_light(context):
@@ -1560,7 +2056,14 @@ def build_background_light(context):
 
     light_data = bpy.data.lights.get(BG_LIGHT_NAME) or \
         bpy.data.lights.new(BG_LIGHT_NAME, "SUN")
-    light_data.energy = props.bg_strength
+    light_data.energy = _scaled_energy(props.bg_strength,
+                                        props.master_dimmer)
+    # The Sun takes the panel gel too, not just its arrow: the wash
+    # is the light the backdrop actually sees, so a green arrow over
+    # a white Sun would be a lie about the colour in the render.
+    # Re-running with a different gel re-colours the same light (no
+    # duplicates), and "None (white)" is plain (1, 1, 1).
+    light_data.color = GEL_RGB[props.bg_gel]
     obj = bpy.data.objects.get(BG_LIGHT_NAME)
     if obj is None:
         obj = bpy.data.objects.new(BG_LIGHT_NAME, light_data)
@@ -1596,10 +2099,13 @@ def build_background_light(context):
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        # Green, against the key arrow's yellow, the fill arrow's
-        # cool blue and the rim arrow's warm orange: the four
-        # lights read apart in the viewport at a glance.
-        bsdf.inputs["Base Color"].default_value = (0.3, 0.85, 0.4, 1.0)
+        # The arrow takes the panel gel, not a fixed green: the
+        # default gel IS green (the colour the arrow already was),
+        # so the default look is unchanged — but the arrow must
+        # follow the gel, or it would stop showing which light is
+        # which the moment an editor picks another colour.
+        bsdf.inputs["Base Color"].default_value = \
+            (*GEL_RGB[props.bg_gel], 1.0)
         rough = bsdf.inputs.get("Roughness")
         if rough is not None:
             rough.default_value = 0.5
@@ -1617,7 +2123,146 @@ def build_background_light(context):
     return (obj, f"Background light: {label}, {el_deg:.0f} deg above "
                  f"(az {az_deg:.0f} deg), strength "
                  f"{props.bg_strength:.1f} — a third of the key, the "
-                 f"backdrop wash.{note}")
+                 f"backdrop wash, {GEL_LABEL[props.bg_gel]} gel.{note}")
+
+
+def build_second_background_light(context):
+    """Second background wash (roadmap camera-rig track, next stone
+    after the practical lamp's arc animation): the second head of
+    the background wash — a Sun background light from the other
+    side of the stage, plus a cone arrow showing where the wash
+    comes from.
+
+    * creates (or reuses) an AMVFX_BgLight2 Sun light — a Sun is
+      directional, so its location does not affect the render
+      (Blender manual); it is placed out on the far side so the
+      viewport gizmo sits where the wash comes from,
+    * the light shines along its local -Z, so it is aimed with
+      ``Vector(direction).to_track_quat('-Z', 'Y')``,
+    * creates (or reuses) an AMVFX_Bg2Arrow cone between the light
+      and the plate, apex pointing along the light-travel direction,
+      in the panel gel's colour — magenta by default, the first
+      wash's green against it, so the two washes read apart in the
+      viewport at a glance, and magenta is the gelled second wash
+      of the studio guides (a blue gel on one side and a purple gel
+      on the other is the colour-split background). The Sun takes
+      the same gel, so the arrow never lies about the colour the
+      wash throws,
+    * defaults are the second head of the even background pair:
+      azimuth 180 (directly behind the plate — the other side of
+      the stage from the first wash), elevation 20 (low, near
+      floor level, like the first wash) and strength 1.0 — the
+      SAME as the first wash, because an evenly lit backdrop needs
+      two heads delivering the same amount of light (see
+      docs/depth-3d-lighting-guide.md for the sources),
+    * re-running re-aims the same objects (no duplicates), and clears
+      any stale arc-animation constraints first, so re-placing the
+      static second wash after animating it cannot leave it
+      offset off its arc (see _clear_path_constraints), and removes
+      the stale arc curve + step empties the animation left behind
+      — built in from the start, the v0.13.0/v0.16.0/v0.17.0 lesson,
+      not fixed later.
+
+    The honest limit, stated here and in the guide: a Sun behind the
+    plate cannot light the plate's front faces — the backdrop the
+    camera sees is lit by light travelling toward it (-Z), so a wash
+    from behind lights only the backs of the depth-layer planes
+    (which the camera never sees) and the ground plane in front of
+    the plate. Its visible job on the stage is the floor pool in
+    front of the plate — light spilling onto the floor from behind
+    the subject — plus the separation a second head gives the
+    backdrop from the other side. It is a back wash, not a second
+    front wash.
+
+    The direction math is the same as amvfx/lighting.py (the add-on
+    ships standalone, so the two formulas are duplicated here):
+    position = (sin(az)*cos(el), sin(el), cos(az)*cos(el)) with
+    azimuth 0 = straight in front of the plate (camera side, +Z),
+    increasing toward camera-right; travel direction = -position.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.bg2_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.bg2_elevation)))
+    pos = Vector((math.sin(az) * math.cos(el),
+                  math.sin(el),
+                  math.cos(az) * math.cos(el)))
+    direction = -pos  # the light travels from the light toward the subject
+
+    light_data = bpy.data.lights.get(BG2_LIGHT_NAME) or \
+        bpy.data.lights.new(BG2_LIGHT_NAME, "SUN")
+    light_data.energy = _scaled_energy(props.bg2_strength,
+                                        props.master_dimmer)
+    # The Sun takes the panel gel too, like the first wash: the back
+    # wash is the light the floor pool actually sees, so a magenta
+    # arrow over a white Sun would be a lie about the colour in the
+    # render. Re-running with a different gel re-colours the same
+    # light (no duplicates), and "None (white)" is plain (1, 1, 1).
+    light_data.color = GEL_RGB[props.bg2_gel]
+    obj = bpy.data.objects.get(BG2_LIGHT_NAME)
+    if obj is None:
+        obj = bpy.data.objects.new(BG2_LIGHT_NAME, light_data)
+        context.collection.objects.link(obj)
+    else:
+        obj.data = light_data
+    # A stale Follow Path constraint from an earlier arc animation
+    # would treat the static placement below as an offset from the
+    # curve and shift the light off it — clear the animation first
+    # (see _clear_path_constraints).
+    cleared = _clear_path_constraints(obj)
+    # The arc curve + step empties are animation artifacts too (see
+    # build_key_light): re-placing the static second wash removes
+    # its stale arc as well as its constraints.
+    _clear_second_background_path()
+    obj.location = pos * 5.0
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = direction.to_track_quat("-Z", "Y")
+
+    arrow = bpy.data.objects.get(BG2_ARROW_NAME)
+    if arrow is None:
+        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.12,
+                                        radius2=0.0, depth=0.7,
+                                        location=tuple(pos * 2.2))
+        arrow = context.active_object
+        arrow.name = BG2_ARROW_NAME
+    arrow.location = pos * 2.2
+    arrow.rotation_mode = "QUATERNION"
+    # cone apex is +Z: aim +Z along the travel direction
+    arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
+    mat = bpy.data.materials.get(BG2_ARROW_MAT_NAME) or \
+        bpy.data.materials.new(BG2_ARROW_MAT_NAME)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        # The arrow takes the panel gel, not a fixed magenta: the
+        # default gel IS magenta (the colour the arrow already was),
+        # so the default look is unchanged — but the arrow must
+        # follow the gel, or it would stop showing which light is
+        # which the moment an editor picks another colour.
+        bsdf.inputs["Base Color"].default_value = \
+            (*GEL_RGB[props.bg2_gel], 1.0)
+        rough = bsdf.inputs.get("Roughness")
+        if rough is not None:
+            rough.default_value = 0.5
+    if not arrow.data.materials:
+        arrow.data.materials.append(mat)
+    else:
+        arrow.data.materials[0] = mat
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    note = " (previous arc animation cleared)" if cleared else ""
+    return (obj, f"Second background wash: {label}, {el_deg:.0f} deg "
+                 f"above (az {az_deg:.0f} deg), strength "
+                 f"{props.bg2_strength:.1f} — the same as the first "
+                 f"wash, the backdrop's second head from the other "
+                 f"side, {GEL_LABEL[props.bg2_gel]} gel.{note}")
 
 
 def _motion_path_start_distance(context):
@@ -2812,13 +3457,202 @@ def build_animate_background_light(context):
                    f"plate — the arrow still marks the sweep centre.")
 
 
+def _clear_second_background_path():
+    """Remove an earlier AMVFX second-wash arc (curve + step empties)."""
+    for obj in list(bpy.data.objects):
+        if obj.name == BG2_PATH_NAME or \
+                obj.name.startswith(BG2_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == BG2_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_animate_second_background_light(context):
+    """Animate the second background wash along an arc (roadmap
+    camera-rig track, next stone after animating the practical
+    lamp): the second wash becomes a real light move in the
+    timeline, playing against the first wash's arc on the same
+    stage — the second head of the background pair, moving against
+    the first.
+
+    * needs an AMVFX_BgLight2 — refused in plain language when
+      missing, nothing half-applied. (Run 'Add Second Background
+      Wash + Direction Arrow' first; its azimuth/elevation are the
+      centre of the sweep, and its strength is the light that
+      travels.)
+    * the arc is built (or rebuilt) here from the panel props — it is
+      fully determined by them, so there is no separate planning
+      button: an AMVFX_Bg2Path curve through the sampled arc points
+      at a fixed elevation, centred on the panel second-wash
+      azimuth, sweeping ``bg2_arc`` degrees from camera-right
+      toward camera-left — the OPPOSITE direction to the first
+      wash, which sweeps left-to-right, so the two washes cross
+      each other while the key sweeps the same way as the second
+      wash — plus one AMVFX_Bg2Arc_NN empty per sampled step, each
+      aimed at the plate centre, so the sweep reads in the
+      viewport before anything plays;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its Evaluation
+      Time is keyframed 0 at the start frame and ``frames`` at the end
+      frame — the same values as
+      amvfx/second_background_animation.py, which shares the ramp
+      with the first wash, the key, the fill, the rim, the camera
+      and the subject moves so the seven stay in step at equal
+      frame counts; the keys are LINEAR, so the light travels at a
+      constant speed (ease in/out is a Graph Editor edit, not a
+      default);
+    * a Follow Path constraint puts the light on the curve
+      (``use_curve_follow`` off — the aim comes from the Damped
+      Track, not the curve tangent) and a Damped Track constraint
+      (track -Z) keeps it aimed at the AMVFX_PlateTarget empty at
+      the plate centre — the same target the camera, the key, the
+      fill, the rim and the first wash aim at. Damped Track, not
+      Locked Track: the manual's Damped Track constrains one local
+      axis to point at the target with a pure swing rotation, from
+      any position, while Locked Track confines its track axis to
+      the plane perpendicular to the locked axis — and the second-
+      wash arc leaves the y=0 plane the camera paths live in (at
+      elevation 20 the light sits ~1.7 units above it), so a
+      lock-Y track could never aim down at the plate. For a Sun
+      light the unconstrained roll is irrelevant: only the -Z
+      direction reaches the render;
+    * the light's own location is zeroed first: a Follow Path owner's
+      location is used as an offset from its position on the path
+      (manual), so a non-zero location would shift the light off the
+      curve. A Sun's location does not affect the render, so zeroing
+      it costs nothing;
+    * the direction arrow is left where Add Second Background Wash
+      put it: it marks the sweep centre (the panel azimuth/
+      elevation), not the light's current position — the light
+      itself travels the arc;
+    * re-running rebuilds the arc, replaces the two constraints and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as
+    amvfx/second_background_animation.py (the add-on ships
+    standalone, so the two formulas are duplicated here, as with
+    the first wash in amvfx/background_animation.py).
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    light = bpy.data.objects.get(BG2_LIGHT_NAME)
+    if light is None:
+        return None, ("No second background wash yet — run 'Add "
+                      "Second Background Wash + Direction Arrow' first.")
+    az = math.radians(max(0.0, min(360.0, props.bg2_azimuth)))
+    el = math.radians(max(5.0, min(89.0, props.bg2_elevation)))
+    arc_deg = max(1.0, min(180.0, props.bg2_arc))
+    radius = 5.0  # where build_second_background_light places the light
+    steps = 6
+    frames = max(2, props.bg2_frames)
+    start = max(1, props.bg2_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the second wash sweeps RIGHT-to-LEFT
+        # (az + arc/2 toward az - arc/2), WITH the key and against
+        # the first wash. The default centre azimuth 180 with a
+        # 60-degree arc starts at 210 and ends at 150.
+        a = (math.degrees(az) + arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((radius * math.sin(a) * math.cos(el),
+                    radius * math.sin(el),
+                    radius * math.cos(a) * math.cos(el)))
+
+    # Aim target at the plate centre (reused on re-run; shared with
+    # the camera, key-light, fill-light, rim-light and first-wash
+    # animations).
+    target = bpy.data.objects.get(TARGET_NAME)
+    if target is None:
+        target = bpy.data.objects.new(TARGET_NAME, None)
+        target.empty_display_type = "PLAIN_AXES"
+        target.empty_display_size = 0.1
+        context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.0)
+
+    # Replace any earlier AMVFX constraints on the light, then rebuild
+    # the arc curve (the old curve's Follow Path target would dangle
+    # otherwise — the constraints are re-added below, targeting the
+    # new curve).
+    for con in list(light.constraints):
+        if con.name in (FOLLOW_CONSTRAINT_NAME, AIM_CONSTRAINT_NAME):
+            light.constraints.remove(con)
+    _clear_second_background_path()
+    curve_data = bpy.data.curves.new(BG2_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(BG2_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{BG2_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        aim = Vector((0.0, 0.0, 0.0)) - Vector(p)
+        empty.rotation_mode = "QUATERNION"
+        empty.rotation_quaternion = aim.to_track_quat("-Z", "Y")
+
+    follow = light.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    aim_con = light.constraints.new("DAMPED_TRACK")
+    aim_con.name = AIM_CONSTRAINT_NAME
+    aim_con.target = target
+    aim_con.track_axis = "TRACK_NEGATIVE_Z"
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the light sits exactly on the curve.
+    light.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    el_deg = math.degrees(el)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (light, f"Second background wash animated on arc: {label} "
+                   f"wash (az {az_deg:.0f} deg, {el_deg:.0f} deg up) "
+                   f"sweeps {arc_deg:.0f} deg with the key, against "
+                   f"the first wash, frames {start}-{end} ({frames} "
+                   f"frames), Evaluation Time 0 -> {frames} "
+                   f"(constant speed), -Z aimed at the plate — the "
+                   f"arrow still marks the sweep centre.")
+
+
 def _clear_practical():
-    """Remove an earlier AMVFX practical lamp (parent + parts + light)."""
+    """Remove an earlier AMVFX practical lamp (parent + parts + light).
+
+    Matches exact part names, or the "AMVFX_Practical_" prefix for
+    any part built under the parent — but NOT the bare
+    "AMVFX_Practical" prefix: that also matches the second lamp
+    ("AMVFX_Practical2...") and the lamp arc's step empties
+    ("AMVFX_PracticalArc_NN"), and re-placing the first lamp used
+    to delete the second lamp with it (v0.22.0 fix). The arc
+    empties belong to _clear_practical_path, which
+    build_practical_lamp calls right after this one.
+    """
     names = (PRACTICAL_NAME, PRACTICAL_BASE_NAME, PRACTICAL_STAND_NAME,
              PRACTICAL_SHADE_NAME, PRACTICAL_BULB_NAME,
              PRACTICAL_LIGHT_NAME)
     for obj in list(bpy.data.objects):
-        if obj.name in names or obj.name.startswith(PRACTICAL_NAME):
+        if obj.name in names or \
+                obj.name.startswith(PRACTICAL_NAME + "_"):
             bpy.data.objects.remove(obj, do_unlink=True)
 
 
@@ -2836,16 +3670,21 @@ def build_practical_lamp(context):
       meshes parented to it: a base disc, a stand, a shade cone
       (wider at the bottom, like a real lampshade) and a bulb sphere
       sitting mid-shade;
-    * the bulb gets an emissive warm-tungsten material
-      (``AMVFX_PracticalGlow``, about 2700 K, emission strength 5)
-      so it glows without clipping the plate, and a Point light
+    * the bulb gets an emissive material (``AMVFX_PracticalGlow``,
+      emission strength 5) in the panel lamp gel's colour — warm
+      tungsten, about 2700 K, by default — so it glows without
+      clipping the plate, and a Point light
       (``AMVFX_PracticalLight``) sits inside the shade at the bulb,
-      same warm colour, at the panel strength — about an 800 lm LED
-      bulb by default (2.0 W; Blender manual's "Power of Lights"
+      the SAME gel colour, at the panel strength — about an 800 lm
+      LED bulb by default (2.0 W; Blender manual's "Power of Lights"
       table: 800 lm LED = 2.1 W). The lamp is the alibi the audience
       reads; the Point light is the worker that throws the warm
       pool — the split the lighting guides agree on (see
-      docs/depth-3d-lighting-guide.md);
+      docs/depth-3d-lighting-guide.md). A gel on a lamp is a
+      different bulb, not a sheet in front of one: a cool bulb is a
+      daylight bulb, a red bulb is a red bulb — and re-running with
+      a different gel re-colours the same bulb and the same Point
+      light (no duplicates);
     * the parts are built at local coordinates (parent empty has
       identity rotation, so local Y is world up) and scaled from the
       panel height — base, stand, shade and bulb all stay in
@@ -2895,7 +3734,11 @@ def build_practical_lamp(context):
         "bulb_radius": 0.06 * height,
         "bulb_y": height - shade_h / 2.0,
     }
-    warm = (1.0, 0.65, 0.35, 1.0)  # warm tungsten, ~2700 K
+    gel = (*GEL_RGB[props.lamp_gel], 1.0)  # the panel lamp gel as
+    # an RGBA bulb colour: warm tungsten (~2700 K) by default, the
+    # bulb the lamp already had, so the default look is unchanged.
+    # The bulb material AND the Point light both take this gel, so
+    # the glow and the light never disagree.
 
     _clear_practical()
     # Also drop a stale lamp arc (curve object + datablock): the
@@ -2944,13 +3787,16 @@ def build_practical_lamp(context):
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes.get("Principled BSDF")
         if bsdf is not None:
-            bsdf.inputs["Base Color"].default_value = warm
+            bsdf.inputs["Base Color"].default_value = gel
             emission = bsdf.inputs.get("Emission Color")
             if emission is not None:
-                emission.default_value = warm
+                emission.default_value = gel
             strength_in = bsdf.inputs.get("Emission Strength")
             if strength_in is not None:
-                strength_in.default_value = 5.0
+                strength_in.default_value = BULB_EMISSION * max(
+                    MASTER_DIMMER_MIN,
+                    min(MASTER_DIMMER_MAX,
+                        float(props.master_dimmer)))
         return mat
 
     # Cylinder/cone primitives point along local Z; -90 deg about X
@@ -2997,8 +3843,9 @@ def build_practical_lamp(context):
 
     light_data = bpy.data.lights.get(PRACTICAL_LIGHT_NAME) or \
         bpy.data.lights.new(PRACTICAL_LIGHT_NAME, "POINT")
-    light_data.energy = strength
-    light_data.color = warm[:3]
+    light_data.energy = _scaled_energy(strength,
+                                       props.master_dimmer)
+    light_data.color = GEL_RGB[props.lamp_gel]
     light_obj = bpy.data.objects.new(PRACTICAL_LIGHT_NAME, light_data)
     context.collection.objects.link(light_obj)
     light_obj.location = (0.0, parts["bulb_y"], 0.0)
@@ -3010,9 +3857,10 @@ def build_practical_lamp(context):
              "front-left")[int(round(az_deg / 45.0)) % 8]
     return (parent, f"Practical lamp: floor lamp at {label} "
                     f"(az {az_deg:.0f} deg), {dist:.1f} out, "
-                    f"{height:.2f} tall, warm {strength:.1f} W Point "
-                    f"light inside the shade — the visible source "
-                    f"for the background wash.")
+                    f"{height:.2f} tall, "
+                    f"{GEL_LABEL[props.lamp_gel]} {strength:.1f} W "
+                    f"Point light inside the shade — the visible "
+                    f"source for the background wash.")
 
 
 def _clear_practical_path():
@@ -3176,6 +4024,423 @@ def build_animate_practical_lamp(context):
                   f"upright, no aim needed.")
 
 
+def _clear_practical2():
+    """Remove an earlier AMVFX second practical lamp (parent + parts
+    + light).
+
+    The mirror of _clear_practical for the second lamp: exact part
+    names, or the "AMVFX_Practical2_" prefix. The bare
+    "AMVFX_Practical2" prefix would also match the second lamp's
+    arc step empties ("AMVFX_Practical2Arc_NN") — those belong to
+    _clear_practical2_path, called right after this one — and it
+    must never match the first lamp: "AMVFX_Practical..." does not
+    start with "AMVFX_Practical2", so the two clears cannot delete
+    each other's lamp.
+    """
+    names = (PRACTICAL2_NAME, PRACTICAL2_BASE_NAME,
+             PRACTICAL2_STAND_NAME, PRACTICAL2_SHADE_NAME,
+             PRACTICAL2_BULB_NAME, PRACTICAL2_LIGHT_NAME)
+    for obj in list(bpy.data.objects):
+        if obj.name in names or \
+                obj.name.startswith(PRACTICAL2_NAME + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def _clear_practical2_path():
+    """Remove an earlier AMVFX second-lamp arc (curve + step empties).
+
+    Mirrors _clear_practical_path: the curve object AND its
+    datablock go, so re-placing the second lamp after animating it
+    leaves no orphaned curve behind — the same class of bug the
+    first lamp fixed in v0.17.0, wired in here in v0.22.0 ahead of
+    the animation stone, and exercised by the headless test from
+    v0.23.0.
+    """
+    for obj in list(bpy.data.objects):
+        if obj.name == PRACTICAL2_PATH_NAME or \
+                obj.name.startswith(PRACTICAL2_ARC_EMPTY_PREFIX + "_"):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    for curve in list(bpy.data.curves):
+        if curve.name == PRACTICAL2_PATH_NAME:
+            bpy.data.curves.remove(curve)
+
+
+def build_practical2_lamp(context):
+    """Second visible practical lamp (roadmap camera-rig track,
+    nineteenth stone): a lamp the camera can see, standing on the
+    ground plane BEHIND the plate, so the second background wash
+    has a source in frame — the next stone after the lighting
+    presets (v0.21.0), which left the four-point rig complete but
+    the back wash sourceless: the second wash is a Sun behind the
+    plate, directional and invisible in frame, so the wash it
+    throws has nothing in the shot to justify it. The first lamp
+    (v0.16.0) did this for the front wash; this is the same lamp,
+    built twice, on the other side.
+
+    * creates (or reuses) an ``AMVFX_Practical2`` parent empty on
+      the floor (y = -1, the ground plane's height) at the panel
+      azimuth and distance — azimuth 180, directly behind the
+      plate, by default, the same side the second background wash
+      comes from — with four child meshes parented to it: a base
+      disc, a stand, a shade cone (wider at the bottom, like a real
+      lampshade) and a bulb sphere sitting mid-shade;
+    * the bulb gets its own emissive material
+      (``AMVFX_Practical2Glow``, emission strength 5) in the panel
+      second-lamp gel's colour — warm tungsten, about 2700 K, by
+      default, the same bulb as the first lamp — so it glows without
+      clipping the plate, and a Point light
+      (``AMVFX_Practical2Light``) sits inside the shade at the bulb,
+      the SAME gel colour, at the panel strength — about an 800 lm
+      LED bulb by default (2.0 W; Blender manual's "Power of Lights"
+      table: 800 lm LED = 2.1 W). The lamp is the alibi the audience
+      reads; the Point light is the worker that throws the warm
+      pool — the split the lighting guides agree on (see
+      docs/depth-3d-lighting-guide.md). The two lamps share the
+      shade and metal materials — they are the same kind of fixture
+      in the same room — but NOT the glow material: each lamp has
+      its own, so gelling one lamp never recolours the other's bulb
+      (v0.24.0). The wash gels are planning colours for the Suns,
+      not the lamps' bulbs — the first lamp stays warm while its
+      wash is green, so the second lamp stays warm while its wash
+      is magenta, until an editor gels a lamp on purpose;
+    * the parts are built at local coordinates (parent empty has
+      identity rotation, so local Y is world up) and scaled from the
+      panel height — base, stand, shade and bulb all stay in
+      proportion, so a taller lamp is the same lamp, bigger;
+    * re-running replaces the whole lamp (no duplicates) and never
+      touches the first lamp: _clear_practical2 matches only
+      "AMVFX_Practical2" names, and the v0.22.0 _clear_practical
+      fix means re-placing the first lamp no longer deletes this
+      one either.
+
+    The placement math is the same as
+    amvfx/second_practical_lamp.py (the add-on ships standalone, so
+    the two formulas are duplicated here): position = (sin(az) *
+    distance, -1, cos(az) * distance) with azimuth 180 = directly
+    behind the plate (-Z), the same compass as amvfx/lighting.py.
+    The lamp stands ON the floor, not at the second wash's height:
+    a Sun's position does not affect the render, but a lamp is a
+    thing in the room, and things in rooms stand on the floor. The
+    default distance (2.5) sits inside the ground plane's default
+    depth (4.0); an editor who pushes the lamp further out should
+    extend the ground plane to match.
+    """
+    import math
+
+    from mathutils import Vector
+
+    props = context.scene.amvfx
+    az = math.radians(max(0.0, min(360.0, props.practical2_azimuth)))
+    dist = max(0.5, min(10.0, props.practical2_distance))
+    height = max(0.3, min(2.0, props.practical2_height))
+    strength = max(0.05, min(22.0, props.practical2_strength))
+    # Floor position: sin(az) across, cos(az) toward the camera, on
+    # the ground plane (y = -1). Same compass as the lights.
+    base_pos = Vector((math.sin(az) * dist, -1.0, math.cos(az) * dist))
+    # Part dimensions as fractions of the height (same ratios as
+    # amvfx/practical_lamp.py lamp_parts — the two lamps are the
+    # same lamp, built twice).
+    base_h = 0.035 * height
+    shade_h = 0.25 * height
+    stand_top = height - shade_h
+    parts = {
+        "base_radius": 0.14 * height,
+        "base_height": base_h,
+        "base_y": base_h / 2.0,
+        "stand_radius": 0.022 * height,
+        "stand_height": stand_top - base_h,
+        "stand_y": base_h + (stand_top - base_h) / 2.0,
+        "shade_height": shade_h,
+        "shade_bottom_radius": 0.20 * height,
+        "shade_top_radius": 0.11 * height,
+        "shade_y": height - shade_h / 2.0,
+        "bulb_radius": 0.06 * height,
+        "bulb_y": height - shade_h / 2.0,
+    }
+    gel = (*GEL_RGB[props.lamp2_gel], 1.0)  # the panel second-lamp
+    # gel as an RGBA bulb colour: warm tungsten (~2700 K) by
+    # default, the bulb the lamp already had, so the default look is
+    # unchanged. The bulb material AND the Point light both take
+    # this gel, so the glow and the light never disagree.
+
+    _clear_practical2()
+    # Also drop a stale second-lamp arc (curve object + datablock),
+    # wired in ahead of the animation stone: nothing builds one
+    # yet, so this is a no-op today.
+    _clear_practical2_path()
+    parent = bpy.data.objects.new(PRACTICAL2_NAME, None)
+    parent.empty_display_type = "PLAIN_AXES"
+    parent.empty_display_size = 0.15
+    context.collection.objects.link(parent)
+    parent.location = base_pos
+
+    def _metal_mat():
+        mat = bpy.data.materials.get(PRACTICAL_METAL_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL_METAL_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (0.12, 0.09, 0.06, 1.0)
+            rough = bsdf.inputs.get("Roughness")
+            if rough is not None:
+                rough.default_value = 0.4
+            metal = bsdf.inputs.get("Metallic")
+            if metal is not None:
+                metal.default_value = 0.8
+        return mat
+
+    def _shade_mat():
+        mat = bpy.data.materials.get(PRACTICAL_SHADE_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL_SHADE_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            # Warm dark fabric, like a linen shade.
+            bsdf.inputs["Base Color"].default_value = (0.35, 0.22, 0.12, 1.0)
+            rough = bsdf.inputs.get("Roughness")
+            if rough is not None:
+                rough.default_value = 0.9
+        return mat
+
+    def _glow_mat():
+        # The second lamp has its OWN glow material
+        # (AMVFX_Practical2Glow), not the first lamp's: the two
+        # lamps share the shade and metal materials — they are the
+        # same kind of fixture — but a gel is per-fixture, and a
+        # shared glow material would mean gelling one lamp
+        # re-colours the other's bulb too. Splitting it here is the
+        # fix for that latent bug (v0.24.0).
+        mat = bpy.data.materials.get(PRACTICAL2_GLOW_MAT_NAME) or \
+            bpy.data.materials.new(PRACTICAL2_GLOW_MAT_NAME)
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = gel
+            emission = bsdf.inputs.get("Emission Color")
+            if emission is not None:
+                emission.default_value = gel
+            strength_in = bsdf.inputs.get("Emission Strength")
+            if strength_in is not None:
+                strength_in.default_value = BULB_EMISSION * max(
+                    MASTER_DIMMER_MIN,
+                    min(MASTER_DIMMER_MAX,
+                        float(props.master_dimmer)))
+        return mat
+
+    # Cylinder/cone primitives point along local Z; -90 deg about X
+    # stands them on local Y (up). For the shade cone the apex
+    # (radius2, +Z) ends up on top, so the wide end sits at the
+    # bottom — a lampshade, not a funnel.
+    metal = _metal_mat()
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=32, radius=parts["base_radius"],
+        depth=parts["base_height"],
+        location=(0.0, parts["base_y"], 0.0))
+    base = context.active_object
+    base.name = PRACTICAL2_BASE_NAME
+    base.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    base.parent = parent
+    base.data.materials.append(metal)
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=16, radius=parts["stand_radius"],
+        depth=parts["stand_height"],
+        location=(0.0, parts["stand_y"], 0.0))
+    stand = context.active_object
+    stand.name = PRACTICAL2_STAND_NAME
+    stand.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    stand.parent = parent
+    stand.data.materials.append(metal)
+    shade_mat = _shade_mat()
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=32, radius1=parts["shade_bottom_radius"],
+        radius2=parts["shade_top_radius"],
+        depth=parts["shade_height"],
+        location=(0.0, parts["shade_y"], 0.0))
+    shade = context.active_object
+    shade.name = PRACTICAL2_SHADE_NAME
+    shade.rotation_euler = (-math.pi / 2.0, 0.0, 0.0)
+    shade.parent = parent
+    shade.data.materials.append(shade_mat)
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        radius=parts["bulb_radius"],
+        location=(0.0, parts["bulb_y"], 0.0))
+    bulb = context.active_object
+    bulb.name = PRACTICAL2_BULB_NAME
+    bulb.parent = parent
+    bulb.data.materials.append(_glow_mat())
+
+    light_data = bpy.data.lights.get(PRACTICAL2_LIGHT_NAME) or \
+        bpy.data.lights.new(PRACTICAL2_LIGHT_NAME, "POINT")
+    light_data.energy = _scaled_energy(strength,
+                                       props.master_dimmer)
+    light_data.color = GEL_RGB[props.lamp2_gel]
+    light_obj = bpy.data.objects.new(PRACTICAL2_LIGHT_NAME, light_data)
+    context.collection.objects.link(light_obj)
+    light_obj.location = (0.0, parts["bulb_y"], 0.0)
+    light_obj.parent = parent
+
+    az_deg = math.degrees(az)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (parent, f"Second practical lamp: floor lamp at {label} "
+                    f"(az {az_deg:.0f} deg), {dist:.1f} out, "
+                    f"{height:.2f} tall, "
+                    f"{GEL_LABEL[props.lamp2_gel]} {strength:.1f} W "
+                    f"Point light inside the shade — the visible "
+                    f"source for the second background wash.")
+
+
+def build_animate_practical2_lamp(context):
+    """Animate the second practical lamp along a floor arc (roadmap
+    camera-rig track, twentieth stone): the visible source for the
+    second background wash becomes a real move in the timeline,
+    travelling WITH the back wash — the next stone after the second
+    lamp itself (v0.22.0), which left the lamp standing still at
+    the sweep centre while the wash arced across the backdrop, the
+    same standing start the first lamp had in v0.16.0 before its
+    animation landed in v0.17.0.
+
+    * needs an AMVFX_Practical2 lamp — refused in plain language
+      when missing, nothing half-applied. (Run 'Add Second
+      Practical Lamp (Back Wash Source)' first; its azimuth and
+      distance are the centre of the sweep, and its Point light
+      rides inside the shade.)
+    * the arc is built (or rebuilt) here from the panel props — it
+      is fully determined by them, so there is no separate planning
+      button: an AMVFX_Practical2Path curve through the sampled arc
+      points on the floor (y = -1, the ground plane's height) at
+      the lamp's own distance — the radius is the panel distance
+      (2.5 by default), not the lights' 5.0, because a lamp is a
+      thing in the room and the floor arc is the only arc it can
+      take — centred on the panel lamp azimuth, sweeping
+      ``practical2_arc`` degrees from camera-right toward
+      camera-left — the OPPOSITE direction to the first lamp, the
+      SAME direction as the second background wash, so the visible
+      source travels with the light it motivates and the two never
+      disagree mid-shot, WITH the key and against the first wash
+      and the first lamp, so the two lamps cross each other while
+      the key and the back wash move the same way — plus one
+      AMVFX_Practical2Arc_NN empty per sampled step, so the sweep
+      reads in the viewport before anything plays. Unlike the
+      lights' step empties, these are NOT aimed at the plate: they
+      mark floor positions, and a floor position has no direction,
+      so they stay unrotated;
+    * the curve becomes a path (``use_path = True``) with
+      ``path_duration`` = the panel's frame count, and its
+      Evaluation Time is keyframed 0 at the start frame and
+      ``frames`` at the end frame — the same values as
+      amvfx/second_practical_animation.py, which shares the ramp
+      with the second wash, the first lamp, the first wash, the
+      key, the fill, the rim, the camera and the subject moves so
+      the nine stay in step at equal frame counts; the keys are
+      LINEAR, so the lamp travels at a constant speed (ease in/out
+      is a Graph Editor edit, not a default);
+    * a Follow Path constraint puts the lamp's parent empty on the
+      curve (``use_curve_follow`` off — a lamp stays upright, it
+      does not lean into its direction of travel the way a camera
+      or a subject marker does) and there is NO aim constraint:
+      the Suns need a Damped Track to keep their -Z aimed at the
+      plate, but a lamp has nothing to aim — its Point light is
+      omnidirectional, and the child meshes and the Point light
+      are parented to the empty, so the whole lamp rides the curve
+      as one;
+    * the parent's own location is zeroed first: a Follow Path
+      owner's location is used as an offset from its position on
+      the path (manual), so a non-zero location would shift the
+      lamp off the curve. The children sit in local coordinates
+      relative to the parent, so zeroing the parent costs them
+      nothing — they follow it;
+    * re-running rebuilds the arc, replaces the constraint and
+      re-keys the curve (no duplicates, no stacked F-curves).
+
+    The sampling math is the same as
+    amvfx/second_practical_animation.py (the add-on ships
+    standalone, so the two formulas are duplicated here, as with
+    the first lamp in amvfx/practical_animation.py).
+    """
+    import math
+
+    props = context.scene.amvfx
+    lamp = bpy.data.objects.get(PRACTICAL2_NAME)
+    if lamp is None:
+        return None, ("No second practical lamp yet — run 'Add "
+                      "Second Practical Lamp (Back Wash Source)' "
+                      "first.")
+    az = math.radians(max(0.0, min(360.0, props.practical2_azimuth)))
+    dist = max(0.5, min(10.0, props.practical2_distance))
+    arc_deg = max(1.0, min(180.0, props.practical2_arc))
+    steps = 6
+    frames = max(2, props.practical2_frames)
+    start = max(1, props.practical2_start_frame)
+    end = start + frames - 1
+
+    pts = []
+    for i in range(steps):
+        t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
+        # Wrap into [0, 360): the sweep can cross the 0/360 seam.
+        # NOTE the sign: the second lamp sweeps RIGHT-to-LEFT
+        # (az + arc/2 toward az - arc/2), WITH the second
+        # background wash and the key, against the first wash and
+        # the first lamp. The default centre azimuth 180 with a
+        # 60-degree arc starts at 210 and ends at 150.
+        a = (math.degrees(az) + arc_deg / 2.0 * (1.0 - 2.0 * t)) % 360.0
+        a = math.radians(a)
+        pts.append((dist * math.sin(a), -1.0, dist * math.cos(a)))
+
+    # Replace any earlier AMVFX Follow Path constraint on the lamp
+    # parent, then rebuild the arc curve (the old curve's Follow
+    # Path target would dangle otherwise — the constraint is
+    # re-added below, targeting the new curve).
+    for con in list(lamp.constraints):
+        if con.name == FOLLOW_CONSTRAINT_NAME:
+            lamp.constraints.remove(con)
+    _clear_practical2_path()
+    curve_data = bpy.data.curves.new(PRACTICAL2_PATH_NAME, "CURVE")
+    curve_data.dimensions = "3D"
+    curve_data.bevel_depth = 0.01
+    curve_data.bevel_resolution = 2
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(len(pts) - 1)
+    for i, p in enumerate(pts):
+        spline.points[i].co = (p[0], p[1], p[2], 1.0)
+    curve_obj = bpy.data.objects.new(PRACTICAL2_PATH_NAME, curve_data)
+    context.collection.objects.link(curve_obj)
+
+    for i, p in enumerate(pts):
+        name = f"{PRACTICAL2_ARC_EMPTY_PREFIX}_{i:02d}"
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "PLAIN_AXES"
+        empty.empty_display_size = 0.15
+        context.collection.objects.link(empty)
+        empty.location = p
+        # Deliberately NOT aimed at the plate: these mark floor
+        # positions, and a floor position has no direction.
+
+    follow = lamp.constraints.new("FOLLOW_PATH")
+    follow.name = FOLLOW_CONSTRAINT_NAME
+    follow.target = curve_obj
+    follow.use_curve_follow = False
+    # Follow Path treats the owner's location as an offset from the
+    # path — zero it so the lamp sits exactly on the curve. The
+    # children are in local coordinates, so they follow the parent.
+    lamp.location = (0.0, 0.0, 0.0)
+
+    _key_path_animation(curve_data, frames, start)
+
+    az_deg = math.degrees(az)
+    label = ("front", "front-right", "right", "back-right",
+             "back", "back-left", "left",
+             "front-left")[int(round(az_deg / 45.0)) % 8]
+    return (lamp, f"Second practical lamp animated on floor arc: "
+                  f"{label} lamp (az {az_deg:.0f} deg, {dist:.1f} out) "
+                  f"sweeps {arc_deg:.0f} deg with the second "
+                  f"background wash, frames {start}-{end} "
+                  f"({frames} frames), Evaluation Time 0 -> {frames} "
+                  f"(constant speed) — the visible source travels "
+                  f"with the back wash, upright, no aim needed.")
+
+
 # --------------------------------------------------------------------------
 # operators + panel
 # --------------------------------------------------------------------------
@@ -3233,6 +4498,79 @@ class AMVFX_OT_depth_layers(Operator):
             self.report({"ERROR"}, msg)
             return {"CANCELLED"}
         self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_apply_preset(Operator):
+    bl_idname = "amvfx.apply_lighting_preset"
+    bl_label = "Apply Lighting Preset"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        props = context.scene.amvfx
+        preset = PRESETS.get(props.preset)
+        if preset is None:
+            self.report({"ERROR"},
+                        f"Unknown lighting preset: {props.preset}")
+            return {"CANCELLED"}
+        # Set all twenty panel values (azimuth, elevation, strength
+        # and gel for each of the five lights) from the preset.
+        for light, prefix in (("key", "light"), ("fill", "fill"),
+                              ("rim", "rim"), ("bg", "bg"),
+                              ("bg2", "bg2")):
+            az, el, strength, gel = preset[light]
+            setattr(props, f"{prefix}_azimuth", az)
+            setattr(props, f"{prefix}_elevation", el)
+            setattr(props, f"{prefix}_strength", strength)
+            setattr(props, f"{prefix}_gel", gel)
+        # Set both practical lamps' gel and strength from the preset
+        # as well (v0.25.0): a preset that sets a look sets the
+        # whole look, lamps included, so the visible sources match
+        # the washes they motivate — Interview keeps the lamps warm
+        # tungsten at full strength, Music video takes them warm +
+        # saturated, Noir drops them to a dim warm bulb. The lamps'
+        # positions are never touched: they stay where the editor
+        # put them, at the washes' azimuths. The gel and strength
+        # props have different prefixes (lamp_gel /
+        # practical_strength), so the four props are written
+        # explicitly, not through the lights' loop above.
+        lamp_gel, lamp_strength = preset["lamp"]
+        lamp2_gel, lamp2_strength = preset["lamp2"]
+        props.lamp_gel = lamp_gel
+        props.practical_strength = lamp_strength
+        props.lamp2_gel = lamp2_gel
+        props.practical2_strength = lamp2_strength
+        # Re-place any of the five lights and either lamp already in
+        # the scene, so the rig updates in place instead of waiting
+        # for the next Add press. A light or lamp that is not in the
+        # scene yet simply takes the preset when it is added.
+        # Re-placing a light or a lamp is the same as pressing its
+        # Add button again, so it also clears that light's or lamp's
+        # arc animation, if it had one — the preset sets a look, not
+        # a move.
+        rebuilt = []
+        for name, builder, label in (
+                (KEY_LIGHT_NAME, build_key_light, "key"),
+                (FILL_LIGHT_NAME, build_fill_light, "fill"),
+                (RIM_LIGHT_NAME, build_rim_light, "rim"),
+                (BG_LIGHT_NAME, build_background_light, "background"),
+                (BG2_LIGHT_NAME, build_second_background_light,
+                 "second wash"),
+                (PRACTICAL_NAME, build_practical_lamp,
+                 "practical lamp"),
+                (PRACTICAL2_NAME, build_practical2_lamp,
+                 "second practical lamp")):
+            if bpy.data.objects.get(name) is not None:
+                builder(context)
+                rebuilt.append(label)
+        if rebuilt:
+            note = (" — re-placed " + ", ".join(rebuilt))
+        else:
+            note = (" — no lights or lamps in the scene yet, they "
+                    "will use the preset when added")
+        self.report({"INFO"},
+                    f"Lighting preset applied: "
+                    f"{preset['label']}{note}")
         return {"FINISHED"}
 
 
@@ -3404,6 +4742,34 @@ class AMVFX_OT_animate_background_light(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_second_background_light(Operator):
+    bl_idname = "amvfx.add_second_background_light"
+    bl_label = "Add Second Background Wash + Direction Arrow"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_second_background_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_second_background_light(Operator):
+    bl_idname = "amvfx.animate_second_background_light_on_arc"
+    bl_label = "Animate Second Background Wash on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_second_background_light(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 class AMVFX_OT_practical_lamp(Operator):
     bl_idname = "amvfx.add_practical_lamp"
     bl_label = "Add Practical Lamp (Visible Source)"
@@ -3425,6 +4791,34 @@ class AMVFX_OT_animate_practical_lamp(Operator):
 
     def execute(self, context):
         result, msg = build_animate_practical_lamp(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_practical2_lamp(Operator):
+    bl_idname = "amvfx.add_practical2_lamp"
+    bl_label = "Add Second Practical Lamp (Back Wash Source)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_practical2_lamp(context)
+        if result is None:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_practical2_lamp(Operator):
+    bl_idname = "amvfx.animate_practical2_lamp_on_arc"
+    bl_label = "Animate Second Practical Lamp on Arc"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        result, msg = build_animate_practical2_lamp(context)
         if result is None:
             self.report({"ERROR"}, msg)
             return {"CANCELLED"}
@@ -3474,6 +4868,9 @@ class AMVFX_PT_panel(Panel):
         layout.operator("amvfx.build_plate", icon="MATERIAL")
         plan_box = layout.box()
         plan_box.label(text="Scene Planning", icon="CAMERA_DATA")
+        plan_box.prop(props, "preset")
+        plan_box.operator("amvfx.apply_lighting_preset", icon="LIGHT")
+        plan_box.prop(props, "master_dimmer", slider=True)
         plan_box.operator("amvfx.add_camera", icon="CAMERA_DATA")
         plan_box.operator("amvfx.add_ground_plane", icon="MESH_PLANE")
         plan_box.prop(props, "ground_depth")
@@ -3484,6 +4881,7 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "light_azimuth")
         plan_box.prop(props, "light_elevation")
         plan_box.prop(props, "light_strength")
+        plan_box.prop(props, "light_gel")
         plan_box.operator("amvfx.animate_key_light_on_arc", icon="PLAY")
         plan_box.prop(props, "light_arc")
         plan_box.prop(props, "light_frames")
@@ -3493,6 +4891,7 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "fill_azimuth")
         plan_box.prop(props, "fill_elevation")
         plan_box.prop(props, "fill_strength")
+        plan_box.prop(props, "fill_gel")
         plan_box.operator("amvfx.animate_fill_light_on_arc", icon="PLAY")
         plan_box.prop(props, "fill_arc")
         plan_box.prop(props, "fill_frames")
@@ -3502,6 +4901,7 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "rim_azimuth")
         plan_box.prop(props, "rim_elevation")
         plan_box.prop(props, "rim_strength")
+        plan_box.prop(props, "rim_gel")
         plan_box.operator("amvfx.animate_rim_light_on_arc", icon="PLAY")
         plan_box.prop(props, "rim_arc")
         plan_box.prop(props, "rim_frames")
@@ -3511,22 +4911,48 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "bg_azimuth")
         plan_box.prop(props, "bg_elevation")
         plan_box.prop(props, "bg_strength")
+        plan_box.prop(props, "bg_gel")
         plan_box.operator("amvfx.animate_background_light_on_arc",
                           icon="PLAY")
         plan_box.prop(props, "bg_arc")
         plan_box.prop(props, "bg_frames")
         plan_box.prop(props, "bg_start_frame")
+        plan_box.label(text="Second Background Wash", icon="LIGHT_SUN")
+        plan_box.operator("amvfx.add_second_background_light",
+                          icon="LIGHT_SUN")
+        plan_box.prop(props, "bg2_azimuth")
+        plan_box.prop(props, "bg2_elevation")
+        plan_box.prop(props, "bg2_strength")
+        plan_box.prop(props, "bg2_gel")
+        plan_box.operator("amvfx.animate_second_background_light_on_arc",
+                          icon="PLAY")
+        plan_box.prop(props, "bg2_arc")
+        plan_box.prop(props, "bg2_frames")
+        plan_box.prop(props, "bg2_start_frame")
         plan_box.label(text="Practical Lamp", icon="LIGHT_AREA")
         plan_box.operator("amvfx.add_practical_lamp", icon="LIGHT_AREA")
         plan_box.prop(props, "practical_azimuth")
         plan_box.prop(props, "practical_distance")
         plan_box.prop(props, "practical_height")
         plan_box.prop(props, "practical_strength")
+        plan_box.prop(props, "lamp_gel")
         plan_box.operator("amvfx.animate_practical_lamp_on_arc",
                           icon="PLAY")
         plan_box.prop(props, "practical_arc")
         plan_box.prop(props, "practical_frames")
         plan_box.prop(props, "practical_start_frame")
+        plan_box.label(text="Second Practical Lamp", icon="LIGHT_AREA")
+        plan_box.operator("amvfx.add_practical2_lamp", icon="LIGHT_AREA")
+        plan_box.prop(props, "practical2_azimuth")
+        plan_box.prop(props, "practical2_distance")
+        plan_box.prop(props, "practical2_height")
+        plan_box.prop(props, "practical2_strength")
+        plan_box.prop(props, "lamp2_gel")
+        plan_box.operator("amvfx.animate_practical2_lamp_on_arc",
+                          icon="PLAY")
+        plan_box.prop(props, "practical2_arc")
+        plan_box.prop(props, "practical2_frames")
+        plan_box.prop(props, "practical2_start_frame")
         plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
         plan_box.prop(props, "path_type")
         plan_box.prop(props, "path_steps")
@@ -3560,13 +4986,16 @@ class AMVFX_PT_panel(Panel):
 
 classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
-           AMVFX_OT_key_light, AMVFX_OT_motion_path,
+           AMVFX_OT_apply_preset, AMVFX_OT_key_light, AMVFX_OT_motion_path,
            AMVFX_OT_animate_camera, AMVFX_OT_subject_path,
            AMVFX_OT_animate_subject, AMVFX_OT_animate_light,
            AMVFX_OT_fill_light, AMVFX_OT_animate_fill_light,
            AMVFX_OT_rim_light, AMVFX_OT_animate_rim_light,
            AMVFX_OT_background_light, AMVFX_OT_animate_background_light,
+           AMVFX_OT_second_background_light,
+           AMVFX_OT_animate_second_background_light,
            AMVFX_OT_practical_lamp, AMVFX_OT_animate_practical_lamp,
+           AMVFX_OT_practical2_lamp, AMVFX_OT_animate_practical2_lamp,
            AMVFX_OT_compositor, AMVFX_PT_panel)
 
 

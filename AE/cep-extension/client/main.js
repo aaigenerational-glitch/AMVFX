@@ -56,4 +56,22 @@
         cs.evalScript('amvfxImport("' + val("src").replace(/"/g, '') + '")',
             function (res) { status(res); });
     });
+    function relightArgs() {
+        return [val("amvfxDir"), val("py"), val("src"), val("relPreset"),
+                val("relAz"), val("relEl"), val("relInt"), val("relCol"),
+                val("relCel"), val("relExp"), val("relSpec"),
+                val("relShadow")].join("|").replace(/"/g, '');
+    }
+    document.getElementById("relBuild").addEventListener("click", function () {
+        if (!val("src")) { status("Pick a source file first."); return; }
+        status("Building relight comp...");
+        cs.evalScript('amvfxRelightBuild("' + relightArgs() + '")',
+            function (res) { status(res); });
+    });
+    document.getElementById("relRender").addEventListener("click", function () {
+        if (!val("src")) { status("Pick a source file first."); return; }
+        status("Relighting with all passes... (AE is paused)");
+        cs.evalScript('amvfxRelightRender("' + relightArgs() + '")',
+            function (res) { status(res); });
+    });
 })();

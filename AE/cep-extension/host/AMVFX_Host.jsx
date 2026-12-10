@@ -147,3 +147,96 @@ function amvfxImport(args) {
     app.endUndoGroup();
     return "OK:" + comp.name;
 }
+
+/* Anime Relight: shade with ALL passes (normal/basecolor/roughness/
+ * metallic/specular/ao/alpha/depth), not depth alone.
+ * args: amvfxDir|python|src|preset|keyAzimuth|keyElevation|
+ *       keyIntensity|keyColourHex|celSteps|exposure|specular|shadow */
+function amvfxRelightControls(comp, p) {
+    var ctrl = comp.layers.addNull();
+    ctrl.name = "AMVFX Relight Controls";
+    ctrl.label = 9;
+    function sliderCtl(name, val) {
+        var fx = ctrl.property("ADBE Effect Parade")
+                     .addProperty("ADBE Slider Control");
+        fx.name = name;
+        fx.property(1).setValue(parseFloat(val) || 0);
+    }
+    function colorCtl(name, hex) {
+        var fx = ctrl.property("ADBE Effect Parade")
+                     .addProperty("ADBE Color Control");
+        fx.name = name;
+        var h = String(hex || "#ffffff").replace("#", "");
+        fx.property(1).setValue([
+            parseInt(h.substring(0, 2), 16) / 255,
+            parseInt(h.substring(2, 4), 16) / 255,
+            parseInt(h.substring(4, 6), 16) / 255, 1]);
+    }
+    sliderCtl("Key Azimuth", p[4]);
+    sliderCtl("Key Elevation", p[5]);
+    sliderCtl("Key Intensity", p[6]);
+    colorCtl("Key Colour", p[7]);
+    sliderCtl("Cel Steps", p[8]);
+    sliderCtl("Exposure", p[9]);
+    sliderCtl("Specular", p[10]);
+    sliderCtl("Cast Shadows", p[11]);
+    return ctrl;
+}
+
+function amvfxRelightBuild(args) {
+    var p = args.split("|");
+    var res = amvfxImport(p[2]);
+    if (res.indexOf("OK:") !== 0) return res;
+    var comp = app.project.activeItem;
+    if (!(comp instanceof CompItem)) return "ERROR:no comp built";
+    app.beginUndoGroup("AMVFX: relight controls");
+    comp.name = comp.name + "_Relight";
+    for (var i = 1; i <= comp.numLayers; i++) {
+        var nm = comp.layer(i).name;
+        if (nm.indexOf("AMVFX_") === 0 && nm !== "AMVFX_source")
+            comp.layer(i).enabled = false; // pass layers = hidden guides
+    }
+    amvfxRelightControls(comp, p);
+    app.endUndoGroup();
+    return "OK:" + comp.name;
+}
+
+function amvfxRelightRender(args) {
+    var p = args.split("|");
+    var amvfxDir = p[0], py = p[1], src = p[2], preset = p[3];
+    var out = amvfxOutFolder(src);
+    if (!out.exists) return "ERROR:generate passes first";
+    var isWin = ($.os.indexOf("Windows") !== -1);
+    var run = q(py) + ' -m amvfx relight ' + q(out.fsName) +
+              ' --preset ' + preset +
+              ' --set key.azimuth=' + p[4] +
+              ' --set key.elevation=' + p[5] +
+              ' --set key.intensity=' + p[6] +
+              ' --set key.color=' + p[7] +
+              ' --set cel_steps=' + p[8] +
+              ' --set exposure=' + p[9] +
+              ' --set specular_strength=' + p[10] +
+              ' --set shadow_strength=' + p[11];
+    var cmd = isWin
+        ? 'cmd /c "cd /d ' + q(amvfxDir) + ' && ' + run + '"'
+        : 'cd ' + q(amvfxDir) + ' && ' + run;
+    system.callSystem(cmd);
+    var dir = new Folder(out.fsName + "/relit");
+    if (!dir.exists) return "ERROR:relight produced no output";
+    var files = dir.getFiles("*.png");
+    if (!files.length) return "ERROR:relight produced no frames";
+    app.beginUndoGroup("AMVFX: import relit");
+    var io = new ImportOptions(files[0]);
+    if (files.length > 1) io.sequence = true;
+    var item = app.project.importFile(io);
+    item.name = "AMVFX_relit";
+    var comp = app.project.activeItem;
+    if (comp instanceof CompItem) {
+        var layer = comp.layers.add(item);
+        layer.name = "AMVFX Relit (all passes)";
+        layer.moveToBeginning();
+        amvfxRelightControls(comp, p);
+    }
+    app.endUndoGroup();
+    return "OK:relit " + files.length + " frame(s) with all passes";
+}

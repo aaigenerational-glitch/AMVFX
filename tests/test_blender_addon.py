@@ -17,7 +17,15 @@ arc animation and the re-add-clears-animation regression added
 dev VM, which has no Blender binary - syntax-checked only), practical
 lamp and the re-add-removes-stale-arc regression added 2026-11-30
 (not runnable on the dev VM, which has no Blender binary -
-syntax-checked only).
+syntax-checked only), practical-lamp arc animation and the
+re-add-removes-stale-arc-datablock regression added 2026-12-01
+(not runnable on the dev VM - syntax-checked only), second
+background wash + second-wash arc animation and the stale-arc
+removal datablock assertion for all five lights added 2026-12-02
+(not runnable on the dev VM - syntax-checked only), gel colours
+for the two washes added 2026-12-03 (not runnable on the dev VM -
+syntax-checked only), gel colours for the key/fill/rim added
+2026-12-04 (not runnable on the dev VM - syntax-checked only).
 """
 import os
 import sys
@@ -738,12 +746,12 @@ arrow = bpy.data.objects.get("AMVFX_FillArrow")
 assert arrow is not None and arrow.type == "MESH", "no AMVFX_FillArrow"
 assert arrow.data.materials \
     and arrow.data.materials[0].name == "AMVFX_FillArrow"
-# the fill arrow is cool blue, not the key arrow's yellow — the two
-# lights read apart in the viewport
+# the fill arrow is pale cool (its default gel), not the key arrow's
+# pale warm — the two lights read apart in the viewport
 bsdf = arrow.data.materials[0].node_tree.nodes.get("Principled BSDF")
 assert bsdf is not None
 assert tuple(bsdf.inputs["Base Color"].default_value) == \
-    (0.35, 0.6, 1.0, 1.0), bsdf.inputs["Base Color"].default_value
+    (0.65, 0.82, 1.0, 1.0), bsdf.inputs["Base Color"].default_value
 # cone apex is +Z: rotation_quaternion @ (0,0,1) is the travel direction
 apex = arrow.rotation_quaternion @ mathutils.Vector((0.0, 0.0, 1.0))
 assert all(abs(a - b) < 1e-6 for a, b in zip(apex, exp)), apex
@@ -906,12 +914,12 @@ arrow = bpy.data.objects.get("AMVFX_RimArrow")
 assert arrow is not None and arrow.type == "MESH", "no AMVFX_RimArrow"
 assert arrow.data.materials \
     and arrow.data.materials[0].name == "AMVFX_RimArrow"
-# the rim arrow is warm orange, not the key arrow's yellow or the
-# fill arrow's cool blue — the three lights read apart
+# the rim arrow is warm orange (its default gel), not the key arrow's
+# pale warm or the fill arrow's pale cool — the three lights read apart
 bsdf = arrow.data.materials[0].node_tree.nodes.get("Principled BSDF")
 assert bsdf is not None
 assert tuple(bsdf.inputs["Base Color"].default_value) == \
-    (1.0, 0.55, 0.2, 1.0), bsdf.inputs["Base Color"].default_value
+    (1.0, 0.55, 0.15, 1.0), bsdf.inputs["Base Color"].default_value
 # cone apex is +Z: rotation_quaternion @ (0,0,1) is the travel direction
 apex = arrow.rotation_quaternion @ mathutils.Vector((0.0, 0.0, 1.0))
 assert all(abs(a - b) < 1e-6 for a, b in zip(apex, exp)), apex
@@ -1221,6 +1229,350 @@ print("BACKGROUND LIGHT ANIMATION: Follow Path + Damped Track, "
       "eval_time 0->48 over frames 1-48 (LINEAR), background sweeps "
       "a 60 deg arc against the key")
 
+# ---- second background wash (v0.18.0) ------------------------------------
+# The second head of the background pair: az 180 (directly behind
+# the plate — the other side of the stage from the first wash),
+# el 20 (low, near floor level — a wash, not a key), strength 1.0
+# (the SAME as the first wash — an evenly lit backdrop needs two
+# heads delivering the same light). A Sun behind the plate cannot
+# light the plate's front faces, so its visible job is the floor
+# pool in front of the plate plus the backs of the depth layers.
+props.bg2_azimuth = 180.0
+props.bg2_elevation = 20.0
+props.bg2_strength = 1.0
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+bg2 = bpy.data.objects.get("AMVFX_BgLight2")
+assert bg2 is not None and bg2.type == "LIGHT", "no AMVFX_BgLight2"
+assert bg2.data.type == "SUN", bg2.data.type
+assert abs(bg2.data.energy - 1.0) < 1e-6, bg2.data.energy
+# a Sun shines along its local -Z: rotation_quaternion @ (0,0,-1) must
+# be the travel direction for az 180, el 20 ->
+# (0, -sin20, +cos20): shining toward the plate and DOWN at it from
+# low behind it — through the plate, toward the camera.
+exp = (0.0, -math.sin(math.radians(20.0)),
+       math.cos(math.radians(20.0)))
+d = bg2.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), d
+# the light sits low behind the plate (position = -direction * 5):
+# negative Z (behind), low positive Y (near floor level)
+assert all(abs(a - b) < 1e-6
+           for a, b in zip(bg2.location, tuple(-5.0 * v for v in exp))), \
+    bg2.location
+assert bg2.location[2] < 0.0, bg2.location
+assert bg2.location[1] > 0.0, bg2.location
+assert bg2.location[1] < 2.5, bg2.location  # low: el 20, not the key's 45
+arrow2 = bpy.data.objects.get("AMVFX_Bg2Arrow")
+assert arrow2 is not None and arrow2.type == "MESH", "no AMVFX_Bg2Arrow"
+assert arrow2.data.materials \
+    and arrow2.data.materials[0].name == "AMVFX_Bg2Arrow"
+# the second-wash arrow is magenta, not the first wash arrow's green,
+# the key arrow's yellow, the fill arrow's cool blue or the rim
+# arrow's warm orange — the five lights read apart
+bsdf2 = arrow2.data.materials[0].node_tree.nodes.get("Principled BSDF")
+assert bsdf2 is not None
+assert tuple(bsdf2.inputs["Base Color"].default_value) == \
+    (0.95, 0.35, 0.75, 1.0), bsdf2.inputs["Base Color"].default_value
+# cone apex is +Z: rotation_quaternion @ (0,0,1) is the travel direction
+apex2 = arrow2.rotation_quaternion @ mathutils.Vector((0.0, 0.0, 1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(apex2, exp)), apex2
+# re-running reuses both objects (no duplicates)
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_BgLight2"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_Bg2Arrow"]) == 1
+# changing the props re-aims the same light: az 135, el 20 -> travel
+# direction (-sin135*cos20, -sin20, -cos135*cos20)
+props.bg2_azimuth = 135.0
+props.bg2_elevation = 20.0
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+exp2 = (-math.sin(math.radians(135.0)) * math.cos(math.radians(20.0)),
+        -math.sin(math.radians(20.0)),
+        -math.cos(math.radians(135.0)) * math.cos(math.radians(20.0)))
+d2 = bg2.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+assert all(abs(a - b) < 1e-6 for a, b in zip(d2, exp2)), d2
+# restore the defaults so the saved file keeps the default wash
+props.bg2_azimuth = 180.0
+props.bg2_elevation = 20.0
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+print("SECOND BACKGROUND WASH:", bg2.name, "| dir =",
+      tuple(round(v, 3) for v in d2), "| arrow =", arrow2.name)
+
+# ---- wash gels (v0.19.0) ------------------------------------------------
+# Each wash takes a gel colour from the panel, and the Sun and its
+# direction arrow take the SAME gel — the arrow must never lie about
+# the colour the wash throws. Defaults reproduce the washes as they
+# already looked: green on the first wash, magenta on the second.
+assert props.bg_gel == "green", props.bg_gel
+assert props.bg2_gel == "magenta", props.bg2_gel
+bg = bpy.data.objects["AMVFX_BgLight"]
+bg2 = bpy.data.objects["AMVFX_BgLight2"]
+assert tuple(bg.data.color) == (0.30, 0.85, 0.40), bg.data.color
+assert tuple(bg2.data.color) == (0.95, 0.35, 0.75), bg2.data.color
+for light_name, arrow_name, rgb in (
+        ("AMVFX_BgLight", "AMVFX_BgArrow", (0.30, 0.85, 0.40)),
+        ("AMVFX_BgLight2", "AMVFX_Bg2Arrow", (0.95, 0.35, 0.75))):
+    light = bpy.data.objects[light_name]
+    assert tuple(light.data.color) == rgb, (light_name, light.data.color)
+    arrow = bpy.data.objects[arrow_name]
+    mat = arrow.data.materials[0]
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    assert bsdf is not None
+    assert tuple(bsdf.inputs["Base Color"].default_value) == \
+        (*rgb, 1.0), (arrow_name,
+                      bsdf.inputs["Base Color"].default_value)
+# changing the gel re-colours the same Sun and the same arrow (no
+# duplicates): blue + orange is the most popular complementary pair
+props.bg_gel = "blue"
+props.bg2_gel = "orange"
+res = bpy.ops.amvfx.add_background_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_BgLight"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_BgLight2"]) == 1
+assert tuple(bg.data.color) == (0.15, 0.35, 1.00), bg.data.color
+assert tuple(bg2.data.color) == (1.00, 0.55, 0.15), bg2.data.color
+bsdf = bpy.data.objects["AMVFX_BgArrow"].data.materials[0] \
+    .node_tree.nodes.get("Principled BSDF")
+assert tuple(bsdf.inputs["Base Color"].default_value) == \
+    (0.15, 0.35, 1.00, 1.0), bsdf.inputs["Base Color"].default_value
+bsdf2 = bpy.data.objects["AMVFX_Bg2Arrow"].data.materials[0] \
+    .node_tree.nodes.get("Principled BSDF")
+assert tuple(bsdf2.inputs["Base Color"].default_value) == \
+    (1.00, 0.55, 0.15, 1.0), bsdf2.inputs["Base Color"].default_value
+# "None (white)" gives back the plain even white backdrop, and
+# restoring the defaults puts the colour split back
+props.bg_gel = "none"
+props.bg2_gel = "none"
+res = bpy.ops.amvfx.add_background_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+assert tuple(bg.data.color) == (1.0, 1.0, 1.0), bg.data.color
+assert tuple(bg2.data.color) == (1.0, 1.0, 1.0), bg2.data.color
+props.bg_gel = "green"
+props.bg2_gel = "magenta"
+res = bpy.ops.amvfx.add_background_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+assert tuple(bg.data.color) == (0.30, 0.85, 0.40), bg.data.color
+assert tuple(bg2.data.color) == (0.95, 0.35, 0.75), bg2.data.color
+print("WASH GELS: defaults green + magenta, Sun and arrow take the "
+      "same gel, blue + orange re-colours in place, none is white")
+
+# ---- key/fill/rim gels (v0.20.0) ------------------------------------------
+# The three-point rig takes gel colours from the panel too, and the
+# Sun and its direction arrow take the SAME gel — the arrow must
+# never lie about the colour the light throws. Defaults are the
+# warm-key/cool-fill split the guides describe: a pale warm key
+# (kept light so skin stays believable), a pale cool fill, a warm
+# orange rim.
+assert props.light_gel == "warm", props.light_gel
+assert props.fill_gel == "cool", props.fill_gel
+assert props.rim_gel == "orange", props.rim_gel
+key = bpy.data.objects["AMVFX_KeyLight"]
+fill = bpy.data.objects["AMVFX_FillLight"]
+rim = bpy.data.objects["AMVFX_RimLight"]
+assert tuple(key.data.color) == (1.00, 0.80, 0.55), key.data.color
+assert tuple(fill.data.color) == (0.65, 0.82, 1.00), fill.data.color
+assert tuple(rim.data.color) == (1.00, 0.55, 0.15), rim.data.color
+for light_name, arrow_name, rgb in (
+        ("AMVFX_KeyLight", "AMVFX_LightArrow", (1.00, 0.80, 0.55)),
+        ("AMVFX_FillLight", "AMVFX_FillArrow", (0.65, 0.82, 1.00)),
+        ("AMVFX_RimLight", "AMVFX_RimArrow", (1.00, 0.55, 0.15))):
+    light = bpy.data.objects[light_name]
+    assert tuple(light.data.color) == rgb, (light_name, light.data.color)
+    arrow = bpy.data.objects[arrow_name]
+    mat = arrow.data.materials[0]
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    assert bsdf is not None
+    assert tuple(bsdf.inputs["Base Color"].default_value) == \
+        (*rgb, 1.0), (arrow_name,
+                      bsdf.inputs["Base Color"].default_value)
+# changing the gel re-colours the same Sun and the same arrow (no
+# duplicates): a saturated orange key, a full blue fill, a red rim
+props.light_gel = "orange"
+props.fill_gel = "blue"
+props.rim_gel = "red"
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_fill_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_rim_light()
+assert "FINISHED" in res, res
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_KeyLight"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_FillLight"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name == "AMVFX_RimLight"]) == 1
+assert tuple(key.data.color) == (1.00, 0.55, 0.15), key.data.color
+assert tuple(fill.data.color) == (0.15, 0.35, 1.00), fill.data.color
+assert tuple(rim.data.color) == (1.00, 0.12, 0.08), rim.data.color
+bsdf = bpy.data.objects["AMVFX_LightArrow"].data.materials[0] \
+    .node_tree.nodes.get("Principled BSDF")
+assert tuple(bsdf.inputs["Base Color"].default_value) == \
+    (1.00, 0.55, 0.15, 1.0), bsdf.inputs["Base Color"].default_value
+bsdf2 = bpy.data.objects["AMVFX_FillArrow"].data.materials[0] \
+    .node_tree.nodes.get("Principled BSDF")
+assert tuple(bsdf2.inputs["Base Color"].default_value) == \
+    (0.15, 0.35, 1.00, 1.0), bsdf2.inputs["Base Color"].default_value
+bsdf3 = bpy.data.objects["AMVFX_RimArrow"].data.materials[0] \
+    .node_tree.nodes.get("Principled BSDF")
+assert tuple(bsdf3.inputs["Base Color"].default_value) == \
+    (1.00, 0.12, 0.08, 1.0), bsdf3.inputs["Base Color"].default_value
+# "None (white)" gives back the plain white rig, and restoring the
+# defaults puts the warm-key/cool-fill split back
+props.light_gel = "none"
+props.fill_gel = "none"
+props.rim_gel = "none"
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_fill_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_rim_light()
+assert "FINISHED" in res, res
+assert tuple(key.data.color) == (1.0, 1.0, 1.0), key.data.color
+assert tuple(fill.data.color) == (1.0, 1.0, 1.0), fill.data.color
+assert tuple(rim.data.color) == (1.0, 1.0, 1.0), rim.data.color
+props.light_gel = "warm"
+props.fill_gel = "cool"
+props.rim_gel = "orange"
+res = bpy.ops.amvfx.add_key_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_fill_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_rim_light()
+assert "FINISHED" in res, res
+assert tuple(key.data.color) == (1.00, 0.80, 0.55), key.data.color
+assert tuple(fill.data.color) == (0.65, 0.82, 1.00), fill.data.color
+assert tuple(rim.data.color) == (1.00, 0.55, 0.15), rim.data.color
+print("KEY/FILL/RIM GELS: defaults warm + cool + orange, Sun and "
+      "arrow take the same gel, orange + blue + red re-colours in "
+      "place, none is white")
+
+# ---- animate second background wash on arc (v0.18.0) ----------------------
+props.bg2_azimuth = 180.0
+props.bg2_elevation = 20.0
+props.bg2_strength = 1.0
+props.bg2_arc = 60.0
+props.bg2_frames = 48
+props.bg2_start_frame = 1
+res = bpy.ops.amvfx.animate_second_background_light_on_arc()
+assert "FINISHED" in res, res
+bg2 = bpy.data.objects["AMVFX_BgLight2"]
+follow = bg2.constraints.get("AMVFX_FollowPath")
+assert follow is not None and follow.type == "FOLLOW_PATH"
+assert follow.target == bpy.data.objects["AMVFX_Bg2Path"]
+assert follow.use_curve_follow is False
+aim = bg2.constraints.get("AMVFX_AimPlate")
+assert aim is not None and aim.type == "DAMPED_TRACK"
+assert aim.target == bpy.data.objects["AMVFX_PlateTarget"]
+assert aim.track_axis == "TRACK_NEGATIVE_Z"
+# the light's own location is zeroed: Follow Path treats it as an
+# offset from the position on the curve
+assert tuple(bg2.location) == (0.0, 0.0, 0.0)
+arc2 = bpy.data.objects.get("AMVFX_Bg2Path")
+assert arc2 is not None and arc2.type == "CURVE", "no AMVFX_Bg2Path"
+spline2 = arc2.data.splines[0]
+assert spline2.type == "POLY", spline2.type
+assert len(spline2.points) == 6, len(spline2.points)
+pts2 = [tuple(p.co[:3]) for p in spline2.points]
+# arc at elevation 20, radius 5, centred on az 180: constant radius,
+# constant low height, all BEHIND the plate (z < 0), sweeping WITH
+# the key (right-to-left: az 210 -> 150) against the first wash's
+# left-to-right
+radii2 = [math.sqrt(sum(v * v for v in p)) for p in pts2]
+assert all(abs(r - 5.0) < 1e-6 for r in radii2), radii2
+assert all(abs(p[1] - 5.0 * math.sin(math.radians(20.0))) < 1e-6
+           for p in pts2), pts2
+assert all(p[2] < 0.0 for p in pts2), pts2
+azs2 = [math.degrees(math.atan2(p[0], p[2])) % 360.0 for p in pts2]
+assert abs(azs2[0] - 210.0) < 1e-6, azs2
+assert abs(azs2[-1] - 150.0) < 1e-6, azs2
+# the two washes cross: the second wash's azimuths are the first
+# wash's azimuths in reverse order, shifted half a turn
+wash_arc = bpy.data.objects["AMVFX_BgPath"]
+wash_pts = [tuple(p.co[:3]) for p in wash_arc.data.splines[0].points]
+wash_azs = [math.degrees(math.atan2(p[0], p[2])) % 360.0
+            for p in wash_pts]
+assert len(azs2) == len(wash_azs)
+for a, w in zip(azs2, reversed(wash_azs)):
+    assert abs((a - w) % 360.0 - 180.0) < 1e-6, (a, w)
+# step empties sit on the curve and aim at the plate centre
+empties2 = sorted((o for o in bpy.data.objects
+                   if o.name.startswith("AMVFX_Bg2Arc_")),
+                  key=lambda o: o.name)
+assert len(empties2) == 6, [o.name for o in empties2]
+for o, p in zip(empties2, pts2):
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(o.location, p)), (o.name, o.location, p)
+    d = o.rotation_quaternion @ mathutils.Vector((0.0, 0.0, -1.0))
+    exp = tuple(-v / math.sqrt(sum(v * v for v in p)) for v in p)
+    assert all(abs(a - b) < 1e-6 for a, b in zip(d, exp)), (o.name, d)
+# keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
+assert arc2.data.use_path is True
+assert arc2.data.path_duration == 48
+fc2 = None
+for f in arc2.data.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc2 = f
+assert fc2 is not None, "no eval_time F-curve on second-wash arc"
+pts = sorted((kp.co.x, kp.co.y) for kp in fc2.keyframe_points)
+assert pts == [(1.0, 0.0), (48.0, 48.0)], pts
+assert all(kp.interpolation == "LINEAR" for kp in fc2.keyframe_points)
+# re-running replaces the constraints (no duplicates) and re-keys
+res = bpy.ops.amvfx.animate_second_background_light_on_arc()
+assert "FINISHED" in res, res
+assert len([c for c in bg2.constraints
+            if c.type == "FOLLOW_PATH"]) == 1
+assert len([c for c in bg2.constraints
+            if c.type == "DAMPED_TRACK"]) == 1
+# the arc curve is rebuilt on re-run, so re-fetch it (the old object
+# was deleted with the old curve)
+arc2 = bpy.data.objects["AMVFX_Bg2Path"]
+assert len([f for f in arc2.data.animation_data.action.fcurves
+            if f.data_path == "eval_time"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_Bg2Arc_")]) == 6
+# re-adding the second wash after animating it: the static placement
+# clears the animation and sits back at the panel position (az 180,
+# el 20, radius 5) — then re-animate so the saved file keeps the move.
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+assert bg2.constraints.get("AMVFX_FollowPath") is None
+assert bg2.constraints.get("AMVFX_AimPlate") is None
+# panel position for az 180, el 20 at radius 5
+exp_pos2 = (0.0,
+            5.0 * math.sin(math.radians(20.0)),
+            -5.0 * math.cos(math.radians(20.0)))
+assert all(abs(a - b) < 1e-6
+           for a, b in zip(bg2.location, exp_pos2)), bg2.location
+res = bpy.ops.amvfx.animate_second_background_light_on_arc()
+assert "FINISHED" in res, res
+assert tuple(bg2.location) == (0.0, 0.0, 0.0)
+# a missing second wash is refused, not half-applied; rebuild and
+# re-animate so the saved file is complete
+bpy.data.objects.remove(bpy.data.objects["AMVFX_BgLight2"],
+                        do_unlink=True)
+res = bpy.ops.amvfx.animate_second_background_light_on_arc()
+assert "CANCELLED" in res, res
+res = bpy.ops.amvfx.add_second_background_light()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_second_background_light_on_arc()
+assert "FINISHED" in res, res
+print("SECOND BACKGROUND WASH ANIMATION: Follow Path + Damped Track, "
+      "eval_time 0->48 over frames 1-48 (LINEAR), second wash sweeps "
+      "a 60 deg arc with the key, against the first wash")
+
 # ---- stale arc removal on static re-place (v0.16.0) ----------------------
 # Re-placing a static light after animating it used to clear the Follow
 # Path + aim constraints but leave the arc curve + step empties orphaned
@@ -1236,7 +1588,10 @@ for add_op, anim_op, path_name, arc_prefix in (
         ("add_rim_light", "animate_rim_light_on_arc",
          "AMVFX_RimPath", "AMVFX_RimArc_"),
         ("add_background_light", "animate_background_light_on_arc",
-         "AMVFX_BgPath", "AMVFX_BgArc_")):
+         "AMVFX_BgPath", "AMVFX_BgArc_"),
+        ("add_second_background_light",
+         "animate_second_background_light_on_arc",
+         "AMVFX_Bg2Path", "AMVFX_Bg2Arc_")):
     res = getattr(bpy.ops.amvfx, anim_op)()
     assert "FINISHED" in res, res
     assert bpy.data.objects.get(path_name) is not None, path_name
@@ -1249,11 +1604,110 @@ for add_op, anim_op, path_name, arc_prefix in (
     assert not [o for o in bpy.data.objects
                 if o.name.startswith(arc_prefix)], \
         f"stale {arc_prefix} empties left after re-adding the static light"
+    # The curve datablock goes too (v0.17.0: the lamp's arc object and
+    # empties were removed but its datablock lingered in bpy.data.curves).
+    assert bpy.data.curves.get(path_name) is None, \
+        f"stale {path_name} curve datablock left after re-adding the static light"
     # Re-animate so the saved file keeps the move.
     res = getattr(bpy.ops.amvfx, anim_op)()
     assert "FINISHED" in res, res
-print("STALE ARC REMOVAL: re-placing a static key/fill/rim/background "
-      "light removes its arc curve + 6 step empties (no orphans)")
+print("STALE ARC REMOVAL: re-placing a static key/fill/rim/background/"
+      "second-wash light removes its arc curve + datablock + 6 step "
+      "empties (no orphans)")
+
+# ---- lighting presets (v0.21.0) ------------------------------------------
+# One click sets all five lights' azimuth, elevation, strength and
+# gel from a known look. Applying a preset re-places any of the five
+# lights already in the scene, so the rig updates in place (Sun
+# energy + colour and the arrow's gel change with it); a light not
+# in the scene yet takes the preset when it is added. Re-placing a
+# light is the same as pressing its Add button again, so it also
+# clears that light's arc animation — the preset sets a look, not a
+# move — so the section re-animates all five arcs at the end, and
+# restores Interview, so the saved file keeps the moves and the
+# defaults.
+assert props.preset == "interview", props.preset
+props.preset = "noir"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.light_azimuth == 300.0, props.light_azimuth
+assert props.light_elevation == 60.0, props.light_elevation
+assert props.light_strength == 3.0, props.light_strength
+assert props.light_gel == "none", props.light_gel
+assert props.fill_strength == 0.2, props.fill_strength
+assert props.fill_gel == "none", props.fill_gel
+assert props.rim_strength == 2.5, props.rim_strength
+assert props.rim_gel == "none", props.rim_gel
+assert props.bg_strength == 0.3, props.bg_strength
+assert props.bg_gel == "none", props.bg_gel
+assert props.bg2_strength == 0.3, props.bg2_strength
+assert props.bg2_gel == "none", props.bg2_gel
+for light_name in ("AMVFX_KeyLight", "AMVFX_FillLight",
+                   "AMVFX_RimLight", "AMVFX_BgLight", "AMVFX_BgLight2"):
+    light = bpy.data.objects[light_name]
+    assert tuple(light.data.color) == (1.0, 1.0, 1.0), \
+        (light_name, light.data.color)
+assert bpy.data.objects["AMVFX_KeyLight"].data.energy == 3.0
+assert bpy.data.objects["AMVFX_FillLight"].data.energy == 0.2
+assert bpy.data.objects["AMVFX_RimLight"].data.energy == 2.5
+assert bpy.data.objects["AMVFX_BgLight"].data.energy == 0.3
+assert bpy.data.objects["AMVFX_BgLight2"].data.energy == 0.3
+# the arcs are cleared by the re-place, like re-pressing Add
+assert bpy.data.objects.get("AMVFX_LightPath") is None
+assert bpy.data.objects.get("AMVFX_FillPath") is None
+# music video: saturated complementary gels, strong magenta rim
+props.preset = "music_video"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.light_gel == "orange", props.light_gel
+assert props.fill_gel == "blue", props.fill_gel
+assert props.rim_gel == "magenta", props.rim_gel
+assert props.bg_gel == "green", props.bg_gel
+assert props.bg2_gel == "magenta", props.bg2_gel
+assert tuple(bpy.data.objects["AMVFX_KeyLight"].data.color) == \
+    (1.00, 0.55, 0.15)
+assert tuple(bpy.data.objects["AMVFX_FillLight"].data.color) == \
+    (0.15, 0.35, 1.00)
+assert tuple(bpy.data.objects["AMVFX_RimLight"].data.color) == \
+    (0.95, 0.35, 0.75)
+assert bpy.data.objects["AMVFX_FillLight"].data.energy == 1.0
+assert bpy.data.objects["AMVFX_RimLight"].data.energy == 2.5
+assert bpy.data.objects["AMVFX_BgLight"].data.energy == 1.5
+# a missing light is no failure: the props still take the preset,
+# and the light takes it when it is added again
+bpy.data.objects.remove(bpy.data.objects["AMVFX_RimLight"],
+                        do_unlink=True)
+props.preset = "noir"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.rim_strength == 2.5 and props.rim_gel == "none"
+assert bpy.data.objects.get("AMVFX_RimLight") is None
+res = bpy.ops.amvfx.add_rim_light()
+assert "FINISHED" in res, res
+assert bpy.data.objects["AMVFX_RimLight"].data.energy == 2.5
+assert tuple(bpy.data.objects["AMVFX_RimLight"].data.color) == \
+    (1.0, 1.0, 1.0)
+# restore Interview (the panel defaults) and re-animate the five
+# arcs, so the saved file keeps the moves and the default look
+props.preset = "interview"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.light_gel == "warm" and props.fill_gel == "cool" \
+    and props.rim_gel == "orange" and props.bg_gel == "green" \
+    and props.bg2_gel == "magenta"
+assert bpy.data.objects["AMVFX_KeyLight"].data.energy == 3.0
+assert bpy.data.objects["AMVFX_FillLight"].data.energy == 1.5
+for anim_op in ("animate_key_light_on_arc", "animate_fill_light_on_arc",
+                "animate_rim_light_on_arc",
+                "animate_background_light_on_arc",
+                "animate_second_background_light_on_arc"):
+    res = getattr(bpy.ops.amvfx, anim_op)()
+    assert "FINISHED" in res, res
+print("LIGHTING PRESETS: noir sets the 15:1 low-key look (steep 60 "
+      "deg key, 0.2 fill, 0.3 washes, all white, arcs cleared like "
+      "re-pressing Add), music video sets orange key / blue fill / "
+      "magenta rim, a missing light takes the preset when re-added, "
+      "interview restores the defaults and the arcs are re-animated")
 
 # ---- practical lamp (v0.16.0) --------------------------------------------
 # A lamp the camera can see, standing on the ground plane in front of
@@ -1460,6 +1914,499 @@ print("PRACTICAL LAMP ANIMATION: Follow Path (curve-follow off, no "
       "over frames 1-48 (LINEAR), lamp sweeps a 60 deg floor arc "
       "with the wash, re-adding the lamp removes the stale arc "
       "curve + datablock + step empties")
+
+# ---- second practical lamp (v0.22.0) --------------------------------------
+# The lamp for the second (back) wash: the same lamp, built twice, on
+# the other side of the stage — so the back wash has a visible source
+# in frame too, and the two lamps straddle the plate the way the two
+# washes straddle the backdrop. The first lamp is still animated from
+# the v0.17.0 section above (its location zeroed on the path), so
+# re-add it first to restore its static panel placement.
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+lamp = bpy.data.objects["AMVFX_Practical"]
+assert tuple(lamp.location) == (0.0, -1.0, 2.5), lamp.location
+props.practical2_azimuth = 180.0
+props.practical2_distance = 2.5
+props.practical2_height = 0.9
+props.practical2_strength = 2.0
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+assert tuple(lamp2.location) == (0.0, -1.0, -2.5), lamp2.location
+# The second lamp is one parent empty with four parts + a Point
+# light, all parented to it so the lamp moves as one.
+for part_name in ("AMVFX_Practical2_Base", "AMVFX_Practical2_Stand",
+                  "AMVFX_Practical2_Shade", "AMVFX_Practical2_Bulb",
+                  "AMVFX_Practical2Light"):
+    part = bpy.data.objects.get(part_name)
+    assert part is not None, part_name
+    assert part.parent == lamp2, (part_name, part.parent)
+# The parts stack from the floor the same way as the first lamp's
+# (0.9 tall: shade 0.225 tall, centred at 0.7875), bulb mid-shade.
+base2 = bpy.data.objects["AMVFX_Practical2_Base"]
+assert base2.type == "MESH"
+assert abs(base2.location[1] - 0.01575) < 1e-6, base2.location
+shade2 = bpy.data.objects["AMVFX_Practical2_Shade"]
+assert shade2.type == "MESH"
+assert abs(shade2.location[1] - 0.7875) < 1e-6, shade2.location
+assert abs(shade2.dimensions[1] - 0.225) < 1e-5, shade2.dimensions
+assert abs(shade2.dimensions[0] - 0.36) < 1e-5, shade2.dimensions
+bulb2 = bpy.data.objects["AMVFX_Practical2_Bulb"]
+assert bulb2.type == "MESH"
+assert abs(bulb2.location[1] - 0.7875) < 1e-6, bulb2.location
+# The two lamps share the bulb, shade and metal materials: the same
+# kind of fixture in the same room, so the glow is the same warm
+# tungsten on both.
+assert bulb2.data.materials[0] == glow, "second lamp shares the glow"
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert plight2.type == "LIGHT" and plight2.data.type == "POINT"
+assert plight2.data.energy == 2.0, plight2.data.energy
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (1.0, 0.65, 0.35)))
+# Re-running replaces the lamp (no duplicates).
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+for part_name in ("AMVFX_Practical2", "AMVFX_Practical2_Base",
+                  "AMVFX_Practical2_Stand", "AMVFX_Practical2_Shade",
+                  "AMVFX_Practical2_Bulb", "AMVFX_Practical2Light"):
+    assert len([o for o in bpy.data.objects
+                if o.name == part_name]) == 1, part_name
+# The lamp follows the azimuth compass: 90 deg puts it camera-right,
+# still on the floor — and the bulb's world position follows the parent.
+props.practical2_azimuth = 90.0
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+assert tuple(lamp2.location) == (2.5, -1.0, 0.0), lamp2.location
+bpy.context.view_layer.update()
+bulb2 = bpy.data.objects["AMVFX_Practical2_Bulb"]
+assert all(abs(a - b) < 1e-6 for a, b in
+           zip(bulb2.matrix_world.translation, (2.5, -1.0 + 0.7875, 0.0))), \
+    bulb2.matrix_world.translation
+# The two lamps straddle the plate: the first stands in front
+# (z > 0), the second behind it (z < 0), the same distance out.
+props.practical2_azimuth = 180.0
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+lamp = bpy.data.objects["AMVFX_Practical"]
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+assert lamp.location[2] > 0.0 and lamp2.location[2] < 0.0
+assert abs(lamp.location[2] + lamp2.location[2]) < 1e-9
+# Bug regression (v0.22.0): re-placing the first lamp used to delete
+# the second lamp with it — _clear_practical matched the bare
+# "AMVFX_Practical" prefix, which "AMVFX_Practical2..." starts
+# with. Re-place the first lamp; the second lamp must survive
+# intact, and re-place the second; the first must survive too.
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+for part_name in ("AMVFX_Practical2", "AMVFX_Practical2_Base",
+                  "AMVFX_Practical2_Stand", "AMVFX_Practical2_Shade",
+                  "AMVFX_Practical2_Bulb", "AMVFX_Practical2Light"):
+    assert bpy.data.objects.get(part_name) is not None, part_name
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+assert tuple(lamp2.location) == (0.0, -1.0, -2.5), lamp2.location
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+for part_name in ("AMVFX_Practical", "AMVFX_Practical_Base",
+                  "AMVFX_Practical_Stand", "AMVFX_Practical_Shade",
+                  "AMVFX_Practical_Bulb", "AMVFX_PracticalLight"):
+    assert bpy.data.objects.get(part_name) is not None, part_name
+lamp = bpy.data.objects["AMVFX_Practical"]
+assert tuple(lamp.location) == (0.0, -1.0, 2.5), lamp.location
+# Re-animate the first lamp so the saved file keeps its move, as the
+# v0.17.0 section intended (the panel props are unchanged since).
+res = bpy.ops.amvfx.animate_practical_lamp_on_arc()
+assert "FINISHED" in res, res
+assert tuple(lamp.location) == (0.0, 0.0, 0.0)
+print("SECOND PRACTICAL LAMP: floor lamp behind the plate "
+      "(0, -1, -2.5), warm 2.0 W Point light inside the shade, "
+      "shares the first lamp's materials, re-run replaces, azimuth "
+      "follows the panel, the two lamps straddle the plate, and "
+      "re-placing either lamp leaves the other intact")
+
+# ---- animate second practical lamp on floor arc (v0.23.0) ------------
+# The visible source travels WITH the second background wash: same
+# sweep direction (right-to-left, with the key, against the first
+# wash and the first lamp), on the floor behind the plate at the
+# lamp's own distance — so the source and the light it motivates
+# never disagree mid-shot, on the other side of the stage.
+props.practical2_azimuth = 180.0
+props.practical2_distance = 2.5
+props.practical2_arc = 60.0
+props.practical2_frames = 48
+props.practical2_start_frame = 1
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+follow2 = lamp2.constraints.get("AMVFX_FollowPath")
+assert follow2 is not None and follow2.type == "FOLLOW_PATH"
+assert follow2.target == bpy.data.objects["AMVFX_Practical2Path"]
+assert follow2.use_curve_follow is False
+# No aim constraint: a lamp stays upright and its Point light is
+# omnidirectional — there is nothing to aim, unlike the Suns.
+assert lamp2.constraints.get("AMVFX_AimPlate") is None
+assert not [c for c in lamp2.constraints if c.type == "DAMPED_TRACK"]
+# the parent's own location is zeroed: Follow Path treats it as an
+# offset from the position on the curve
+assert tuple(lamp2.location) == (0.0, 0.0, 0.0)
+# the children still ride the parent, so the whole lamp moves as one
+for part_name in ("AMVFX_Practical2_Base", "AMVFX_Practical2_Stand",
+                  "AMVFX_Practical2_Shade", "AMVFX_Practical2_Bulb",
+                  "AMVFX_Practical2Light"):
+    assert bpy.data.objects[part_name].parent == lamp2, part_name
+arc2 = bpy.data.objects.get("AMVFX_Practical2Path")
+assert arc2 is not None and arc2.type == "CURVE", \
+    "no AMVFX_Practical2Path"
+spline2 = arc2.data.splines[0]
+assert spline2.type == "POLY", spline2.type
+assert len(spline2.points) == 6, len(spline2.points)
+pts2 = [tuple(p.co[:3]) for p in spline2.points]
+# arc on the floor (y = -1) at the lamp's distance 2.5, all behind
+# the plate (z < 0), sweeping WITH the second wash (right-to-left:
+# az 210 -> 150) with the key, against the first lamp
+assert all(p[1] == -1.0 for p in pts2), pts2
+radii2 = [math.hypot(p[0], p[2]) for p in pts2]
+assert all(abs(r - 2.5) < 1e-6 for r in radii2), radii2
+assert all(p[2] < 0.0 for p in pts2), pts2
+azs2 = [math.degrees(math.atan2(p[0], p[2])) % 360.0 for p in pts2]
+assert abs(azs2[0] - 210.0) < 1e-6, azs2
+assert abs(azs2[-1] - 150.0) < 1e-6, azs2
+# the second lamp arc's azimuths match the second wash arc's
+# azimuths step for step — the source is never left behind by the
+# light it motivates
+wash2_arc = bpy.data.objects["AMVFX_Bg2Path"]
+wash2_pts = [tuple(p.co[:3]) for p in wash2_arc.data.splines[0].points]
+wash2_azs = [math.degrees(math.atan2(p[0], p[2])) % 360.0
+             for p in wash2_pts]
+assert len(azs2) == len(wash2_azs)
+for a, w in zip(azs2, wash2_azs):
+    assert abs(a - w) < 1e-6, (a, w)
+# the two lamps cross: the second lamp's azimuths are the first
+# lamp's in reverse order, shifted half a turn
+lamp_arc = bpy.data.objects["AMVFX_PracticalPath"]
+lamp_pts = [tuple(p.co[:3]) for p in lamp_arc.data.splines[0].points]
+lamp_azs = [math.degrees(math.atan2(p[0], p[2])) % 360.0
+            for p in lamp_pts]
+assert len(azs2) == len(lamp_azs)
+for a, l in zip(azs2, reversed(lamp_azs)):
+    assert abs((a - l + 180.0) % 360.0 - 180.0) < 1e-6, (a, l)
+# step empties sit on the curve and are NOT aimed anywhere: they
+# mark floor positions, and a floor position has no direction
+empties2 = sorted((o for o in bpy.data.objects
+                   if o.name.startswith("AMVFX_Practical2Arc_")),
+                  key=lambda o: o.name)
+assert len(empties2) == 6, [o.name for o in empties2]
+for o, p in zip(empties2, pts2):
+    assert all(abs(a - b) < 1e-6
+               for a, b in zip(o.location, p)), (o.name, o.location, p)
+    assert tuple(o.rotation_euler) == (0.0, 0.0, 0.0), \
+        (o.name, o.rotation_euler)
+# keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
+assert arc2.data.use_path is True
+assert arc2.data.path_duration == 48
+fc2 = None
+for f in arc2.data.animation_data.action.fcurves:
+    if f.data_path == "eval_time":
+        fc2 = f
+assert fc2 is not None, "no eval_time F-curve on second lamp arc"
+pts2 = sorted((kp.co.x, kp.co.y) for kp in fc2.keyframe_points)
+assert pts2 == [(1.0, 0.0), (48.0, 48.0)], pts2
+assert all(kp.interpolation == "LINEAR" for kp in fc2.keyframe_points)
+# re-running replaces the constraint (no duplicates) and re-keys
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+assert len([c for c in lamp2.constraints
+            if c.type == "FOLLOW_PATH"]) == 1
+arc2 = bpy.data.objects["AMVFX_Practical2Path"]
+assert len([f for f in arc2.data.animation_data.action.fcurves
+            if f.data_path == "eval_time"]) == 1
+assert len([o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_Practical2Arc_")]) == 6
+# re-adding the lamp after animating it (v0.23.0): the static
+# placement used to leave the arc's curve datablock orphaned in
+# bpy.data.curves — the name-prefix clear removed the curve object
+# and the step empties, but not the datablock. The v0.22.0
+# _clear_practical2_path already removes the whole arc, and the
+# headless test pins it here: the lamp sits back at the panel
+# position (0, -1, -2.5) — then re-animate so the saved file keeps
+# the move. The first lamp's move survives the whole section: the
+# two animations never touch each other.
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+lamp2 = bpy.data.objects["AMVFX_Practical2"]
+assert lamp2.constraints.get("AMVFX_FollowPath") is None
+assert tuple(lamp2.location) == (0.0, -1.0, -2.5), lamp2.location
+assert bpy.data.objects.get("AMVFX_Practical2Path") is None
+assert not [o for o in bpy.data.objects
+            if o.name.startswith("AMVFX_Practical2Arc_")]
+assert bpy.data.curves.get("AMVFX_Practical2Path") is None, \
+    "stale second-lamp arc datablock left after re-adding the lamp"
+lamp = bpy.data.objects["AMVFX_Practical"]
+assert lamp.constraints.get("AMVFX_FollowPath") is not None, \
+    "first lamp's animation was disturbed by the second lamp"
+assert tuple(lamp.location) == (0.0, 0.0, 0.0)
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+assert tuple(lamp2.location) == (0.0, 0.0, 0.0)
+# a missing lamp is refused, not half-applied; rebuild and
+# re-animate so the saved file is complete
+bpy.data.objects.remove(bpy.data.objects["AMVFX_Practical2"],
+                        do_unlink=True)
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "CANCELLED" in res, res
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+print("SECOND PRACTICAL LAMP ANIMATION: Follow Path (curve-follow "
+      "off, no aim — the Point light is omnidirectional), "
+      "eval_time 0->48 over frames 1-48 (LINEAR), lamp sweeps a "
+      "60 deg floor arc with the second wash, right-to-left "
+      "behind the plate, the two lamps cross, re-adding the lamp "
+      "removes the stale arc curve + datablock + step empties")
+
+# ---- gel colours for the two practical lamps (v0.24.0) ----------------
+# The bulb AND its Point light both take the panel gel, so the glow
+# and the light never disagree — and the two lamps hold different
+# gels independently: each lamp has its own glow material (the
+# shared AMVFX_PracticalGlow the two lamps used to share would
+# have meant gelling one lamp re-colours the other's bulb too).
+props.lamp_gel = "tungsten"
+props.lamp2_gel = "tungsten"
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+glow = bpy.data.materials["AMVFX_PracticalGlow"]
+glow_bsdf = glow.node_tree.nodes.get("Principled BSDF")
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.0, 0.65, 0.35))), "default lamp gel is not tungsten"
+glow2 = bpy.data.materials["AMVFX_Practical2Glow"]
+glow2_bsdf = glow2.node_tree.nodes.get("Principled BSDF")
+assert glow2 is not glow, "the two lamps must not share a glow material"
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.0, 0.65, 0.35))), "default second-lamp gel is not tungsten"
+plight = bpy.data.objects["AMVFX_PracticalLight"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight.data.color), (1.0, 0.65, 0.35)))
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (1.0, 0.65, 0.35)))
+# Each bulb carries its own lamp's glow material.
+bulb = bpy.data.objects["AMVFX_Practical_Bulb"]
+assert bulb.data.materials[0] == glow, "first bulb must use its own glow"
+bulb2 = bpy.data.objects["AMVFX_Practical2_Bulb"]
+assert bulb2.data.materials[0] == glow2, "second bulb must use its own glow"
+# Re-gel the first lamp cool: its bulb AND its Point light go cool,
+# and the second lamp stays tungsten — the independence pin.
+# The Point-light object is re-fetched after every re-add: a
+# re-place removes the old light object and builds a new one, so
+# the reference fetched above would be stale — in real Blender
+# any attribute access on it raises ReferenceError ("StructRNA of
+# type Object has been removed"). The glow materials are safe to
+# hold: they are get-or-create, never removed. (This re-fetch was
+# missing when the section was written in v0.24.0; fixed v0.25.0.)
+props.lamp_gel = "cool"
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+plight = bpy.data.objects["AMVFX_PracticalLight"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (0.65, 0.82, 1.00)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight.data.color), (0.65, 0.82, 1.00)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.0, 0.65, 0.35))), "gelling the first lamp recoloured the second"
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (1.0, 0.65, 0.35)))
+# Re-gel the second lamp red: its bulb AND its Point light go red,
+# and the first lamp stays cool.
+props.lamp2_gel = "red"
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.00, 0.12, 0.08)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (1.00, 0.12, 0.08)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (0.65, 0.82, 1.00))), "gelling the second lamp recoloured the first"
+# "None (white)" is a plain white bulb and a plain white light.
+props.lamp_gel = "none"
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+plight = bpy.data.objects["AMVFX_PracticalLight"]  # re-fetch: re-add
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.0, 1.0, 1.0)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight.data.color), (1.0, 1.0, 1.0)))
+# ---- lighting presets set the lamp gels too (v0.25.0) ------------
+# A preset that sets a look sets the whole look, lamps included:
+# applying a preset with both lamps in the scene re-colours and
+# re-powers their bulbs and Point lights in place, and clears
+# their arcs like re-pressing Add — the preset sets a look, not a
+# move. The lamps' positions are never touched. The Point-light
+# objects are re-fetched after every preset apply: a re-place
+# removes the old light object and builds a new one, so a held
+# reference would be stale (the v0.24.0 gel section's latent bug,
+# fixed in this run — see below).
+# Noir: both lamps drop to a dim warm bulb (the single pool of
+# light the noir guides name), 0.5 W against the 2.0 W default.
+props.preset = "noir"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.lamp_gel == "warm" and props.lamp2_gel == "warm"
+assert props.practical_strength == 0.5, props.practical_strength
+assert props.practical2_strength == 0.5, props.practical2_strength
+plight = bpy.data.objects["AMVFX_PracticalLight"]
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.00, 0.80, 0.55)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.00, 0.80, 0.55)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight.data.color), (1.00, 0.80, 0.55)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (1.00, 0.80, 0.55)))
+assert plight.data.energy == 0.5, plight.data.energy
+assert plight2.data.energy == 0.5, plight2.data.energy
+# the lamp arcs are cleared by the re-place, like the lights'
+assert bpy.data.objects.get("AMVFX_PracticalPath") is None
+assert bpy.data.objects.get("AMVFX_Practical2Path") is None
+# Music video: warm first lamp, saturated magenta second lamp —
+# the magenta bulb matches the back wash it motivates.
+props.preset = "music_video"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.lamp_gel == "warm" and props.lamp2_gel == "magenta"
+assert props.practical_strength == 2.0, props.practical_strength
+assert props.practical2_strength == 2.0, props.practical2_strength
+plight = bpy.data.objects["AMVFX_PracticalLight"]
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.00, 0.80, 0.55)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (0.95, 0.35, 0.75)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight.data.color), (1.00, 0.80, 0.55)))
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(plight2.data.color), (0.95, 0.35, 0.75)))
+assert plight.data.energy == 2.0, plight.data.energy
+assert plight2.data.energy == 2.0, plight2.data.energy
+# a missing lamp is no failure: the props still take the preset,
+# and the lamp takes it when it is added again
+bpy.data.objects.remove(bpy.data.objects["AMVFX_Practical2"],
+                        do_unlink=True)
+props.preset = "noir"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.lamp2_gel == "warm" and props.practical2_strength == 0.5
+assert bpy.data.objects.get("AMVFX_Practical2") is None
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+plight2 = bpy.data.objects["AMVFX_Practical2Light"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow2_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.00, 0.80, 0.55)))
+assert plight2.data.energy == 0.5, plight2.data.energy
+# Restore Interview (the panel defaults, lamps included) and
+# re-animate both lamps, so the saved file keeps the default
+# tungsten lamps AND both moves.
+props.preset = "interview"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.lamp_gel == "tungsten" \
+    and props.lamp2_gel == "tungsten"
+assert props.practical_strength == 2.0 \
+    and props.practical2_strength == 2.0
+plight = bpy.data.objects["AMVFX_PracticalLight"]
+assert all(abs(a - b) < 1e-6 for a, b in zip(
+    tuple(glow_bsdf.inputs["Emission Color"].default_value)[:3],
+    (1.0, 0.65, 0.35)))
+res = bpy.ops.amvfx.animate_practical_lamp_on_arc()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+print("PRESET LAMP GELS: noir drops both lamps to dim warm "
+      "(0.5 W), music video takes them warm + magenta at full "
+      "strength, a missing lamp takes the preset when re-added, "
+      "interview restores tungsten + tungsten and the arcs are "
+      "re-animated")
+# Restore the defaults and re-animate both lamps, so the saved file
+# keeps the default tungsten lamps AND both moves (re-adding a lamp
+# clears its arc, so the moves have to be rebuilt after the gel
+# re-runs above).
+props.lamp_gel = "tungsten"
+props.lamp2_gel = "tungsten"
+res = bpy.ops.amvfx.add_practical_lamp()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.add_practical2_lamp()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_practical_lamp_on_arc()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+print("PRACTICAL LAMP GELS: bulb + Point light take the panel gel "
+      "(tungsten default), each lamp has its own glow material so "
+      "the gels are independent, cool/red/none re-colour in place, "
+      "both lamps re-animated so the saved file keeps both moves")
+
+# ---- rig master dimmer (v0.26.0) -----------------------------------
+# One slider scales all five Suns + both lamp Points live, ratios
+# preserved, panel strengths untouched; 1.0 restores the exact rig,
+# 0 is a blackout (bulb glow included), a preset never touches the
+# dimmer, and a light added while dimmed takes the dimmer.
+assert props.master_dimmer == 1.0, props.master_dimmer
+rig = ("AMVFX_KeyLight", "AMVFX_FillLight", "AMVFX_RimLight",
+       "AMVFX_BgLight", "AMVFX_BgLight2",
+       "AMVFX_PracticalLight", "AMVFX_Practical2Light")
+base = {name: bpy.data.lights[name].energy for name in rig}
+props.master_dimmer = 0.5
+for name in rig:
+    assert abs(bpy.data.lights[name].energy - base[name] / 2) < 1e-6, name
+assert props.light_strength == 3.0 and props.practical_strength == 2.0
+glow = bpy.data.materials["AMVFX_PracticalGlow"]
+glow_bsdf = glow.node_tree.nodes["Principled BSDF"]
+assert abs(glow_bsdf.inputs["Emission Strength"].default_value
+           - 2.5) < 1e-6
+# a preset sets panel strengths but never the dimmer: noir key 3.0
+# under a 0.5 dimmer lands at 1.5, lamps 0.5 W land at 0.25
+props.preset = "noir"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+assert props.master_dimmer == 0.5
+assert abs(bpy.data.lights["AMVFX_KeyLight"].energy - 1.5) < 1e-6
+assert abs(bpy.data.lights["AMVFX_PracticalLight"].energy - 0.25) < 1e-6
+# blackout, then restore: interview at dimmer 1.0 is the exact rig
+props.master_dimmer = 0.0
+for name in rig:
+    assert bpy.data.lights[name].energy == 0.0, name
+assert glow_bsdf.inputs["Emission Strength"].default_value == 0.0
+props.preset = "interview"
+res = bpy.ops.amvfx.apply_lighting_preset()
+assert "FINISHED" in res, res
+props.master_dimmer = 1.0
+for name in rig:
+    assert abs(bpy.data.lights[name].energy - base[name]) < 1e-6, name
+# re-animate both lamps (preset re-places cleared their arcs)
+res = bpy.ops.amvfx.animate_practical_lamp_on_arc()
+assert "FINISHED" in res, res
+res = bpy.ops.amvfx.animate_practical2_lamp_on_arc()
+assert "FINISHED" in res, res
+print("MASTER DIMMER: 0.5 halves all seven lights + bulb glow, "
+      "panel strengths untouched, preset never touches the dimmer, "
+      "0 blackouts, 1.0 restores the exact rig")
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.environ.get("TMPDIR", "/tmp"), "amvfx_blender_test.blend"))
 print("AMVFX BLENDER ADDON TEST: ALL PASS")

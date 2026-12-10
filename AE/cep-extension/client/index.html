@@ -35,6 +35,36 @@
   <div class="passes" id="passes"></div>
   <button id="gen">1) Generate Passes (local AMVFX)</button>
   <button id="imp" class="secondary">2) Import Passes + Build Comp</button>
+  <h3 style="margin-top:14px">Anime Relight — all passes</h3>
+  <div style="color:#a8a8a8">Normal + basecolor + roughness + metallic +
+  specular + AO + alpha + depth (not depth alone).</div>
+  <label>Preset</label>
+  <select id="relPreset">
+    <option value="studio_anime">Studio Anime</option>
+    <option value="sunset">Sunset</option>
+    <option value="neon_night">Neon Night</option>
+    <option value="moonlight">Moonlight</option>
+    <option value="horror_red">Horror Red</option>
+    <option value="golden_hour">Golden Hour</option>
+  </select>
+  <div class="row">
+    <div><label>Key azimuth</label><input type="text" id="relAz" value="315"></div>
+    <div><label>Key elevation</label><input type="text" id="relEl" value="45"></div>
+  </div>
+  <div class="row">
+    <div><label>Key intensity</label><input type="text" id="relInt" value="1.6"></div>
+    <div><label>Key colour</label><input type="color" id="relCol" value="#ffd9a8"></div>
+  </div>
+  <div class="row">
+    <div><label>Cel steps (0 smooth)</label><input type="text" id="relCel" value="3"></div>
+    <div><label>Exposure</label><input type="text" id="relExp" value="1.0"></div>
+  </div>
+  <div class="row">
+    <div><label>Specular</label><input type="text" id="relSpec" value="1.0"></div>
+    <div><label>Cast shadows</label><input type="text" id="relShadow" value="0.45"></div>
+  </div>
+  <button id="relBuild" class="secondary">3) Build Relight Comp (passes + controls)</button>
+  <button id="relRender">4) Render Relight + Import</button>
   <div id="status">Runs your local AMVFX install; AE pauses while generating.</div>
   <script src="./CSInterface.js"></script>
   <script src="./main.js"></script>

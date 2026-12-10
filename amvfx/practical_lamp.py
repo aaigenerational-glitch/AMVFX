@@ -56,12 +56,26 @@ upscale). The (1.0, 0.65, 0.35) RGB is the usual warm-tungsten
 approximation for that temperature, used for both the emissive bulb
 material and the Point light so the glow and the light agree.
 
+The bulb takes a panel gel (v0.24.0): ``bulb_color_for_gel`` returns
+the bulb colour for a gel id from amvfx/wash_gel.py — "tungsten" is
+the warm bulb the lamp already had, so the default look is
+unchanged, and any other gel recolours the bulb AND its Point light
+together, so the glow and the light never disagree. A gel on a lamp
+is a different bulb, not a sheet in front of one: a cool bulb is a
+daylight bulb, a red bulb is a red bulb. The recommended pair for
+the two lamps is tungsten + cool — opposite colour temperatures —
+because the guides' rule for mixed light is that no single white
+balance neutralises both, so the editor picks which lamp reads
+"right" and the other reads as colour contrast.
+
 ``practical_position`` returns where the lamp's base sits on the
 floor; ``lamp_parts`` returns the part dimensions for a lamp of a
 given height, as fractions of that height, so a taller lamp stays
 in proportion; ``bulb_color`` returns the warm tungsten RGBA.
 """
 import math
+
+from amvfx import wash_gel
 
 FLOOR_Y = -1.0  # the ground plane's height (plate is 2 units tall)
 PRACTICAL_NAME = "AMVFX_Practical"
@@ -151,3 +165,16 @@ def lamp_parts(height=DEFAULT_HEIGHT):
 def bulb_color():
     """Warm tungsten RGBA (~2700 K) for the bulb and the Point light."""
     return BULB_COLOR
+
+
+def bulb_color_for_gel(gel="tungsten"):
+    """Bulb RGBA for a panel gel id (wash_gel table).
+
+    "tungsten" is the warm bulb the lamp already had, so the default
+    look is unchanged; any other gel recolours the bulb AND its
+    Point light together — the glow and the light never disagree.
+    An unknown gel id fails loudly through wash_gel.gel_rgb, the
+    same contract as the wash/key/fill/rim gels.
+    """
+    r, g, b = wash_gel.gel_rgb(gel)
+    return (r, g, b, 1.0)

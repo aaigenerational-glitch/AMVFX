@@ -123,14 +123,14 @@ Each daily run aims for a **release bundle**, in this shape:
 | Sharpening | Detail enhancement pass/tool for soft plates | OpenCV unsharp / Real-ESRGAN-lite | Pairs with upscaling; keep it a tool, not a default |
 | Denoising | Clean plates for VFX work | Restormer / NAFNet | Extra pass type, moderate cost |
 | Temporal depth smoothing | Flicker-free depth on video | Video Depth Anything | Replaces per-frame depth; evaluate vs current |
-| In-app relight preview | Drag-a-light preview using the passes | Three.js / custom shader on the passes | The "3D Relight" story Beeble leads with; UI-sized job |
+| In-app relight preview | Drag-a-light preview using the passes | Three.js / custom shader on the passes | DONE 2026-12-10 (v0.27.0, John request, 5-loop build): Anime Relight shades with ALL passes, not depth alone (depth-only relight is the AvoidAEP Studio workflow in youtube M3Jh5BTtKAw, clean-room) — `amvfx/relight.py` (2.5D positions from depth, wrapped/cel diffuse from normal, basecolor albedo, GGX from roughness/metallic/specular F0, AO, alpha composite, depth cast shadows, line-art preserve, 6 presets, settings JSON) + CLI `python -m amvfx relight` + Gradio Anime Relight panel (preset/per-light/global sliders, preview + sequence render) + AE ScriptUI & CEP Anime Relight sections (build comp w/ controls null, render+import); `tests/test_relight.py`. Next: drag-on-preview light positioning / animated light keyframes |
 | AE graph tooling | In-depth graph/easing editor inside the AE integration (Flow-style: curve presets, easing library applied to keyframes) | ExtendScript keyframe APIs + CEP UI | Lives in the AE panel, not the pass pipeline; Flow is the reference UX |
 | Motion vectors pass | Optical-flow MVs for post motion blur | RAFT flow | Useful in Nuke/AE; niche audience |
 | Frame interpolation | Slow-motion / fps conversion of passes | RIFE | Must interpolate all passes consistently |
 | Face / body tracking | Landmarks + segmentation for characters | MediaPipe | Different audience (VTuber/mocap); scope risk |
-| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Sixth stone SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path constraint + Locked Track aim at the plate centre + keyframed Evaluation Time, LINEAR, 48 frames from frame 1 by default; pure math in `amvfx/path_animation.py` + `tests/test_path_animation.py`, headless test extended). Seventh stone SHIPPED 2026-11-24 (v0.10.0): subject path (AMVFX_SubjectPath curve + AMVFX_Subject_NN markers in the plate plane, walk / rise / circle, each marker facing its direction of travel; pure math in `amvfx/subject_path.py` + `tests/test_subject_path.py`, headless test extended). Eighth stone SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker `AMVFX_Subject_00` driven along AMVFX_SubjectPath with Follow Path, curve-follow ON so its Y axis rides the travel direction, Evaluation Time keyframed 0 -> frames LINEAR; pure math in `amvfx/subject_animation.py` + `tests/test_subject_animation.py`, headless test extended). Ninth stone SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (AMVFX_LightPath curve + AMVFX_LightArc_NN empties, Follow Path curve-follow off + Damped Track -Z aim at the plate centre — Damped Track, not Locked Track, because the arc leaves the y=0 plane — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the panel elevation by default; pure math in `amvfx/light_animation.py` + `tests/test_light_animation.py`, headless test extended). Tenth stone SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (AMVFX_FillLight Sun + cool-blue AMVFX_FillArrow cone, az 45° / el 30° / strength 1.5 — half the key, the 2:1 key:fill ratio — arc sweeps left-to-right against the key's right-to-left, so the ratio travels during the shot; pure math in `amvfx/fill_animation.py` + `tests/test_fill_animation.py`, headless test extended). Eleventh stone SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (AMVFX_RimLight Sun + warm-orange AMVFX_RimArrow cone, az 225° / el 45° / strength 1.5 — back-left, same side as the 315 key, ~45° behind the subject, above head height, half the key — arc sweeps right-to-left WITH the key, so the edge light stays on the key side while the fill moves against both; pure math in `amvfx/rim_animation.py` + `tests/test_rim_animation.py`, headless test extended). Twelfth stone SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (AMVFX_BgLight Sun + green AMVFX_BgArrow cone, az 0° / el 20° / strength 1.0 — straight in front, camera side, low, a third of the key — arc sweeps left-to-right AGAINST the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; pure math in `amvfx/background_animation.py` + `tests/test_background_animation.py`, headless test extended). The four-point rig is now COMPLETE. Thirteenth stone SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (AMVFX_Practical parent empty + base/stand/shade/bulb meshes on the floor at the background azimuth, distance 2.5, height 0.9 — a lamp the camera can see — with an emissive warm-tungsten bulb ~2700 K and a 2.0 W Point light inside the shade, about an 800 lm LED bulb, so the backdrop wash has a visible source; pure math in `amvfx/practical_lamp.py` + `tests/test_practical_lamp.py`, headless test extended). Fourteenth stone SHIPPED 2026-12-01 (v0.17.0): animate the lamp along a floor arc with the wash (AMVFX_PracticalPath curve + AMVFX_PracticalArc_NN empties, Follow Path curve-follow off + NO aim constraint — the lamp stays upright and its Point light is omnidirectional — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the lamp's own distance on the floor, left-to-right WITH the background wash so the visible source travels with the light it motivates; pure math in `amvfx/practical_animation.py` + `tests/test_practical_animation.py`, headless test extended). Next stone: a second wash from the other side |
+| Camera rig + scene blocking | A camera matched to the plate (aspect, focal feel, horizon, ground plane) with position/rotation controls, so editors can plan moves against the shot | Depth + plate metadata; Blender camera tools | Stepping stone toward the diorama vision below; bounded pieces only. First stone SHIPPED 2026-11-18 (v0.4.0): camera-from-plate in the Blender add-on (background image + render res + framing). Second stone SHIPPED 2026-11-19 (v0.5.0): ground plane (AMVFX_Ground, plate-width, depth prop, dark rough material, "Scene Planning" panel box). Third stone SHIPPED 2026-11-20 (v0.6.0): depth-layer stage (AMVFX_Layer_00..N, source masked per depth band with soft Map Range ramps, Z-spaced, distance-ratio rescale to hold framing). Fourth stone SHIPPED 2026-11-21 (v0.7.0): light-direction overlay (AMVFX_KeyLight Sun + AMVFX_LightArrow cone, azimuth/elevation/strength panel props, classic three-point defaults 315°/45°; pure math in `amvfx/lighting.py` + `tests/test_lighting.py`, headless test extended). Fifth stone SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (AMVFX_MotionPath curve + AMVFX_Path_NN empties, dolly-in / arc / truck, all aimed at the plate; pure math in `amvfx/motion_path.py` + `tests/test_motion_path.py`, headless test extended). Sixth stone SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path constraint + Locked Track aim at the plate centre + keyframed Evaluation Time, LINEAR, 48 frames from frame 1 by default; pure math in `amvfx/path_animation.py` + `tests/test_path_animation.py`, headless test extended). Seventh stone SHIPPED 2026-11-24 (v0.10.0): subject path (AMVFX_SubjectPath curve + AMVFX_Subject_NN markers in the plate plane, walk / rise / circle, each marker facing its direction of travel; pure math in `amvfx/subject_path.py` + `tests/test_subject_path.py`, headless test extended). Eighth stone SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker `AMVFX_Subject_00` driven along AMVFX_SubjectPath with Follow Path, curve-follow ON so its Y axis rides the travel direction, Evaluation Time keyframed 0 -> frames LINEAR; pure math in `amvfx/subject_animation.py` + `tests/test_subject_animation.py`, headless test extended). Ninth stone SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (AMVFX_LightPath curve + AMVFX_LightArc_NN empties, Follow Path curve-follow off + Damped Track -Z aim at the plate centre — Damped Track, not Locked Track, because the arc leaves the y=0 plane — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the panel elevation by default; pure math in `amvfx/light_animation.py` + `tests/test_light_animation.py`, headless test extended). Tenth stone SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (AMVFX_FillLight Sun + cool-blue AMVFX_FillArrow cone, az 45° / el 30° / strength 1.5 — half the key, the 2:1 key:fill ratio — arc sweeps left-to-right against the key's right-to-left, so the ratio travels during the shot; pure math in `amvfx/fill_animation.py` + `tests/test_fill_animation.py`, headless test extended). Eleventh stone SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (AMVFX_RimLight Sun + warm-orange AMVFX_RimArrow cone, az 225° / el 45° / strength 1.5 — back-left, same side as the 315 key, ~45° behind the subject, above head height, half the key — arc sweeps right-to-left WITH the key, so the edge light stays on the key side while the fill moves against both; pure math in `amvfx/rim_animation.py` + `tests/test_rim_animation.py`, headless test extended). Twelfth stone SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (AMVFX_BgLight Sun + green AMVFX_BgArrow cone, az 0° / el 20° / strength 1.0 — straight in front, camera side, low, a third of the key — arc sweeps left-to-right AGAINST the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; pure math in `amvfx/background_animation.py` + `tests/test_background_animation.py`, headless test extended). The four-point rig is now COMPLETE. Thirteenth stone SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (AMVFX_Practical parent empty + base/stand/shade/bulb meshes on the floor at the background azimuth, distance 2.5, height 0.9 — a lamp the camera can see — with an emissive warm-tungsten bulb ~2700 K and a 2.0 W Point light inside the shade, about an 800 lm LED bulb, so the backdrop wash has a visible source; pure math in `amvfx/practical_lamp.py` + `tests/test_practical_lamp.py`, headless test extended). Fourteenth stone SHIPPED 2026-12-01 (v0.17.0): animate the lamp along a floor arc with the wash (AMVFX_PracticalPath curve + AMVFX_PracticalArc_NN empties, Follow Path curve-follow off + NO aim constraint — the lamp stays upright and its Point light is omnidirectional — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the lamp's own distance on the floor, left-to-right WITH the background wash so the visible source travels with the light it motivates; pure math in `amvfx/practical_animation.py` + `tests/test_practical_animation.py`, headless test extended). Fifteenth stone SHIPPED 2026-12-02 (v0.18.0): a second background wash from the other side (AMVFX_BgLight2 Sun + magenta AMVFX_Bg2Arrow cone, az 180° / el 20° / strength 1.0 — behind the plate, the same strength as the first wash, the even pair the backdrop guides require — arc sweeps right-to-left WITH the key, against the first wash, so the two washes cross; pure math in `amvfx/second_background_animation.py` + `tests/test_second_background_animation.py`, headless test extended). Sixteenth stone SHIPPED 2026-12-03 (v0.19.0): a gel colour for the two washes (`amvfx/wash_gel.py` — eight gels as linear RGB planning colours, recommended complementary pairs — + `bg_gel`/`bg2_gel` panel props, defaults Green/Magenta = the arrows' old colours, so the default look is unchanged except the Suns now carry the colour their arrows already showed; Sun colour + arrow colour follow the panel gel, "None (white)" gives back the plain even backdrop; pure math in `amvfx/wash_gel.py` + `tests/test_wash_gel.py` incl. add-on parity check, headless test extended). Seventeenth stone SHIPPED 2026-12-04 (v0.20.0): gel colours for the key/fill/rim lights (two new gels — Warm, pale CTO, and Cool, pale CTB — + `light_gel`/`fill_gel`/`rim_gel` panel props, defaults warm/cool/orange = the warm-key/cool-fill split the gel guides describe, the key's gel kept light so skin tones stay believable; Sun colour + arrow colour follow the panel gel, "None (white)" gives back the plain white rig). Eighteenth stone SHIPPED 2026-12-05 (v0.21.0): named lighting presets for the rig (Interview / Music video / Noir — one click sets all five lights' azimuth, elevation, strength and gel; Interview is the panel defaults, named; Music video is saturated complementary gels with a strong magenta rim; Noir is low-key 15:1 with a steep hard white key, almost no fill and a dark backdrop; pure math in `amvfx/lighting_presets.py` + `tests/test_lighting_presets.py` incl. add-on parity check, headless test extended). Twentieth stone SHIPPED 2026-12-07 (v0.23.0): animate the second lamp along a floor arc with the back wash (AMVFX_Practical2Path curve + AMVFX_Practical2Arc_NN empties, Follow Path curve-follow off + NO aim constraint — the lamp stays upright and its Point light is omnidirectional — Evaluation Time keyframed 0 -> frames LINEAR, 60° sweep centred on the panel azimuth at the lamp's own distance on the floor, right-to-left WITH the key and the second wash, against the first wash and the first lamp, so the two lamps cross; pure math in `amvfx/second_practical_animation.py` + `tests/test_second_practical_animation.py`, headless test extended). Twenty-first stone SHIPPED 2026-12-08 (v0.24.0): gel colours for the two practical lamps (a new "tungsten" gel in `amvfx/wash_gel.py` — the bulb colour the lamps already had, (1.0, 0.65, 0.35) ~2700 K — + `lamp_gel`/`lamp2_gel` panel props, defaults tungsten/tungsten so the default look is unchanged; the bulb AND its Point light take the same panel gel, so the glow and the light never disagree; the recommended pair is tungsten + cool, opposite colour temperatures; the second lamp gets its own glow material `AMVFX_Practical2Glow` — the two lamps used to share one, which would have meant gelling one lamp re-colours the other's bulb too; pure math in `amvfx/practical_lamp.py` (`bulb_color_for_gel`) + `tests/test_practical_lamp.py` / `tests/test_second_practical_lamp.py`, `tests/test_wash_gel.py` incl. add-on parity check, headless test extended). Twenty-second stone SHIPPED 2026-12-09 (v0.25.0): the lighting presets set the lamp gels too (Interview keeps tungsten + tungsten, Music video takes the lamps warm + saturated, Noir drops them to a dim warm bulb at 0.5 W — a preset that sets a look sets the whole look, lamps included; pure math in `amvfx/lighting_presets.py` (`preset_lamp_settings`) + `tests/test_lighting_presets.py` incl. add-on parity check, headless test extended). Twenty-third stone SHIPPED 2026-12-10 (v0.26.0): a rig master dimmer — one exposure slider (0-2.0, default 1.0) scaling all five Suns, both Point lights and the bulb glow together, live, ratios preserved, gels and positions untouched, panel strengths never rewritten, presets never touch it; pure math in `amvfx/master_dimmer.py` + `tests/test_master_dimmer.py` incl. add-on parity, headless test extended. Next stone: animate the master dimmer — keyframe a rig fade in/out over a chosen frame range, so the whole look can breathe against the edit. |
 | 3D diorama / parallax stage | Plate split into depth layers on a mini 3D stage to preview camera moves, parallax and light direction before committing | Existing depth/alpha passes; Blender planes or an in-app 3D preview | Part of the conceptual camera/diorama track (2026-11-16); research + small prototypes first. First stone SHIPPED 2026-11-20 (v0.6.0): Blender depth-layer stage (see camera-rig row). Research 2026-11-20 (mouzeclick, olaf-motion, actionvfx — agree): the standard 2.5D workflow is 3–5 layers spaced on Z, pushed layers rescaled by the distance ratio (twice as far = 200%), camera animated, layers still; depth-map + Displacement Map is the faster alternative but stretches edges when pushed |
-| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Third step SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path + Locked Track aim + keyframed Evaluation Time, LINEAR). Fourth step SHIPPED 2026-11-24 (v0.10.0): subject path (curve + markers in the plate plane, walk / rise / circle, markers facing travel direction — the actor half of blocking, planned against the camera path). Fifth step SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker 00 driven along the subject path with Follow Path, curve-follow on, Evaluation Time 0 -> frames LINEAR — the actor's move plays in the timeline against the camera's). Sixth step SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (arc curve + step empties, Follow Path + Damped Track aim at the plate — the light's move against the subject's and the camera's, so the key direction travels mid-shot). Seventh step SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (fill Sun + cool-blue arrow, arc sweeps left-to-right against the key's right-to-left, so the key-to-fill ratio travels during the shot — the three-point rig is now two-thirds built). Eighth step SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (rim Sun + warm-orange arrow, az 225° back-left, el 45° above head height, half the key — arc sweeps right-to-left with the key, so the edge light stays on the key side while the fill moves against both; the three-point rig is now COMPLETE). Ninth step SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (background Sun + green arrow, az 0° straight in front, el 20° low, a third of the key — arc sweeps left-to-right against the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; the four-point rig is now COMPLETE). Tenth step SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (floor lamp on the ground plane at the background azimuth, emissive warm-tungsten bulb + 2.0 W Point light inside the shade — the visible source for the background wash, the alibi/worker split the lighting guides agree on). Eleventh step SHIPPED 2026-12-01 (v0.17.0): animate the practical lamp along a floor arc with the wash (Follow Path curve-follow off, no aim — the Point light is omnidirectional — step empties are unrotated floor markers; the lamp's azimuth at every step equals the wash's, so the source and the light never disagree mid-shot). Next: a second wash from the other side |
+| Lighting + motion-path planner | Overlays showing key-light direction, shadow side, and subject/camera motion paths over the plate or stage | Normal/depth passes; vector overlays | Planning aid for AMV editors; starts as research/overlays, not a renderer. First step SHIPPED 2026-11-21 (v0.7.0): key-light direction overlay in the Blender add-on (Sun + arrow, three-point defaults). Second step SHIPPED 2026-11-22 (v0.8.0): motion-path overlay (curve + empties, dolly-in / arc / truck). Third step SHIPPED 2026-11-23 (v0.9.0): animate the camera along the path (Follow Path + Locked Track aim + keyframed Evaluation Time, LINEAR). Fourth step SHIPPED 2026-11-24 (v0.10.0): subject path (curve + markers in the plate plane, walk / rise / circle, markers facing travel direction — the actor half of blocking, planned against the camera path). Fifth step SHIPPED 2026-11-25 (v0.11.0): animate the subject along its path (marker 00 driven along the subject path with Follow Path, curve-follow on, Evaluation Time 0 -> frames LINEAR — the actor's move plays in the timeline against the camera's). Sixth step SHIPPED 2026-11-26 (v0.12.0): animate the key light along an arc (arc curve + step empties, Follow Path + Damped Track aim at the plate — the light's move against the subject's and the camera's, so the key direction travels mid-shot). Seventh step SHIPPED 2026-11-27 (v0.13.0): a fill light on its own arc (fill Sun + cool-blue arrow, arc sweeps left-to-right against the key's right-to-left, so the key-to-fill ratio travels during the shot — the three-point rig is now two-thirds built). Eighth step SHIPPED 2026-11-28 (v0.14.0): a back/rim light on its own arc (rim Sun + warm-orange arrow, az 225° back-left, el 45° above head height, half the key — arc sweeps right-to-left with the key, so the edge light stays on the key side while the fill moves against both; the three-point rig is now COMPLETE). Ninth step SHIPPED 2026-11-29 (v0.15.0): a background/practical light on its own arc (background Sun + green arrow, az 0° straight in front, el 20° low, a third of the key — arc sweeps left-to-right against the key, with the fill, so the backdrop wash travels against the key while the rim stays on the key side; the four-point rig is now COMPLETE). Tenth step SHIPPED 2026-11-30 (v0.16.0): a visible practical lamp in frame (floor lamp on the ground plane at the background azimuth, emissive warm-tungsten bulb + 2.0 W Point light inside the shade — the visible source for the background wash, the alibi/worker split the lighting guides agree on). Eleventh step SHIPPED 2026-12-01 (v0.17.0): animate the practical lamp along a floor arc with the wash (Follow Path curve-follow off, no aim — the Point light is omnidirectional — step empties are unrotated floor markers; the lamp's azimuth at every step equals the wash's, so the source and the light never disagree mid-shot). Twelfth step SHIPPED 2026-12-02 (v0.18.0): a second background wash from the other side (second wash Sun + magenta arrow, az 180° behind the plate, el 20°, strength 1.0 — the same as the first wash, the even pair — arc sweeps right-to-left with the key, against the first wash, so the two washes cross; the honest limit is recorded: a Sun behind the plate lights the floor pool and the layer backs, not the plate's front faces). Thirteenth step SHIPPED 2026-12-03 (v0.19.0): a gel colour for the two washes (Sun + arrow take the same panel gel, green + magenta by default — the colour-split background is planned, not fixed). Fourteenth step SHIPPED 2026-12-04 (v0.20.0): gel colours for the key/fill/rim lights (Sun + arrow take the same panel gel, pale warm key + pale cool fill + warm orange rim by default — the warm-key/cool-fill split is planned, not fixed). Fifteenth step SHIPPED 2026-12-05 (v0.21.0): named lighting presets for the rig (Interview / Music video / Noir — one click sets all five lights' azimuth, elevation, strength and gel, so an editor starts from a known look instead of dialling each light). Sixteenth step SHIPPED 2026-12-06 (v0.22.0): a second practical lamp for the second wash (floor lamp on the ground plane behind the plate at the second wash's azimuth, the same lamp built twice, sharing the first lamp's materials — the visible source for the back wash, the two lamps straddling the plate the way the two washes straddle the backdrop). Seventeenth step SHIPPED 2026-12-07 (v0.23.0): animate the second lamp along a floor arc with the back wash (right-to-left, with the key, against the first wash and the first lamp — the two lamps cross while each lamp travels with its wash, so the pair of lamps and the pair of washes travel as a matched set; the first lamp's move is never disturbed). Twenty-first stone SHIPPED 2026-12-08 (v0.24.0): gel colours for the two practical lamps — see the camera-rig row. Twenty-second step SHIPPED 2026-12-09 (v0.25.0): the lighting presets set the lamp gels too — see the camera-rig row. Twenty-third step SHIPPED 2026-12-10 (v0.26.0): a rig master dimmer, one exposure slider for the whole rig — see the camera-rig row. Next: animate the master dimmer (keyframed rig fade). |
 | Depth-map 3D lighting guide | Show editors how to turn the depth pass into real 3D geometry (AE displacement / Blender displacement, both already in AMVFX) and throw a point light at it, so a flat clip can be relit in 3D | Existing depth pass + Blender add-on displacement | Research 2026-11-17: AMV tutorials already teach this exact move with generated depth maps ("3D Lighting with Depth Maps in After Effects", amvtutorial.com) and AE 2025+ native 3D camera/spotlight setups; a worked guide + preset fits the scene-planning track — docs-sized, not a new model. DONE 2026-11-19 (v0.5.0): docs/depth-3d-lighting-guide.md (AE Displacement Map + 3D layer + Point light; Blender Z-Depth + light + ground plane; normal-pass light-direction tip). Sources re-verified 2026-11-19: amvtutorial listing + two Adobe helpx pages. |
 
 ### Vision / long-term reference (not a build item)
@@ -170,6 +170,666 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-12-10 (v0.26.0)** - **Blender add-on: rig master dimmer**
+  (camera-rig track, twenty-third stone): one exposure slider in
+  the Scene Planning box (0-2.0, default 1.0, live update) scaling
+  all five Suns, both practical lamps' Point lights and the bulb
+  glow by the same factor — ratios preserved (2:1 key:fill, even
+  wash pair, noir 15:1), gels and positions untouched, panel
+  strengths never rewritten so 1.0 restores the exact rig, 0 is a
+  blackout, 2.0 is one stop up. The lighting-console grand master
+  widened past 100%; a preset never touches it (a grand master is
+  not stored in a cue), and a light/lamp added while dimmed takes
+  the dimmer. Energies are always recomputed from panel strengths,
+  never scaled from current energy, so riding the slider cannot
+  compound. Pure math in `amvfx/master_dimmer.py` (scaled_rig /
+  bulb_emission / exposure_stops, loud ValueErrors) + the add-on's
+  standalone constants, parity-pinned in
+  `tests/test_master_dimmer.py` (8 tests) + headless section in
+  `tests/test_blender_addon.py` (0.5 halves all seven lights + glow,
+  preset under dimmer, blackout, restore) — syntax-checked only,
+  no Blender binary on the dev VM. **Bug-fix audit:** every
+  `light_data.energy` assignment in the add-on (8 sites) now goes
+  through `_scaled_energy` — no light can bypass the dimmer; the
+  bulb glow previously stayed at full emission regardless, now
+  scales with the dimmer so a blackout is actually dark. **UI:**
+  dimmer slider under Apply Lighting Preset; app header names it.
+  **Docs:** "Riding the whole rig" section in
+  `docs/depth-3d-lighting-guide.md` + grand-master Sources bullet
+  (Aputure Sidus Link Pro masters + MA Lighting grandMA3 Grand
+  Master, checked 2026-12-10 — agree: one proportional intensity
+  multiplier, programmed levels untouched) + README Scene Planning
+  line + Blender Export README Verification line. Research
+  2026-12-10: grand-master behaviour cross-checked across Aputure +
+  MA Lighting (above); Blender manual Light Objects re-confirmed
+  (Sun strength W/m2, Point power W radiant flux). Checks: 228
+  tests passed (full suite excl. smoke + headless Blender test);
+  smoke not run — VM memory nearly exhausted (267 MB available,
+  smoke peaks ~3.3 GB); app.py import OK.
+  **Push status (2026-12-10): the snapshot push did NOT land** —
+  two attempts (the v0.18.0-v0.26.0 union, 25 paths, then the one
+  allowed retry) were both killed by service restarts; live remote
+  main is still VERSION 0.17.0 and the new module's raw URL 404s,
+  so no partial push landed and no sync record was written. The
+  union manifest is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v026.bin` for the
+  next run to retry; the local commit is complete and tested.
+  (Tenth straight day the snapshot push has been killed by
+  restarts.)
+
+- **2026-12-09 (v0.25.0)** - **Blender add-on: the lighting presets
+  set the lamp gels too** (camera-rig track, twenty-second stone):
+  the preset table gains per-preset lamp settings — Interview keeps
+  tungsten + tungsten at 2.0 W (the panel defaults, named), Music
+  video takes the lamps warm + saturated at 2.0 W (the first lamp a
+  warm gel, the second a magenta one, matching the back wash it
+  motivates), Noir drops both lamps to a dim warm bulb at 0.5 W, a
+  quarter of their interview strength (the single pool of light the
+  noir guides name) — + `preset_lamp_settings` /
+  `interview_lamps_are_the_panel_defaults` in
+  `amvfx/lighting_presets.py` (the same ValueError contract as the
+  lights: unknown preset, unknown lamp, a gel the panel cannot
+  offer, or a strength outside the panel's 0.05–22.0 W range fails
+  loudly) + the add-on's `AMVFX_OT_apply_preset` operator sets
+  `lamp_gel` / `lamp2_gel` / `practical_strength` /
+  `practical2_strength` from the preset and re-places any lamp
+  already in the scene, so the bulb AND its Point light take the
+  preset's gel and watts in place; a lamp not in the scene yet
+  takes the preset when it is added; re-placing a lamp clears its
+  arc animation like re-pressing Add (the preset sets a look, not a
+  move); the lamps' positions are never touched. This revises the
+  v0.21.0 rule — "the practical lamp is never touched" — which is
+  now stale in the preset description, the guide's preset section
+  and the guide's lamp-gel section, all corrected in this run. Pure
+  math in `amvfx/lighting_presets.py` + the add-on's standalone
+  copy, parity-pinned in `tests/test_lighting_presets.py` (lamp
+  2-tuples parsed separately from the lights' 4-tuples) + headless
+  test extended in `tests/test_blender_addon.py` (noir dims both
+  lamps warm at 0.5 W with arcs cleared, music video warm +
+  magenta at 2.0 W, a missing lamp takes the preset when re-added,
+  Interview restores tungsten + tungsten and both lamps are
+  re-animated) — not runnable on the dev VM, which has no Blender
+  binary. **Bug fix: the gel section's stale Point-light
+  references** — `plight` / `plight2` were fetched once and then
+  asserted on after `add_practical_lamp()` / `add_practical2_lamp()`
+  re-runs, but a re-place removes the old light object and builds
+  a new one, so in real Blender any attribute access on the held
+  reference raises ReferenceError ("StructRNA of type Object has
+  been removed"); the section now re-fetches both Point lights
+  after every re-add (the glow materials are safe to hold — they
+  are get-or-create, never removed), and the new preset-lamp
+  section is written the same way from the start. **Bug-fix audit:
+  no other new bug** — the sweep-sign formulas were re-checked in
+  code across all nine animated moves (key/rim/second-wash/
+  second-lamp `+arc/2` start = right-to-left, fill/background/
+  practical `-arc/2` start = left-to-right, each matching its
+  documented direction), and the orphaned-arc case (a lamp removed
+  by hand while animated leaves its arc curve behind; the preset
+  skips a missing lamp) is pre-existing, harmless, and cleaned on
+  the next lamp add — the same as the lights. **UI: app header
+  names the preset lamp gels** alongside the other scene-planning
+  tools. **Docs: preset section + lamp-gel section** in
+  `docs/depth-3d-lighting-guide.md` (twenty-four values, not
+  twenty; the lamps' positions never touched; the noir dim-warm
+  exception; the music-video warm + magenta lamps) + three new
+  Sources bullets (Refrain Log + Site Noir for the dim warm
+  practical, Luminxel for saturated music-video colour) + Versions
+  bullet re-checked 2026-12-09 + README Scene Planning line +
+  Blender Export README Verification line. Research 2026-12-09:
+  Blender 5.3.1 is the current release (VersionCat + patchletter
+  agree: released 7 Dec 2026, corrective, 67 bug fixes, no new
+  features); Gradio 6.33.0 (1 Dec 2026) still the latest stable
+  (7.0.0.dev0 is a pre-release), so the `gradio>=6.33.0` pin stands;
+  the lamp values cross-checked across four guides (luminxel +
+  filtergrade for saturated music-video colour; refrainlog +
+  sitenoir for the dim warm noir practical — agree).
+  **Push status (2026-12-09): the snapshot push did NOT land** — two
+  attempts (the v0.18.0–v0.25.0 union, then the one allowed retry)
+  were both killed by service restarts with no output; live remote
+  main is still 9cd2f7bb / VERSION 0.17.0 — the new modules' raw
+  URLs 404, so no partial push landed, and no sync record was
+  written. The union manifest (23 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v025.bin` for the next
+  run to retry; the local commit is complete and tested. (This is the
+  ninth straight day the snapshot push has been killed by restarts
+  — v0.18.0's two attempts on 2026-12-02, the v0.18.0+v0.19.0 union's
+  two attempts on 2026-12-03, the v0.18.0–v0.20.0 union's two
+  attempts on 2026-12-04, the v0.18.0–v0.21.0 union's two attempts
+  on 2026-12-05, the v0.18.0–v0.22.0 union's two attempts on
+  2026-12-06, the v0.18.0–v0.23.0 union's two attempts on
+  2026-12-07, and the v0.18.0–v0.24.0 union's two attempts on
+  2026-12-08 failed the same way.)
+- **2026-12-08 (v0.24.0)** - **Blender add-on: gel colours for the
+  two practical lamps** (camera-rig track, twenty-first stone): a new
+  "tungsten" gel in `amvfx/wash_gel.py` — (1.00, 0.65, 0.35), the warm
+  bulb colour the lamps already had, about 2700 K — + `DEFAULT_LAMP_GEL`
+  / `DEFAULT_LAMP2_GEL` ("tungsten") and `recommended_lamp_pair`
+  (tungsten + cool, the opposite-temperature pair) + panel props
+  `lamp_gel` / `lamp2_gel` (EnumProperty, default "tungsten") in the
+  "Practical Lamp" / "Second Practical Lamp" boxes: each lamp's bulb
+  AND its Point light take the same panel gel, so the glow and the
+  light never disagree; re-running the Add button with a different gel
+  re-colours the same bulb and the same Point light (no duplicates),
+  and "None (white)" gives a plain white bulb and a plain white
+  light; the animated arcs do not touch the colour, so a gelled lamp
+  keeps its gel while it sweeps; the presets never touch the lamp
+  gels. The second lamp gets its OWN glow material
+  (`AMVFX_Practical2Glow`) — the two lamps used to share
+  `AMVFX_PracticalGlow`, which would have meant gelling one lamp
+  re-colours the other's bulb too; the shade and metal materials
+  stay shared (the same kind of fixture), only the glow splits.
+  Pure math in `amvfx/practical_lamp.py` (`bulb_color_for_gel`, the
+  same ValueError contract as the other gels) + delegation in
+  `amvfx/second_practical_lamp.py`. Tests: `tests/test_wash_gel.py`
+  extended (tungsten gel, lamp defaults, recommended pair — which
+  the lamps do NOT ship on, a mixed-temperature room is a look an
+  editor chooses — add-on parity incl. the new gel, add-on wiring
+  for both lamp props) + `tests/test_practical_lamp.py` +
+  `tests/test_second_practical_lamp.py` (`bulb_color_for_gel`) +
+  headless test extended in `tests/test_blender_addon.py` (defaults
+  tungsten on both lamps, cool re-colours the first lamp's bulb +
+  Point light while the second stays tungsten, red re-colours the
+  second while the first stays cool, none is white on both, each
+  bulb carries its own lamp's glow material, both lamps re-animated
+  so the saved file keeps both moves) — not runnable on the dev VM,
+  which has no Blender binary. **Bug-fix audit: the shared glow
+  material is the one real bug found** — fixed by the split above;
+  otherwise no new bug: the sweep-sign formulas were re-checked in
+  code across all nine animated moves (key/rim/second-wash/
+  second-lamp `+arc/2` start = right-to-left, fill/background/
+  practical `-arc/2` start = left-to-right, each matching its
+  documented direction), every static re-place calls its own
+  `_clear_*_path`, and the local `warm` variable in both lamp builds
+  is renamed `gel` now that it holds any gel colour, not just warm.
+  **UI: app header names the lamp gels** alongside the other
+  scene-planning tools. **Docs: "Gelling the practical lamps"
+  section** in `docs/depth-3d-lighting-guide.md` (a gel on a lamp is
+  a different bulb, not a sheet; the tungsten + cool recommended
+  pair; the honest limit that no single white balance neutralises
+  both lamps at once, so mixing is the deliberate choice — plus the
+  own-glow-material split and the planning-colours limit) + the
+  "eight gels" / "ten gels" counts corrected to eleven + four new
+  Sources bullets (HSM tungsten lesson, dfirentals colour
+  temperature, KEV chart, Infinite Creation mixed lighting) +
+  Versions bullet re-checked 2026-12-08 + README Scene Planning
+  line + Blender Export README Verification line (incl. correcting
+  "sharing the first lamp's materials" to shade + metal only).
+  Research 2026-12-08: lamp colour temperatures cross-checked
+  across four guides (HSM, dfirentals, kevwb, infinitecreation —
+  agree: household 2700–2900 K, studio tungsten 3200 K, daylight
+  5600 K; mixed light cannot be white-balanced as one, fix it on
+  set; buy every practical in a room at the same Kelvin unless the
+  mix is deliberate); Blender 5.3.1 released (Blender's own
+  announcement + games64bit + VersionCat agree: corrective, 67 bug
+  fixes, no new features — the roadmap's "no point release yet" is
+  now stale); Gradio 6.33.0 (1 Dec 2026) still the latest stable
+  (7.0.0.dev0 is a pre-release), and 6.33.0 is above the
+  CVE-2026-134825 fix in 6.32.0, so the `gradio>=6.33.0` pin stands.
+  **Push status (2026-12-08): the snapshot push did NOT land** — two
+  attempts (the v0.18.0–v0.24.0 union, then the one allowed retry)
+  were both killed by service restarts with no output; live remote
+  main is still 9cd2f7bb / VERSION 0.17.0 — the new wash_gel.py raw
+  URL 404s, so no partial push landed, and no sync record was
+  written. The union manifest (23 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v024.bin` for the next
+  run to retry; the local commit is complete and tested. (This is the
+  eighth straight day the snapshot push has been killed by restarts
+  — v0.18.0's two attempts on 2026-12-02, the v0.18.0+v0.19.0 union's
+  two attempts on 2026-12-03, the v0.18.0–v0.20.0 union's two
+  attempts on 2026-12-04, the v0.18.0–v0.21.0 union's two attempts
+  on 2026-12-05, the v0.18.0–v0.22.0 union's two attempts on
+  2026-12-06, and the v0.18.0–v0.23.0 union's two attempts on
+  2026-12-07 failed the same way.)
+- **2026-12-07 (v0.23.0)** - **Blender add-on: animate the second
+  practical lamp along a floor arc with the back wash**
+  (camera-rig track, twentieth stone): new
+  `amvfx/second_practical_animation.py` (the second lamp's floor
+  arc — azimuth 180, distance 2.5, 60° sweep, right-to-left from
+  210° to 150° behind the plate, the SAME direction as the second
+  background wash, WITH the key and against the first wash and
+  the first lamp — + `lamp2_travels_with_wash2` pinning the
+  lamp/wash azimuth match step for step and `lamps_cross`
+  pinning the pairing — the second lamp is the first lamp shifted
+  half a turn and run backwards) +
+  `tests/test_second_practical_animation.py` (16 tests: endpoints
+  210→150 on the floor behind the plate, the odd-steps midpoint,
+  travels with wash2 incl. seam-crossing centres, sweeps with the
+  key, against the first lamp, the lamps-cross pin, the azimuth
+  match, custom distance/arc, defaults, keyframes, the shared
+  ramp, linear eval time, clamping, int frames, validation) + the
+  add-on's `AMVFX_OT_animate_practical2_lamp` operator
+  (`amvfx.animate_practical2_lamp_on_arc`, "Animate Second
+  Practical Lamp on Arc") with `practical2_arc`/`practical2_frames`/
+  `practical2_start_frame` panel props (defaults 60 / 48 / 1) in a
+  "Second Practical Lamp" box: an `AMVFX_Practical2Path` curve
+  through the sampled arc plus one `AMVFX_Practical2Arc_NN`
+  empty per step, each unrotated (floor markers, no direction),
+  the `AMVFX_Practical2` parent empty driven along it with a
+  Follow Path constraint (curve-follow off — a lamp stays upright)
+  and NO aim constraint — the Point light is omnidirectional —
+  Evaluation Time keyframed 0 -> frames LINEAR, the parent's
+  location zeroed first (Follow Path offset rule); missing lamp
+  refused in plain language, re-running rebuilds the arc and
+  replaces the constraint and keys (no duplicates); add-on version
+  (0, 23, 0). **Bug-fix audit: no new bug found** — the sweep-sign
+  formulas were re-checked in code across all seven animated
+  light/lamp moves (key/rim/second-wash/second-lamp `+arc/2` start
+  = right-to-left, fill/background/practical `-arc/2` start =
+  left-to-right, each matching its documented direction), every
+  animate function calls its own `_clear_*_path` and every static
+  re-place calls its clear, and the v0.22.0 `_clear_practical2_path`
+  wiring (called from both the re-place and the new animate path)
+  is confirmed in code. Headless test extended in
+  `tests/test_blender_addon.py` (Follow Path + no aim, zeroed
+  location, children ride the parent, 6 floor points behind the
+  plate 210→150, azimuths matching the second wash step for step
+  and the two lamps crossing, unrotated step empties, eval_time
+  0→48 LINEAR, re-run replaces, re-adding the lamp removes the
+  stale arc curve + datablock + step empties — the v0.22.0 clear
+  now exercised — the first lamp's move undisturbed throughout,
+  missing lamp refused, both lamps re-animated at the end so the
+  saved file keeps both moves) — not runnable on the dev VM, which
+  has no Blender binary. **UI: app header names the second lamp
+  animation** alongside the other scene-planning tools. **Docs:
+  "Animating the second practical lamp with the back wash" section**
+  in `docs/depth-3d-lighting-guide.md` (what it builds, the sweep
+  direction and why, the two lamps crossing as a matched set, the
+  guide agreement — screenweaver moving-source sketching,
+  flashboards practical anchoring, dfirentals "Movement in the
+  light makes it believable", nofilmschool continuity — plus the
+  warm-bulb honest limit) + NoFilmSchool Sources bullet + Versions
+  bullet re-checked 2026-12-07 + README Scene Planning line +
+  Blender Export README Verification line. Research 2026-12-07:
+  the move cross-checked across three guides (screenweaver,
+  flashboards, nofilmschool — agree: a visible source must stay
+  with the light it motivates, a changing light earns special
+  attention to motivation, and unexplained lighting shifts break
+  continuity); Blender 5.3.0 (10 Nov 2026) still the current
+  release, no point release yet, and Gradio 6.33.0 (1 Dec 2026)
+  still the latest stable (7.0.0.dev0 is a pre-release), so the
+  `gradio>=6.33.0` pin stands. **Push status (2026-12-07): the snapshot
+  push did NOT land** — two attempts (the v0.18.0–v0.23.0 union, then
+  the one allowed retry) were both killed by service restarts with no
+  output; live remote main is still 9cd2f7bb / VERSION 0.17.0 — the
+  new module's raw URL 404s, so no partial push landed, and no sync
+  record was written. The union manifest (21 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v023.bin` for the next
+  run to retry; the local commit is complete and tested. (This is the
+  seventh straight day the snapshot push has been killed by restarts
+  — v0.18.0's two attempts on 2026-12-02, the v0.18.0+v0.19.0 union's
+  two attempts on 2026-12-03, the v0.18.0–v0.20.0 union's two
+  attempts on 2026-12-04, the v0.18.0–v0.21.0 union's two attempts
+  on 2026-12-05, and the v0.18.0–v0.22.0 union's two attempts on
+  2026-12-06 failed the same way.)
+- **2026-12-06 (v0.22.0)** - **Blender add-on: second practical lamp
+  behind the plate** (camera-rig track, nineteenth stone): new
+  `amvfx/second_practical_lamp.py` (the second lamp's floor position
+  — azimuth 180, directly behind the plate, the second wash's side —
+  distance 2.5, height 0.9, strength 2.0 W, warm tungsten ~2700 K,
+  delegating placement/parts/bulb to `amvfx/practical_lamp.py` because
+  the two lamps are the same lamp built twice, + `lamp2_motivates_wash2`
+  pinning the pairing — the second lamp at the second wash's centre
+  azimuth behind the plate while the first lamp stands at the first
+  wash's centre azimuth in front of it, the pair straddling the plate
+  the way the two washes straddle the backdrop) +
+  `tests/test_second_practical_lamp.py` (9 tests: default position on
+  the floor behind the plate, the azimuth compass, distance/floor,
+  parts identical to the first lamp's, the same warm bulb, the
+  motivates-wash pairing incl. the front/azimuth rejections, the two
+  lamps straddling the plate symmetrically, validation) + the add-on's
+  `AMVFX_OT_practical2_lamp` operator (`amvfx.add_practical2_lamp`,
+  "Add Second Practical Lamp (Back Wash Source)") with
+  `practical2_azimuth`/`practical2_distance`/`practical2_height`/
+  `practical2_strength` panel props (defaults 180 / 2.5 / 0.9 / 2.0)
+  in a "Second Practical Lamp" box: an `AMVFX_Practical2` parent
+  empty on the floor at the panel azimuth and distance with the same
+  four child meshes (base, stand, shade cone wider at the bottom,
+  bulb mid-shade) sharing the first lamp's glow/shade/metal materials
+  (`AMVFX_PracticalGlow` etc., get-or-create, so the two lamps are
+  the same kind of fixture in the same room) and an
+  `AMVFX_Practical2Light` Point light inside the shade at the panel
+  watts; re-running replaces the whole lamp (no duplicates) and never
+  touches the first lamp; add-on version (0, 22, 0). **Bug fix:
+  re-placing the first lamp used to delete the second lamp** —
+  `_clear_practical` matched the bare `"AMVFX_Practical"` prefix,
+  which `"AMVFX_Practical2..."` starts with; it now matches exact
+  part names or the `"AMVFX_Practical_"` prefix (the lamp arc's step
+  empties still belong to `_clear_practical_path`, called right
+  after), and `_clear_practical2` mirrors it for the second lamp,
+  with a `_clear_practical2_path` helper wired in ahead of the
+  animation stone (a no-op today — nothing builds a second-lamp arc
+  yet — so the v0.17.0 orphaned-datablock class of bug is caught
+  before it can happen here). Headless test extended in
+  `tests/test_blender_addon.py` (defaults, parts stacked from the
+  floor, shared glow material, Point light 2.0 W warm, re-run
+  replaces, azimuth follows the panel, the two lamps straddle the
+  plate, the both-ways clear regression, first lamp re-animated at
+  the end so the saved file keeps its move) — not runnable on the
+  dev VM, which has no Blender binary. **UI: app header names the
+  second practical lamp** alongside the other scene-planning tools.
+  **Docs: "A second practical lamp, behind the plate" section** in
+  `docs/depth-3d-lighting-guide.md` (what it builds, why two lamps,
+  the two honest limits — warm bulb while the wash is magenta, and
+  the lamp does not travel yet — plus the clear-prefix bug fix) +
+  two-practical-lamps Sources bullet + Versions bullet re-checked
+  2026-12-06 + README Scene Planning line + Blender Export README
+  Verification line. Research 2026-12-06: two practicals
+  cross-checked across five guides (cined/Tal Lazar, studiobinder
+  Get Out, melies, boldcine, elabsai — agree: two visible sources
+  sell a room better than one, a dark lamp in frame with a face lit
+  from camera is a lie, two practicals at opposite temperatures give
+  colour contrast inside the frame, practical and cinema fixture
+  must agree on colour temperature and direction); two-head backdrop
+  re-confirmed (manco.it, layersmagazine — two identically powered
+  heads, one per side, aimed across the surface); Blender 5.3.0
+  (10 Nov 2026) still the current release, no point release yet, and
+  Gradio 6.33.0 (1 Dec 2026) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.33.0` pin stands. **Push status
+  (2026-12-06): the snapshot push did NOT land** — two attempts (the
+  v0.18.0–v0.22.0 union, then the one allowed retry) were both killed
+  by service restarts with no output; live remote main is still
+  9cd2f7bb / VERSION 0.17.0 — the new module's raw URL 404s, so no
+  partial push landed, and no sync record was written. The union
+  manifest (19 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v022.bin` for the next
+  run to retry; the local commit is complete and tested. (This is the
+  sixth straight day the snapshot push has been killed by restarts —
+  v0.18.0's two attempts on 2026-12-02, the v0.18.0+v0.19.0 union's
+  two attempts on 2026-12-03, the v0.18.0–v0.20.0 union's two
+  attempts on 2026-12-04, and the v0.18.0–v0.21.0 union's two
+  attempts on 2026-12-05 failed the same way.)
+- **2026-12-05 (v0.21.0)** - **Blender add-on: named lighting presets
+  for the rig** (camera-rig track, eighteenth stone): new
+  `amvfx/lighting_presets.py` (the preset table — Interview, Music
+  video, Noir — each setting all five lights' azimuth, elevation,
+  strength and gel, with the panel's own ranges enforced and a
+  ValueError on an unknown preset or gel) + `tests/test_lighting_presets.py`
+  (11 tests: the three looks, Interview is the panel defaults, the
+  key:fill ratios the guides quote — 2:1 interview, 3:1 music video,
+  15:1 noir — the music-video complementary gels and strong magenta
+  rim, the noir white hard light with almost no fill and a dark
+  backdrop, every value inside the panel's ranges, settings are a
+  copy, unknown presets fail loudly, add-on parity incl. the enum
+  items, add-on wiring) + the add-on's standalone copy of the table
+  (`PRESETS` / `PRESET_ITEMS`, parity-pinned) + a `preset`
+  EnumProperty (default Interview) and an `AMVFX_OT_apply_preset`
+  operator in the "Scene Planning" box: picking a preset and
+  pressing Apply sets all twenty panel values and re-places any of
+  the five lights already in the scene, so the rig updates in place
+  (Sun energy + colour and the arrow's gel change with it); a light
+  not in the scene yet takes the preset when it is added; a missing
+  light is no failure. Re-placing a light is the same as pressing
+  its Add button again, so it also clears that light's arc
+  animation — the preset sets a look, not a move — and the operator
+  says so in its description; arcs, frame counts and the practical
+  lamp are never touched. Headless test extended in
+  `tests/test_blender_addon.py` (noir sets the 15:1 look with white
+  Suns and the arcs cleared, music video sets orange key / blue
+  fill / magenta rim, a missing rim takes the preset when re-added,
+  Interview restores the defaults and the five arcs are re-animated
+  so the saved file keeps the moves) — not runnable on the dev VM,
+  which has no Blender binary. **Bug-fix audit: no new bug found**
+  — the sweep-sign formulas were re-checked in code across all
+  seven animated moves (key/rim/second-wash `+arc/2` start =
+  right-to-left, fill/background/practical `-arc/2` start =
+  left-to-right, each matching its documented direction), all five
+  lights clear their stale arc curve + step empties + datablock on
+  static re-place, and no hard-coded arrow colour survives anywhere
+  outside the gel table. **UI: app header names the presets**
+  alongside the other scene-planning tools. **Docs: "Lighting
+  presets in one click" section** in
+  `docs/depth-3d-lighting-guide.md` (what each preset sets, why,
+  the arc-clearing behaviour, the honest limit that a preset is a
+  starting point, not a grade) + README Scene Planning line +
+  Blender Export README Verification line. Research 2026-12-05:
+  the three looks cross-checked across twelve guides (interview:
+  aurafocusstudio, jmltechstudios, hsmuniversity,
+  filmmakingcentral — agree: key 30–45 deg off axis and 30–45 deg
+  up, fill opposite at camera height at half the key, rim behind at
+  half the key; music video: filtergrade, nofilmschool,
+  frameandfocal, digitalcamerawarehouse — agree: complementary
+  gels, strong coloured rim, saturated washes; noir: filmlocal,
+  filmdaft, tothecut, dfirentals — agree: 8:1–16:1+ ratios, minimal
+  or no fill, hard steep key 45–60 deg up, strong backlight,
+  dark background); Blender 5.3.0 (10 Nov 2026) still the current
+  release, with 5.2.5 LTS + 4.5.17 LTS maintenance releases (23–24
+  Nov 2026, bug fixes only) and no API change affecting the
+  add-on; Gradio 6.33.0 (1 Dec 2026) still the latest stable
+  (7.0.0.dev0 is a pre-release), so the `gradio>=6.33.0` pin
+  stands. **Push status (2026-12-05): the snapshot push did NOT land**
+  — two attempts (the v0.18.0–v0.21.0 union, then the one allowed
+  retry) were both killed by service restarts with no output; live
+  remote main is still 9cd2f7bb / VERSION 0.17.0 — the new module's
+  raw URL 404s, so no partial push landed, and no sync record was
+  written. The union manifest (17 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v021.bin` for the
+  next run to retry; the local commit is complete and tested. (This
+  is the fifth straight day the snapshot push has been killed by
+  restarts — v0.18.0's two attempts on 2026-12-02, the
+  v0.18.0+v0.19.0 union's two attempts on 2026-12-03 and the
+  v0.18.0–v0.20.0 union's two attempts on 2026-12-04 failed the
+  same way.)
+- **2026-12-04 (v0.20.0)** - **Blender add-on: gel colours for
+  the key/fill/rim lights** (camera-rig track, seventeenth stone):
+  two new gels in `amvfx/wash_gel.py` — **Warm** (pale CTO,
+  (1.00, 0.80, 0.55)) and **Cool** (pale CTB, (0.65, 0.82, 1.00)) —
+  + `DEFAULT_KEY_GEL` / `DEFAULT_FILL_GEL` / `DEFAULT_RIM_GEL` and
+  the recommended warm-key/cool-fill/warm-rim split, + panel props
+  `light_gel` (default Warm), `fill_gel` (default Cool) and
+  `rim_gel` (default Orange) in the "Scene Planning" box: each of
+  the three lights' Sun AND its direction arrow take the same panel
+  gel, so the arrow never lies about the colour the light throws at
+  the subject; re-running the Add button with a different gel
+  re-colours the same Sun and the same arrow (no duplicates), and
+  "None (white)" on all three gels gives back the plain white rig;
+  the animated arcs do not touch the colour, so a gelled light
+  keeps its gel while it sweeps; add-on version (0, 20, 0). The
+  defaults are the warm-key/cool-fill split the gel guides describe
+  — a pale warm key flatters skin, a pale cool fill makes the warm
+  key read warm by contrast, a warm rim restores warmth at the
+  edges — with the key's gel kept light (~1/4 CTO) so skin tones
+  stay believable; the rim can carry a fuller warm orange because it
+  lights hair and shoulders, not the face. The default look changes
+  on purpose for the three Suns (white → warm/cool/orange) and
+  lightens the key arrow (yellow → pale warm) and the fill arrow
+  (deep blue → pale cool); the rim arrow is the orange it already
+  was. Tests: `tests/test_wash_gel.py` extended (new gels, the
+  three defaults, the recommended split with its light-key-gel
+  pin, add-on parity incl. the new gels, add-on wiring for all
+  three props + Sun/arrow colour lines) + headless test extended
+  in `tests/test_blender_addon.py` (defaults, Sun + arrow colour
+  per light, orange + blue + red re-colours in place, none is
+  white, defaults restored) — not runnable on the dev VM, which has
+  no Blender binary; the earlier fill/rim arrow-colour asserts
+  updated to the new defaults. **Bug-fix audit: no new bug found**
+  — the sweep-sign formulas were re-checked in code across all
+  seven animated moves (key/rim/second-wash `+arc/2` start =
+  right-to-left, fill/background/practical `-arc/2` start =
+  left-to-right, each matching its documented direction), all five
+  lights clear their stale arc curve + step empties + datablock on
+  static re-place, and no hard-coded arrow colour survives anywhere
+  outside the gel table. **UI: app header names the key/fill/rim
+  gels** alongside the wash gels; the panel groups each gel prop
+  under its light label. **Docs: "Gelling the key, fill and rim"
+  section** in `docs/depth-3d-lighting-guide.md` (the warm-key/cool-fill
+  split, why the key's gel stays light, the cool-fill + warm-rim
+  kicker rule, how the earlier "don't gel the key" advice reconciles
+  with a pale correction gel, the honest limits) + the five
+  arrow-colour references elsewhere in the guide corrected to the
+  new defaults + README Scene Planning line + Blender Export README
+  Verification line. Research 2026-12-04: gel colours for the
+  three-point rig cross-checked across four guides (photosolutions,
+  photographyicon, datafield, utilvexa — agree: CTO warms and CTB
+  cools, fractions control the strength, warm key + cool fill is the
+  classic split, keep the key's gel light for skin, a cool gelled
+  light wants a warm kicker at the back at about half the key's
+  power, a saturated gel eats output with blue costing the most);
+  Blender 5.3.0 (10 Nov 2026) still the current release, with
+  5.2.5 LTS + 4.5.17 LTS maintenance releases (24 Nov 2026, bug
+  fixes only) and no API change affecting the add-on; Gradio
+  6.33.0 (1 Dec 2026) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.33.0` pin stands. **Push status
+  (2026-12-04): the snapshot push did NOT land** — two attempts
+  (the v0.18.0–v0.20.0 union, then the one allowed retry) were both
+  killed by service restarts with no output; live remote main is
+  still 9cd2f7bb / VERSION 0.17.0 — the new wash_gel.py raw URL
+  404s, so no partial push landed, and no sync record was written.
+  The union manifest (15 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v020.bin` for the
+  next run to retry; the local commit is complete and tested. (This
+  is the fourth straight day the snapshot push has been killed by
+  restarts — v0.18.0's two attempts on 2026-12-02 and the
+  v0.18.0+v0.19.0 union's two attempts on 2026-12-03 failed the
+  same way.)
+- **2026-12-03 (v0.19.0)** - **Blender add-on: a gel colour for
+  the two washes** (camera-rig track, sixteenth stone): new
+  `amvfx/wash_gel.py` (the gel table — eight gels as linear RGB
+  planning colours, lookup with a loud ValueError on an unknown
+  id, the recommended complementary pairs) + `tests/test_wash_gel.py`
+  (8 tests, including the parity check that the add-on's standalone
+  copy of the table matches the pure module exactly) + panel props
+  `bg_gel` (default Green) and `bg2_gel` (default Magenta) in the
+  "Scene Planning" box: each wash's Sun light AND its direction
+  arrow take the same panel gel, so the arrow never lies about the
+  colour the wash throws at the backdrop and the colour-split
+  background is planned, not fixed magenta/green — re-running the
+  Add button with a different gel re-colours the same Sun and the
+  same arrow (no duplicates), and "None (white)" on both gels gives
+  back the plain even white backdrop; the defaults reproduce the
+  washes exactly as they already looked (green (0.30, 0.85, 0.40)
+  and magenta (0.95, 0.35, 0.75) are the arrow colours the build
+  functions used to hard-code), so the default look of the stage is
+  unchanged except the Suns now carry the colour their arrows
+  already showed; add-on version (0, 19, 0). **Bug-fix audit: no
+  new bug found** — the sweep-sign formulas were re-checked across
+  all seven animated moves (key/rim/second-wash `+arc/2` start =
+  right-to-left, fill/background/practical `-arc/2` start =
+  left-to-right, each matching its documented direction), all five
+  lights clear their stale arc curve + step empties + datablock on
+  static re-place, and no hard-coded arrow colour survives anywhere
+  outside the gel table. **UI: app header names the gel choice**
+  alongside the other scene-planning tools; the panel groups each
+  gel prop under its wash label. **Docs: "Gelling the two washes"
+  section** in `docs/depth-3d-lighting-guide.md` (the four
+  recommended pairs, why the key stays ungelled, the two honest
+  limits — planning colours, not measured spectra, and saturated
+  gels eat output) + README Scene Planning line + Blender Export
+  README Verification line. Research 2026-12-03: gel colours /
+  colour-split backdrops cross-checked across four guides
+  (diyphotography, photosolutions, Rice libguide, tovstudiophoto
+  — agree: two background lights at ~45° off the backdrop middle,
+  one gel each; complementary pairs — blue + orange the most
+  popular, magenta + green high-energy modern, red + teal cinema;
+  gel the background/secondary lights, not the key, to keep skin
+  tones neutral; a grey backdrop reads a gel's colour best;
+  saturation is controlled by power as much as by the gel);
+  Blender 5.3.0 (10 Nov 2026) still the current release, with
+  5.2.5 LTS + 4.5.17 LTS maintenance releases (24 Nov 2026, bug
+  fixes only) and no API change affecting the add-on; Gradio
+  6.33.0 (1 Dec 2026) still the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.33.0` pin stands. **Push status
+  (2026-12-03): the snapshot push did NOT land** — two attempts (the
+  v0.18.0 + v0.19.0 union, then the one allowed retry) were both
+  killed by service restarts with no output; live remote main is
+  still 9cd2f7bb / VERSION 0.17.0 — the new module's raw URL 404s,
+  so no partial push landed, and no sync record was written. The
+  union manifest (15 paths) is saved at
+  `~/workspace/amvfx-union-push-manifest-v018-v019.bin` for the next
+  run to retry; the local commit is complete and tested. (This is
+  the third straight day the snapshot push has been killed by
+  restarts — v0.18.0's two attempts on 2026-12-02 failed the same
+  way.)
+- **2026-12-02 (v0.18.0)** - **Blender add-on: second background
+  wash from the other side** (camera-rig track, fifteenth stone):
+  new `amvfx.add_second_background_light` operator (an
+  `AMVFX_BgLight2` Sun + a magenta `AMVFX_Bg2Arrow` cone, magenta
+  against the first wash arrow's green, the key arrow's yellow, the
+  fill arrow's cool blue and the rim arrow's warm orange so the five
+  lights read apart in the viewport) + `amvfx.animate_second_background_light_on_arc`
+  operator + "Scene Planning" panel props (`bg2_azimuth` 180
+  default, `bg2_elevation` 20 default, `bg2_strength` 1.0 default,
+  `bg2_arc` 60 default, `bg2_frames` 48 default,
+  `bg2_start_frame` 1 default): the second wash is the second head
+  of the background pair — azimuth 180 (directly behind the plate,
+  the other side of the stage from the first wash), elevation 20
+  (low, near floor level, like the first wash), strength 1.0 (the
+  SAME as the first wash — an evenly lit backdrop needs two heads
+  delivering the same amount of light, the studio rule the guides
+  agree on); an `AMVFX_Bg2Path` curve through the sampled arc
+  (centred on the panel second-wash azimuth at the panel elevation,
+  radius 5.0 — where the static second wash sits) plus one
+  `AMVFX_Bg2Arc_NN` empty per step, each aimed at the plate centre,
+  so the sweep reads in the viewport before anything plays; the
+  second wash sweeps RIGHT-to-LEFT, WITH the key, against the first
+  wash — so the two washes cross each other while the key and the
+  back wash move the same way — and the default centre azimuth 180
+  with a 60° arc starts at 210° and ends at 150°, behind the plate;
+  the `AMVFX_BgLight2` Sun is driven along it with a Follow Path
+  constraint (curve-follow off) and a Damped Track constraint
+  (track -Z) aimed at the shared `AMVFX_PlateTarget` — Damped
+  Track, not Locked Track, for the same reason as the first wash
+  (the arc leaves the y=0 plane; at elevation 20 the light sits
+  ~1.7 units above it); the curve's Evaluation Time is keyframed 0
+  at the start frame and `frames` at the end frame, both LINEAR
+  for constant speed — the same ramp as the first wash, the key,
+  the fill, the rim, the camera and the subject moves, so the seven
+  stay in step at equal frame counts; the light's location is zeroed
+  first (Follow Path offset rule); the direction arrow stays where
+  Add Second Background Wash put it — it marks the sweep centre,
+  not the light's current position; missing second wash is refused
+  in plain language, re-running rebuilds the arc and replaces the
+  constraints and keys (no duplicates); add-on version (0, 18, 0);
+  arc sampling + keyframe math in pure
+  `amvfx/second_background_animation.py` (delegates to
+  `amvfx/path_animation.py` so the ramps cannot drift;
+  `washes_cross` pins the pairing — the second wash is the first
+  wash shifted half a turn and run backwards) +
+  `tests/test_second_background_animation.py`, headless test
+  extended in `tests/test_blender_addon.py` — not runnable on the
+  dev VM, which has no Blender binary. **Honest limit, recorded in
+  the module, the add-on and the guide:** a Sun behind the plate
+  cannot light the plate's front faces — its visible job is the
+  floor pool in front of the plate plus the backs of the depth
+  layers; it is a back wash, not a second front wash, and the
+  practical lamp does not move with it (it travels with the first,
+  front wash, which is the light it motivates). **Test hardening:
+  the stale-arc removal loop now asserts the curve datablock is
+  gone too, for all five lights** — the v0.17.0 lamp fix extended
+  to the whole rig. **UI: app header names the second wash**
+  alongside the other scene-planning tools; the panel groups the
+  second-wash controls under a "Second Background Wash" label.
+  **Deps: Gradio pin 6.32.0 -> 6.33.0** in both requirements files
+  (6.33.0 released 1 Dec 2026, verified on PyPI + the official
+  changelog; workflow features + trusted_origins hardening;
+  6.32.0's CVE-2026-134825 fix retained). **Docs: second-wash +
+  second-wash-animation sections** in
+  `docs/depth-3d-lighting-guide.md` (including the two-head sources
+  and the honest back-wash limit) + README Scene Planning line +
+  Blender Export README Verification line. Research 2026-12-02:
+  two-background-light placement cross-checked across four guides
+  (layersmagazine, vflatworld/John Gress, photographyskool,
+  improvephotography — agree: an evenly lit backdrop needs two
+  identically powered heads, one on each side; the direct method
+  is two lights aimed at the backdrop, one from each side; a
+  backdrop light may sit directly behind the subject or to one
+  side); Blender 5.3.0 (10 Nov 2026) still the current release,
+  with 5.2.5 LTS + 4.5.17 LTS maintenance releases (23 Nov 2026,
+  bug fixes only) and no API change affecting the add-on; Gradio
+  6.33.0 (1 Dec 2026) now the latest stable (7.0.0.dev0 is a
+  pre-release), so the `gradio>=6.33.0` pin moves. **Bug-fix audit:
+  no new bug found** — the sweep-sign comments and the
+  `_clear_*_path` datablock removals were re-checked across all
+  seven animated moves and are all correct, so no fix piece was
+  invented. **Push status (2026-12-02): the snapshot push did NOT
+  land** — two attempts (v0.18.0 alone, then the one allowed retry)
+  were both killed by service restarts with no output; live remote
+  main is still 9cd2f7bb / VERSION 0.17.0 — the new module's raw URL
+  404s, so no partial push landed, and no sync record was written.
+  The manifest (13 paths) is saved at
+  `~/workspace/amvfx-push-manifest-v018.bin` for the next run to
+  retry; the local commit is complete and tested. (Lesson: the
+  first attempt's manifest was in /tmp and was wiped by the
+  restart — manifests now live in ~/workspace.)
 - **2026-12-01 (v0.17.0)** - **Blender add-on: animate the
   practical lamp along a floor arc with the wash** (camera-rig
   track, fourteenth stone): new
@@ -238,7 +898,12 @@ it fits the passes workflow - in that order.
   still the current release with no API change affecting the
   add-on; Gradio 6.32.0 (12 Nov) still the latest stable
   (7.0.0.dev0 is a pre-release), so the `gradio>=6.32.0` pin
-  stands.
+  stands. **Push status (2026-12-01): LANDED on the retry** — the
+  first attempt was killed by a service restart with no output;
+  the retry (union v0.13.0–v0.17.0, 19 paths) landed as remote
+  9cd2f7bb0efaa1e28a7564d0b939fa8a32a5fbda, and the live remote
+  VERSION now reads 0.17.0 — the first successful push since
+  v0.12.0, clearing the four-version backlog. Sync record appended.
 - **2026-11-30 (v0.16.0)** - **Blender add-on: visible practical lamp
   in frame** (camera-rig track, thirteenth stone): new
   `amvfx.add_practical_lamp` operator (an `AMVFX_Practical` parent

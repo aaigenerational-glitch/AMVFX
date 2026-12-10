@@ -18,6 +18,11 @@
  *   2. Imports the generated passes (PNG sequences / MP4s / EXR sequence)
  *      and builds a comp with the source plate at the bottom and every
  *      pass stacked above it, named and ready for relight/comp work.
+ *   3. Anime Relight: presets + per-light settings shading with ALL
+ *      passes (normal/basecolor/roughness/metallic/specular/ao/alpha/
+ *      depth - not depth alone); builds a comp with a controls null,
+ *      or renders the relit sequence via `python -m amvfx relight`
+ *      and imports it. Settings JSON is shared with the app.
  */
 (function (thisObj) {
     var PASSES = ["source", "alpha", "depth", "normal", "basecolor",
@@ -200,6 +205,185 @@
             status.text = "Comp built: " + comp.name + " (" +
                           layers.length + " pass layers)";
             app.endUndoGroup();
+        };
+
+        // ---------- Anime Relight (ALL passes, not depth alone) ----------
+        var relPanel = pal.add("panel", undefined,
+            "Anime Relight - all passes (normal/basecolor/roughness/" +
+            "metallic/specular/ao/alpha/depth)");
+        relPanel.orientation = "column";
+        relPanel.alignChildren = ["fill", "top"];
+        var REL_PRESETS = {
+            "Studio Anime": {keyAz:315,keyEl:45,keyInt:1.6,keyCol:"#ffd9a8",fillInt:0.55,fillCol:"#a8c8ff",rimInt:1.1,rimCol:"#ffffff",amb:0.22,exp:1.0,cel:3,spec:1.0,ao:0.85,shadow:0.45,line:0.8},
+            "Sunset": {keyAz:290,keyEl:18,keyInt:2.0,keyCol:"#ff9a3c",fillInt:0.4,fillCol:"#5a6cff",rimInt:1.6,rimCol:"#ffd23c",amb:0.18,exp:1.0,cel:3,spec:1.0,ao:0.85,shadow:0.45,line:0.8},
+            "Neon Night": {keyAz:300,keyEl:25,keyInt:1.7,keyCol:"#00e5ff",fillInt:0.9,fillCol:"#ff2ea6",rimInt:1.8,rimCol:"#ff2ea6",amb:0.12,exp:1.0,cel:0,spec:1.4,ao:0.85,shadow:0.45,line:0.8},
+            "Moonlight": {keyAz:330,keyEl:60,keyInt:1.3,keyCol:"#bcd4ff",fillInt:0.25,fillCol:"#334466",rimInt:1.4,rimCol:"#eaf2ff",amb:0.16,exp:1.0,cel:2,spec:1.0,ao:0.85,shadow:0.45,line:0.8},
+            "Horror Red": {keyAz:205,keyEl:-25,keyInt:1.9,keyCol:"#ff2211",fillInt:0.45,fillCol:"#aa1100",rimInt:1.2,rimCol:"#ff5533",amb:0.16,exp:1.0,cel:2,spec:1.0,ao:0.85,shadow:0.7,line:0.8},
+            "Golden Hour": {keyAz:260,keyEl:22,keyInt:1.9,keyCol:"#ffc46b",fillInt:0.45,fillCol:"#ffe8d0",rimInt:1.3,rimCol:"#fff0b0",amb:0.25,exp:1.0,cel:0,spec:1.0,ao:0.85,shadow:0.45,line:0.8}
+        };
+        var relPreset = relPanel.add("dropdownlist", undefined,
+            ["Studio Anime","Sunset","Neon Night","Moonlight","Horror Red","Golden Hour"]);
+        relPreset.selection = 0;
+        function relSlider(label, min, max, val) {
+            var g = relPanel.add("group");
+            g.add("statictext", undefined, label);
+            var s = g.add("slider", undefined, val, min, max);
+            s.preferredSize.width = 150;
+            var t = g.add("edittext", undefined, String(val));
+            t.characters = 6;
+            s.onChanging = function () { t.text = String(Math.round(s.value * 100) / 100); };
+            t.onChange = function () { var v = parseFloat(t.text); if (!isNaN(v)) s.value = v; };
+            return s;
+        }
+        function relColor(label, val) {
+            var g = relPanel.add("group");
+            g.add("statictext", undefined, label);
+            var t = g.add("edittext", undefined, val);
+            t.characters = 9;
+            return t;
+        }
+        var rKeyAz = relSlider("Key azimuth", 0, 360, 315);
+        var rKeyEl = relSlider("Key elevation", -60, 90, 45);
+        var rKeyInt = relSlider("Key intensity", 0, 3, 1.6);
+        var rKeyCol = relColor("Key colour (hex)", "#ffd9a8");
+        var rFillInt = relSlider("Fill intensity", 0, 3, 0.55);
+        var rFillCol = relColor("Fill colour (hex)", "#a8c8ff");
+        var rRimInt = relSlider("Rim intensity", 0, 3, 1.1);
+        var rRimCol = relColor("Rim colour (hex)", "#ffffff");
+        var rAmb = relSlider("Ambient", 0, 1, 0.22);
+        var rExp = relSlider("Exposure", 0.2, 2.5, 1.0);
+        var rCel = relSlider("Cel steps (0 smooth)", 0, 6, 3);
+        var rSpec = relSlider("Specular (roughness/metallic)", 0, 3, 1.0);
+        var rAo = relSlider("AO strength", 0, 1, 0.85);
+        var rShadow = relSlider("Depth cast shadows", 0, 1, 0.45);
+        var rLine = relSlider("Line-art preserve", 0, 1, 0.8);
+        relPreset.onChange = function () {
+            var p = REL_PRESETS[relPreset.selection.text];
+            if (!p) return;
+            rKeyAz.value = p.keyAz; rKeyEl.value = p.keyEl;
+            rKeyInt.value = p.keyInt; rKeyCol.text = p.keyCol;
+            rFillInt.value = p.fillInt; rFillCol.text = p.fillCol;
+            rRimInt.value = p.rimInt; rRimCol.text = p.rimCol;
+            rAmb.value = p.amb; rExp.value = p.exp; rCel.value = p.cel;
+            rSpec.value = p.spec; rAo.value = p.ao;
+            rShadow.value = p.shadow; rLine.value = p.line;
+            status.text = "Relight preset: " + relPreset.selection.text;
+        };
+        function relightSettingsJSON() {
+            function light(name, az, el, inten, col, wrap) {
+                return '{"name":"' + name + '","enabled":' + (inten > 0) +
+                    ',"azimuth":' + az + ',"elevation":' + el +
+                    ',"distance":2.2,"radius":2.5,"color":"' + col +
+                    '","intensity":' + inten + ',"wrap":' + wrap + '}';
+            }
+            return '{"lights":[' +
+                light("key", rKeyAz.value, rKeyEl.value, rKeyInt.value, rKeyCol.text, 0.35) + ',' +
+                light("fill", 45, 20, rFillInt.value, rFillCol.text, 0.6) + ',' +
+                light("rim", 180, 35, rRimInt.value, rRimCol.text, 0.15) + ',' +
+                light("back", 180, 10, 0, "#ff88cc", 0.5) +
+                '],"ambient_intensity":' + rAmb.value +
+                ',"exposure":' + rExp.value +
+                ',"cel_steps":' + Math.round(rCel.value) +
+                ',"specular_strength":' + rSpec.value +
+                ',"ao_strength":' + rAo.value +
+                ',"shadow_strength":' + rShadow.value +
+                ',"lineart_preserve":' + rLine.value + '}';
+        }
+        function writeRelightSettings(out) {
+            var f = new File(out.fsName + "/relight_panel_settings.json");
+            f.encoding = "UTF-8";
+            f.open("w"); f.write(relightSettingsJSON()); f.close();
+            return f;
+        }
+        function addRelightControls(comp) {
+            var ctrl = comp.layers.addNull();
+            ctrl.name = "AMVFX Relight Controls";
+            ctrl.label = 9;
+            function sliderCtl(name, val) {
+                var fx = ctrl.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
+                fx.name = name;
+                fx.property(1).setValue(val);
+            }
+            function colorCtl(name, hex) {
+                var fx = ctrl.property("ADBE Effect Parade").addProperty("ADBE Color Control");
+                fx.name = name;
+                var h = hex.replace("#", "");
+                fx.property(1).setValue([
+                    parseInt(h.substring(0, 2), 16) / 255,
+                    parseInt(h.substring(2, 4), 16) / 255,
+                    parseInt(h.substring(4, 6), 16) / 255, 1]);
+            }
+            sliderCtl("Key Azimuth", rKeyAz.value);
+            sliderCtl("Key Elevation", rKeyEl.value);
+            sliderCtl("Key Intensity", rKeyInt.value);
+            colorCtl("Key Colour", rKeyCol.text);
+            sliderCtl("Fill Intensity", rFillInt.value);
+            colorCtl("Fill Colour", rFillCol.text);
+            sliderCtl("Rim Intensity", rRimInt.value);
+            colorCtl("Rim Colour", rRimCol.text);
+            sliderCtl("Ambient", rAmb.value);
+            sliderCtl("Exposure", rExp.value);
+            sliderCtl("Cel Steps", Math.round(rCel.value));
+            sliderCtl("Specular", rSpec.value);
+            sliderCtl("AO Strength", rAo.value);
+            sliderCtl("Cast Shadows", rShadow.value);
+            sliderCtl("Line-art Preserve", rLine.value);
+            return ctrl;
+        }
+        var btnRelBuild = relPanel.add("button", undefined,
+            "3) Build Relight Comp (passes + controls)");
+        var btnRelRender = relPanel.add("button", undefined,
+            "4) Render Relight + Import (all passes)");
+        btnRelBuild.onClick = function () {
+            var out = outFolder();
+            if (!out.exists) { alert("Generate passes first."); return; }
+            writeRelightSettings(out);
+            btnImp.onClick();
+            var comp = app.project.activeItem;
+            if (comp instanceof CompItem) {
+                app.beginUndoGroup("AMVFX: relight controls");
+                comp.name = comp.name + "_Relight";
+                for (var i = 1; i <= comp.numLayers; i++) {
+                    var nm = comp.layer(i).name;
+                    if (nm.indexOf("AMVFX_") === 0 && nm !== "AMVFX_source")
+                        comp.layer(i).enabled = false; // passes = guides
+                }
+                addRelightControls(comp);
+                app.endUndoGroup();
+                status.text = "Relight comp built: " + comp.name +
+                    " (pass layers hidden as guides, controls on null)";
+            }
+        };
+        btnRelRender.onClick = function () {
+            var out = outFolder();
+            if (!out.exists) { alert("Generate passes first."); return; }
+            var settingsFile = writeRelightSettings(out);
+            var run = q(pyCmd.text) + ' -m amvfx relight ' + q(out.fsName) +
+                      ' --settings ' + q(settingsFile.fsName);
+            var cmd = isWin
+                ? 'cmd /c "cd /d ' + q(amvfxDir.text) + ' && ' + run + '"'
+                : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            status.text = "Relighting with all passes... (AE is paused)";
+            pal.update();
+            system.callSystem(cmd);
+            var dir = new Folder(out.fsName + "/relit");
+            if (!dir.exists) { status.text = "Relight failed - check output."; return; }
+            app.beginUndoGroup("AMVFX: import relit");
+            var files = dir.getFiles("*.png");
+            var io = new ImportOptions(files[0]);
+            if (files.length > 1) io.sequence = true;
+            var item = app.project.importFile(io);
+            item.name = "AMVFX_relit";
+            var comp = app.project.activeItem;
+            if (comp instanceof CompItem) {
+                var layer = comp.layers.add(item);
+                layer.name = "AMVFX Relit (all passes)";
+                layer.moveToBeginning();
+                addRelightControls(comp);
+            }
+            app.endUndoGroup();
+            status.text = "Relit imported (" + files.length +
+                " frame(s), settings in relight_settings.json)";
         };
 
         pal.layout.resize();

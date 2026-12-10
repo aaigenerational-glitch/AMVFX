@@ -87,6 +87,25 @@ def test_bulb_is_warm_tungsten():
     assert a == pytest.approx(1.0)
 
 
+def test_bulb_color_for_gel():
+    # The default gel is the warm bulb the lamp already had, so the
+    # default look is unchanged; any other gel recolours the bulb
+    # AND its Point light together (the add-on reads the same value
+    # for both), and "none" is a plain white bulb.
+    assert practical_lamp.bulb_color_for_gel() == pytest.approx(
+        practical_lamp.bulb_color())
+    assert practical_lamp.bulb_color_for_gel("tungsten") == pytest.approx(
+        (1.0, 0.65, 0.35, 1.0))
+    assert practical_lamp.bulb_color_for_gel("cool") == pytest.approx(
+        (0.65, 0.82, 1.00, 1.0))
+    assert practical_lamp.bulb_color_for_gel("none") == pytest.approx(
+        (1.0, 1.0, 1.0, 1.0))
+    assert practical_lamp.bulb_color_for_gel("red") == pytest.approx(
+        (1.00, 0.12, 0.08, 1.0))
+    with pytest.raises(ValueError, match="unknown gel"):
+        practical_lamp.bulb_color_for_gel("chartreuse")
+
+
 def test_validation_rejects_bad_inputs():
     with pytest.raises(ValueError):
         practical_lamp.practical_position(361.0)

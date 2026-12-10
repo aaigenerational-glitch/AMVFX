@@ -80,3 +80,27 @@ panel routes above are the practical integration: they put AMVFX inside
 AE's UI and comp workflow without a native rewrite. (UXP is Adobe's newer
 plugin system; for After Effects the CEP/ScriptUI routes above are the
 broadly supported ones.)
+
+## Anime Relight (both panels)
+
+After generating passes, the **Anime Relight** section shades the plate
+with **all** passes — normal (cel/wrapped diffuse), basecolor (albedo),
+roughness/metallic/specular (GGX highlights), AO, alpha (background
+protection), depth (falloff + cast shadows) — not depth alone like a
+classic depth-map relight. Pick a preset (Studio Anime / Sunset / Neon
+Night / Moonlight / Horror Red / Golden Hour), dial key azimuth/
+elevation/intensity/colour, fill/rim, ambient, exposure, cel steps,
+specular, AO, shadows and line-art preserve, then:
+
+- **Build Relight Comp** — pass layers stacked as hidden guides over
+  the source, with an `AMVFX Relight Controls` null carrying every
+  setting as slider/colour controls;
+- **Render Relight + Import** — runs `python -m amvfx relight` locally
+  and imports the relit sequence on top. Settings are saved as
+  `relight_settings.json` in the job folder and are interchangeable
+  with the web app's Anime Relight panel.
+
+Note: AE has no native PBR shader for pass layers, so the exact math
+renders through the local AMVFX engine; the controls null records the
+look in-project for tweaking/re-rendering. Syntax-checked only here —
+not run inside real After Effects.

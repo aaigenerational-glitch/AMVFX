@@ -82,7 +82,103 @@ def process(file_obj, profile, passes, alpha_source, key_color,
     # Full-size viewer defaults to the first pass; clicking a thumbnail
     # below swaps it (see gallery.select handler).
     zoom_path, zoom_label = preview.select_preview(previews, 0)
-    return previews, zoom_path, zoom_label, zip_path, note, history_md
+    return previews, zoom_path, zoom_label, zip_path, note, history_md, out_dir
+
+
+# ---------------- Anime Relight: all-passes shading ----------------
+# Control order shared by the preset loader and the settings builder.
+RELIGHT_LIGHTS = ("key", "fill", "rim")
+
+
+def relight_settings_from_controls(values):
+    """Build RelightSettings from the flat Anime Relight control values:
+    per light (azimuth, elevation, intensity, colour), then ambient
+    intensity/colour, exposure, cel steps/softness, normal strength,
+    specular, roughness scale, AO, rim, shadow, line-art, fog."""
+    from amvfx import relight
+    s = relight.RelightSettings()
+    vals = list(values)
+    for name in RELIGHT_LIGHTS:
+        az, el, inten, colour = vals[:4]
+        vals = vals[4:]
+        light = s.light(name)
+        light.azimuth, light.elevation = float(az), float(el)
+        light.intensity, light.color = float(inten), colour
+        light.enabled = float(inten) > 0
+    (s.ambient_intensity, s.ambient_color, s.exposure, s.cel_steps,
+     s.cel_softness, s.normal_strength, s.specular_strength,
+     s.roughness_scale, s.ao_strength, s.rim_strength,
+     s.shadow_strength, s.lineart_preserve,
+     s.fog_strength) = vals
+    s.cel_steps = int(s.cel_steps)
+    return s
+
+
+def relight_controls_from_settings(s):
+    values = []
+    for name in RELIGHT_LIGHTS:
+        light = s.light(name)
+        values += [light.azimuth, light.elevation,
+                   light.intensity if light.enabled else 0.0, light.color]
+    values += [s.ambient_intensity, s.ambient_color, s.exposure,
+               s.cel_steps, s.cel_softness, s.normal_strength,
+               s.specular_strength, s.roughness_scale, s.ao_strength,
+               s.rim_strength, s.shadow_strength, s.lineart_preserve,
+               s.fog_strength]
+    return values
+
+
+def relight_preview(job_dir, *values):
+    """Relight frame 1 of a job folder for the preview image."""
+    from amvfx import io_utils, relight
+    if not job_dir or not os.path.isdir(job_dir):
+        raise gr.Error("Generate passes first (or paste a job folder).")
+    source = relight._read_pass_frames(job_dir, "source")
+    if not source:
+        raise gr.Error("No source/frame_*.png in that folder.")
+    passes = {}
+    for name in relight.PASS_NAMES:
+        if name == "source":
+            continue
+        frames = relight._read_pass_frames(job_dir, name)
+        if frames:
+            passes[name] = frames[0]
+    settings = relight_settings_from_controls(values)
+    img, comp = relight.relight_frame(source[0], passes, settings,
+                                      return_components=True)
+    out = os.path.join(tempfile.mkdtemp(prefix="amvfx_relight_"),
+                       "relit_preview.png")
+    io_utils.save_png(out, img)
+    note = ("Passes used: " + ", ".join(comp["used_passes"])
+            + (". Derived: " + "; ".join(comp["derived"])
+               if comp["derived"] else ". Full PBR pass set."))
+    return out, note
+
+
+def relight_render(job_dir, *values):
+    """Relight the whole sequence; returns a ZIP (PNGs + MP4 + settings)."""
+    from amvfx import relight
+    if not job_dir or not os.path.isdir(job_dir):
+        raise gr.Error("Generate passes first (or paste a job folder).")
+    settings = relight_settings_from_controls(values)
+    record = relight.relight_job(job_dir, settings=settings)
+    zip_path = os.path.join(tempfile.mkdtemp(prefix="amvfx_relight_"),
+                            "amvfx_relit.zip")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _dirs, files in os.walk(os.path.join(job_dir, "relit")):
+            for fn in files:
+                full = os.path.join(root, fn)
+                z.write(full, os.path.join("relit", fn))
+        for extra in ("relit.mp4", "relight_settings.json"):
+            full = os.path.join(job_dir, extra)
+            if os.path.exists(full):
+                z.write(full, extra)
+    note = (f"Relit {record['frames']} frame(s) with "
+            f"{', '.join(record['used_passes'])}"
+            + (f". Derived: {'; '.join(record['derived'])}"
+               if record["derived"] else " (full PBR set)")
+            + f". Sequence: {record['relit_dir']}")
+    return zip_path, note
 
 
 with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
@@ -130,7 +226,52 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         "backdrop wash has a visible source in frame, and the lamp "
         "can then be animated along a floor arc of its own with the "
         "wash, so the visible source travels with the light it "
-        "motivates.")
+        "motivates, and a second background wash from the other side "
+        "of the stage — behind the plate, the same strength as the "
+        "first wash — can then be animated along an arc of its own "
+        "the other way to the first wash, so the two washes cross "
+        "each other while the key and the back wash move the same "
+        "way — and each wash can take a gel colour from the panel, "
+        "the Sun and its direction arrow taking the same gel, so "
+        "the colour-split background is planned, not fixed — green "
+        "on the first wash and magenta on the second by default — "
+        "and the key, fill and rim lights can take gels the same "
+        "way, the Sun and its direction arrow taking the same gel, "
+        "so the warm-key / cool-fill split is planned, not fixed — "
+        "pale warm on the key, pale cool on the fill and orange on "
+        "the rim by default, the key's gel kept light so skin tones "
+        "stay believable — and the whole rig can be set from one of "
+        "three named lighting presets in the panel, Interview / "
+        "Music video / Noir, one click setting all five lights' "
+        "azimuth, elevation, strength and gel, so an editor starts "
+        "from a known look instead of dialling each light — and a "
+        "second practical lamp can stand on the ground plane "
+        "behind the plate, the same lamp built twice, so the back "
+        "wash has a visible source in frame too, and the two lamps "
+        "straddle the plate the way the two washes straddle the "
+        "backdrop, and the second lamp can then be animated along "
+        "a floor arc of its own with the back wash, right-to-left "
+        "with the key and against the first lamp, so the two lamps "
+        "cross while the visible sources travel with the lights "
+        "they motivate — and each practical lamp can take a gel "
+        "colour from the panel, the bulb and its Point light taking "
+        "the same gel, so the two lamps can sit at opposite colour "
+        "temperatures — warm tungsten on the first lamp and a cool "
+        "daylight bulb on the second by recommendation, warm "
+        "tungsten on both by default — and the three named lighting "
+        "presets set the lamps' gels and strengths too, Interview "
+        "keeping tungsten + tungsten, Music video taking them warm "
+        "+ saturated, Noir dropping them to a dim warm bulb, so a "
+        "preset that sets a look sets the whole look, lamps "
+        "included — and a rig master dimmer rides the whole "
+        "rig's exposure from one slider, scaling all five Suns "
+        "and both lamps together so the ratios survive — and the "
+        "Anime Relight panel below shades the plate itself with "
+        "ALL the passes, not depth alone: normal-map cel diffuse, "
+        "basecolor albedo, roughness/metallic/specular GGX "
+        "highlights, AO grounding, alpha background protection "
+        "and depth cast shadows, with presets and per-light "
+        "settings shared with the After Effects panel.")
     with gr.Row():
         inp = gr.File(label="Image or video", file_types=["image", "video"])
         with gr.Column():
@@ -186,8 +327,96 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         refresh_btn.click(_refresh_history, None, history_md)
         clear_btn.click(_clear_history, None, history_md)
 
+    # ---------------- Anime Relight (all passes, not depth alone) ----
+    from amvfx import relight as _relight
+    with gr.Accordion("Anime Relight - shade with ALL passes "
+                      "(normal/basecolor/roughness/metallic/specular/"
+                      "ao/alpha/depth)", open=False):
+        gr.Markdown(
+            "Generate passes above (gpu profile for the full PBR set), "
+            "then relight here: point lights with depth falloff + cast "
+            "shadows, wrapped/cel diffuse from the **normal** pass, "
+            "albedo from **basecolor**, GGX highlights from "
+            "**roughness/metallic/specular**, grounding from **ao**, "
+            "background protection from **alpha**, line art preserved. "
+            "The same settings render in After Effects via the AMVFX "
+            "panel's Anime Relight section.")
+        relight_dir = gr.Textbox(
+            label="Job folder (filled in when you generate passes)")
+        with gr.Row():
+            relight_preset = gr.Dropdown(
+                choices=[(_relight.preset_label(n), n)
+                         for n in _relight.preset_names()],
+                value="studio_anime", label="Preset")
+            relight_preview_btn = gr.Button("Preview relight (frame 1)",
+                                            variant="primary")
+            relight_render_btn = gr.Button("Render relight sequence")
+        _defaults = _relight.preset_settings("studio_anime")
+        relight_controls = []
+        for _name in RELIGHT_LIGHTS:
+            _light = _defaults.light(_name)
+            with gr.Row():
+                relight_controls.append(gr.Slider(
+                    0, 360, value=_light.azimuth, step=1,
+                    label=f"{_name} azimuth (0 front, 315 front-left)"))
+                relight_controls.append(gr.Slider(
+                    -60, 90, value=_light.elevation, step=1,
+                    label=f"{_name} elevation"))
+                relight_controls.append(gr.Slider(
+                    0, 3, value=_light.intensity, step=0.05,
+                    label=f"{_name} intensity"))
+                relight_controls.append(gr.ColorPicker(
+                    value=_light.color, label=f"{_name} colour"))
+        with gr.Row():
+            relight_controls.append(gr.Slider(
+                0, 1, value=_defaults.ambient_intensity, step=0.01,
+                label="Ambient intensity"))
+            relight_controls.append(gr.ColorPicker(
+                value=_defaults.ambient_color, label="Ambient colour"))
+            relight_controls.append(gr.Slider(
+                0.2, 2.5, value=_defaults.exposure, step=0.05,
+                label="Exposure"))
+            relight_controls.append(gr.Slider(
+                0, 6, value=_defaults.cel_steps, step=1,
+                label="Cel steps (0 smooth)"))
+        with gr.Row():
+            for _label, _val, _lo, _hi in (
+                    ("Cel softness", _defaults.cel_softness, 0, 1),
+                    ("Normal strength", _defaults.normal_strength, 0, 2),
+                    ("Specular strength", _defaults.specular_strength, 0, 3),
+                    ("Roughness scale", _defaults.roughness_scale, 0.1, 2)):
+                relight_controls.append(gr.Slider(
+                    _lo, _hi, value=_val, step=0.05, label=_label))
+        with gr.Row():
+            for _label, _val in (
+                    ("AO strength", _defaults.ao_strength),
+                    ("Rim strength", _defaults.rim_strength),
+                    ("Cast shadow strength", _defaults.shadow_strength),
+                    ("Line-art preserve", _defaults.lineart_preserve),
+                    ("Depth fog", _defaults.fog_strength)):
+                relight_controls.append(gr.Slider(
+                    0, 1, value=_val, step=0.05, label=_label))
+        relight_img = gr.Image(label="Relit preview")
+        relight_zip = gr.File(label="Relit sequence (ZIP)")
+        relight_note = gr.Textbox(label="Relight status",
+                                  interactive=False)
+
+        def _apply_preset(name):
+            return relight_controls_from_settings(
+                _relight.preset_settings(name))
+
+        relight_preset.change(_apply_preset, [relight_preset],
+                              relight_controls)
+        relight_preview_btn.click(
+            relight_preview, [relight_dir] + relight_controls,
+            [relight_img, relight_note])
+        relight_render_btn.click(
+            relight_render, [relight_dir] + relight_controls,
+            [relight_zip, relight_note])
+
     btn.click(process, [inp, profile, passes, alpha_source, key_color],
-              [gallery, zoom, zoom_name, zip_out, note_out, history_md])
+              [gallery, zoom, zoom_name, zip_out, note_out, history_md,
+               relight_dir])
 
     # ---------------- Updates: check + install in place ----------------
     APP_DIR = os.path.dirname(os.path.abspath(__file__))

@@ -119,7 +119,60 @@ the Point light is omnidirectional — Evaluation Time keyframed
 0 → frames LINEAR, arc sweeping left-to-right on the floor at the
 lamp's distance with the background wash, step empties unrotated
 floor markers, missing lamp refused, re-adding the lamp removing the
-stale arc curve + datablock + step empties). The test needs an AMVFX job folder and a Blender
+stale arc curve + datablock + step empties); and the second
+background wash (Sun energy, rotation for azimuth/elevation behind
+the plate, magenta arrow, re-aim on re-run); and animating the second
+background wash on an arc the other way to the first wash (Follow
+Path + Damped Track, Evaluation Time keyframed 0 → frames LINEAR,
+arc sweeping right-to-left at a fixed low elevation behind the
+plate, the two washes' azimuths crossing, missing second wash
+refused); and the gel colour on each wash (Sun and arrow take the
+same panel gel — green + magenta by default, blue + orange
+re-colours in place, none is white); and the gel colour on the key,
+fill and rim lights (Sun and arrow take the same panel gel — pale
+warm + pale cool + orange by default, the warm-key/cool-fill split,
+orange + blue + red re-colours in place, none is white); and the
+named lighting presets (Interview / Music video / Noir — one click
+sets all five lights' azimuth, elevation, strength and gel, plus
+both practical lamps' gel and strength since v0.25.0 — Interview
+keeps the lamps tungsten + tungsten, Music video takes them warm +
+saturated, Noir drops them to a dim warm bulb — re-placing any of
+the five lights or either lamp already in the scene, Interview is
+the panel defaults named, Noir is the 15:1 low-key look, a missing
+light or lamp takes the preset when re-added); and the second practical lamp (parent empty
+on the floor behind the plate at the panel azimuth and distance,
+base/stand/shade/bulb parts parented to it and stacked from the
+floor, the same warm-tungsten bulb and Point light as the first
+lamp at the panel watts, sharing the first lamp's shade and metal
+materials — each lamp has its own glow material since v0.24.0, so
+the two gels are independent — re-run replaces, azimuth follows
+the panel, the two lamps straddle the plate, and re-placing either
+lamp leaves the other intact); and
+the second practical lamp animated on a floor arc with the back wash
+(Follow Path, curve-follow off, no aim — the Point light is
+omnidirectional — Evaluation Time keyframed 0 → frames LINEAR, arc
+sweeping right-to-left behind the plate at the lamp's distance, the
+lamp's azimuths matching the second wash's step for step and the two
+lamps' azimuths crossing, re-run replaces, re-adding the lamp
+removes the stale arc curve + datablock + step empties, the first
+lamp's move undisturbed, missing second lamp refused); and the gel
+colour on the two practical lamps (bulb and Point light take the
+same panel gel — warm tungsten by default, cool/red/none re-colour
+in place, each lamp has its own glow material so gelling one never
+recolours the other, both lamps re-animated so the saved file keeps
+both moves); and the lighting presets setting the lamps' gels and
+strengths (noir drops both lamps to a dim warm bulb at 0.5 W, music
+video takes them warm + saturated magenta at full strength, a missing
+lamp takes the preset when re-added, interview restores tungsten +
+tungsten, the lamp arcs cleared by the re-place like the lights', and
+the Point-light objects re-fetched after every re-add — the gel
+section used to hold a stale reference across re-adds, which real
+Blender rejects); and the
+rig master dimmer (0.5 halves all seven lights and the bulb glow,
+panel strengths untouched, a preset never touches the dimmer, 0
+blackouts, 1.0 restores the exact rig); and the
+stale-arc removal on static re-place now also
+asserting the curve datablock is gone, for all five lights. The test needs an AMVFX job folder and a Blender
 binary — it is syntax-checked only on the dev VM, which has neither.
 The After Effects panel is syntax-checked only — it has not been run
 inside AE.

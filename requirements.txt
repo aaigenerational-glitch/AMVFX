@@ -5,9 +5,10 @@ opencv-python-headless
 onnxruntime
 huggingface_hub
 OpenEXR
-# >=6.32.0: CVE-2026-134825 — auth bypass in gradio/history.py
-# (forged Host: localhost) affects <=6.31.99; fixed in 6.32.0
-gradio>=6.32.0
+# >=6.33.0: CVE-2026-134825 — auth bypass in gradio/history.py
+# (forged Host: localhost) affects <=6.31.99; fixed in 6.32.0.
+# 6.33.0 (1 Dec 2026) is the latest stable; 7.0.0.dev0 is a pre-release.
+gradio>=6.33.0
 torch
 transformers
 diffusers

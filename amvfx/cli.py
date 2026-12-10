@@ -5,7 +5,52 @@ import json
 from .pipeline import ALL_PASSES, run
 
 
+def relight_main(argv):
+    """python -m amvfx relight JOB_DIR [--preset sunset]
+    [--settings relight_settings.json] [--set key.intensity=2.2 ...]
+    [--out DIR] — anime relight from ALL generated passes."""
+    import os
+
+    from . import relight
+    ap = argparse.ArgumentParser(
+        prog="amvfx relight",
+        description="Relight an AMVFX job folder using every generated "
+                    "pass (alpha/depth/normal/basecolor/roughness/"
+                    "metallic/specular/ao), not depth alone.")
+    ap.add_argument("job_dir", help="AMVFX output folder with pass sequences")
+    ap.add_argument("-o", "--out", default="",
+                    help="output folder (default: the job folder)")
+    ap.add_argument("--preset", default="",
+                    choices=[""] + relight.preset_names())
+    ap.add_argument("--settings", default="",
+                    help="relight_settings.json (or bare settings dict) "
+                         "exported by the app / AE panel")
+    ap.add_argument("--set", action="append", default=[], dest="overrides",
+                    metavar="NAME=VALUE",
+                    help="override, e.g. --set key.azimuth=290 "
+                         "--set cel_steps=3 (repeatable)")
+    args = ap.parse_args(argv)
+    settings = (relight.preset_settings(args.preset) if args.preset
+                else relight.RelightSettings())
+    if args.settings:
+        with open(args.settings) as f:
+            data = json.load(f)
+        settings = relight.RelightSettings.from_dict(
+            data.get("settings", data))
+    relight.apply_overrides(settings, args.overrides)
+    record = relight.relight_job(
+        args.job_dir, out_dir=args.out or None, settings=settings,
+        preset=args.preset or None,
+        progress=lambda m: print(f"[amvfx] {m}", flush=True))
+    print(json.dumps(record, indent=2))
+    return 0
+
+
 def main(argv=None):
+    import sys
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "relight":
+        return relight_main(argv[1:])
     ap = argparse.ArgumentParser(
         prog="amvfx",
         description="Open-source VFX passes generator (Beeble-style): "

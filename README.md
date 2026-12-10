@@ -106,6 +106,41 @@ Alpha isolates the crowd from the stage, depth puts the crowd near and
 the stage far, and the normal + AO passes are derived from that depth —
 the same five passes the Blender add-on and the AE panels consume.
 
+## Anime Relight — all passes, not depth alone
+
+Depth-map relighting (the workflow AMV tutorials show with tools like
+AvoidAEP Studio's Relight) uses one pass. AMVFX shades with **every**
+pass it generates (`amvfx/relight.py`, pure numpy):
+
+- **depth** → 2.5D position per pixel: point-light falloff, depth fog,
+  screen-space cast shadows
+- **normal** → wrapped diffuse + cel/toon banding (anime terminator),
+  GGX specular, fresnel rim
+- **basecolor** → the albedo that actually gets lit
+- **roughness / metallic / specular** → GGX lobe width, diffuse/specular
+  energy split, Schlick F0 (shiny hair vs matte cloth)
+- **ao** → crease grounding; **alpha** → relight the subject, keep the
+  background plate; **source** → dark line art stays dark
+
+```bash
+python -m amvfx relight out/ --preset sunset
+python -m amvfx relight out/ --preset neon_night --set key.azimuth=290 --set cel_steps=3
+# settings exported by the app / AE panel:
+python -m amvfx relight out/ --settings out/relight_settings.json
+```
+
+Presets: Studio Anime, Sunset, Neon Night, Moonlight, Horror Red,
+Golden Hour. Key/fill/rim/back lights each have azimuth, elevation
+(negative = under-light), distance, falloff radius, colour, intensity
+and wrap; global controls cover ambient, exposure, cel steps/softness,
+normal/specular/roughness/metallic/AO/rim/shadow/fog/line-art. Output:
+`relit/frame_%04d.png` (+ `relit.mp4`) and `relight_settings.json`
+recording exactly which passes were used vs derived — a lite job still
+relights (missing PBR passes degrade with provenance), a gpu job gets
+the full treatment. The same settings live in the web app's **Anime
+Relight** panel and in both After Effects panels (build a relight comp
+with a controls null, or render + import the relit sequence).
+
 ## Web app
 
 `app.py` is a Gradio app (this repo doubles as a Hugging Face Space):
@@ -170,7 +205,31 @@ subject — plus **Animate Background Light on Arc**, which sweeps the
 wash across the backdrop on its own arc the other way to the key
 (Follow Path + Damped Track aim at the plate, keyframed Evaluation
 Time) over a chosen frame range, so the backdrop wash travels against
-the key while the rim stays on the key side, and a **practical lamp
+the key while the rim stays on the key side, and a **second background
+wash low behind the plate with its own magenta arrow** (the other side
+of the stage, the same strength as the first wash) — the backdrop's
+second head, a back wash — plus **Animate Second Background Wash on
+Arc**, which sweeps the back wash across the backdrop on its own arc
+the other way to the first wash (Follow Path + Damped Track aim at the
+plate, keyframed Evaluation Time) over a chosen frame range, so the
+two washes cross each other while the key and the back wash move the
+same way, and each wash can take a **gel colour from the panel** — the
+Sun and its direction arrow taking the same gel, so the colour-split
+background is planned, not fixed (green on the first wash and magenta
+on the second by default), and the key, fill and rim lights take
+**gels the same way** — the Sun and its direction arrow taking the
+same gel, so the warm-key / cool-fill split is planned, not fixed
+(pale warm on the key, pale cool on the fill and orange on the rim by
+default, the key's gel kept light so skin tones stay believable) —
+and the whole rig can be set from one of three **named lighting
+presets** in the panel, Interview / Music video / Noir, one click
+setting all five lights' azimuth, elevation, strength and gel —
+and both practical lamps' gel and strength too, Interview keeping
+tungsten + tungsten, Music video taking them warm + saturated,
+Noir dropping them to a dim warm bulb, so a preset that sets a
+look sets the whole look (the Interview preset is the rig's
+default look, named; Music video turns the gels and the rim up;
+Noir is low-key 15:1), and a **practical lamp
 standing on the ground plane in front of the plate** — a lamp the
 camera can see, with a warm Point light inside its shade (about an
 800 lm LED bulb) — so the backdrop wash has a visible source in
@@ -178,8 +237,23 @@ frame, plus **Animate Practical Lamp on Arc**, which drives the lamp
 along a floor arc of its own with the wash (Follow Path,
 curve-follow off, no aim — the Point light is omnidirectional)
 over a chosen frame range, so the visible source travels with the
-light it motivates, and the lights, the
-camera and the subject all play in the same timeline.
+light it motivates, and a **second practical lamp standing on the
+ground plane behind the plate** — the same lamp, built twice, with
+a warm Point light inside its shade — so the back wash has a
+visible source in frame too, and the two lamps straddle the plate
+the way the two washes straddle the backdrop, plus **Animate Second
+Practical Lamp on Arc**, which drives the second lamp along a floor
+arc of its own with the back wash — right-to-left with the key and
+against the first lamp, so the two lamps cross while the visible
+sources travel with the lights they motivate, and each practical
+lamp can take a **gel colour from the panel** — the bulb and its
+Point light taking the same gel, warm tungsten (~2700 K) by default,
+so the two lamps can sit at opposite colour temperatures (tungsten +
+cool is the recommended pair) — and a **rig master dimmer** rides
+the whole rig's exposure from one slider (all five Suns and both
+lamps scaled together, ratios preserved, 1.0 as built, 0 blackout,
+2.0 one stop up; presets never touch it) — and the lights, the camera and the
+subject all play in the same timeline.
 Rebuilding a motion or subject path while the
 camera or marker 00 is animated on it now keeps the move (the
 constraint is re-pointed at the new curve and the curve re-keyed),
