@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """AMVFX launcher - what the desktop shortcut points at.
 
-Starts the Gradio app with the install folder's private venv Python and
-opens the browser once the server is on its way. If the venv is missing
-(fresh copy of the repo), falls back to the current interpreter.
+Opens the real desktop application (Electron shell in desktop/) when
+Node/Electron is available; otherwise falls back to the web UI so the
+app still runs anywhere. `--web` forces the browser UI,
+`--installer` opens the installer GUI.
 """
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,12 +25,31 @@ def venv_python():
     return cand if os.path.exists(cand) else sys.executable
 
 
+def electron_cmd():
+    local = os.path.join(HERE, "desktop", "node_modules", ".bin",
+                         "electron.cmd" if os.name == "nt" else "electron")
+    if os.path.exists(local):
+        return [local, os.path.join(HERE, "desktop")]
+    npx = shutil.which("npx")
+    if npx and os.path.isfile(os.path.join(HERE, "desktop",
+                                           "package.json")):
+        return [npx, "--yes", "electron", os.path.join(HERE, "desktop")]
+    return None
+
+
 def _open_browser():
     time.sleep(5)
     webbrowser.open(URL)
 
 
 if __name__ == "__main__":
+    args = sys.argv[1:]
+    if "--web" not in args:
+        cmd = electron_cmd()
+        if cmd:
+            if "--installer" in args:
+                cmd.append("--installer")
+            raise SystemExit(subprocess.call(cmd, cwd=HERE))
     threading.Thread(target=_open_browser, daemon=True).start()
     raise SystemExit(subprocess.call(
         [venv_python(), os.path.join(HERE, "app.py")], cwd=HERE))

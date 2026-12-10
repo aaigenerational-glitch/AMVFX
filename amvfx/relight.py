@@ -129,11 +129,20 @@ class RelightSettings:
         for item in data.pop("lights", []) or []:
             lights.append(Light(**{k: v for k, v in item.items()
                                    if k in Light.__dataclass_fields__}))
+        named = {}
+        for lname in ("key", "fill", "rim", "back"):
+            if isinstance(data.get(lname), dict):
+                named[lname] = data.pop(lname)
         known = {k: v for k, v in data.items()
                  if k in cls.__dataclass_fields__ and k != "lights"}
         out = cls(**known)
         if lights:
             out.lights = lights
+        for lname, fields in named.items():
+            light = out.light(lname)
+            for k, v in fields.items():
+                if k in Light.__dataclass_fields__ and k != "name":
+                    setattr(light, k, v)
         return out
 
     def light(self, name):
@@ -569,6 +578,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
     record = {"preset": preset, "settings": settings.to_dict(),
               "used_passes": used, "derived": derived,
               "frames": len(source_frames), "relit_dir": relit_dir,
+              "first_frame": os.path.join(relit_dir, "frame_0000.png"),
               "relit_mp4": mp4}
     with open(os.path.join(out_dir, "relight_settings.json"), "w") as f:
         json.dump(record, f, indent=2)

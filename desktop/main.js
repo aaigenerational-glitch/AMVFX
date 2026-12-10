@@ -1,0 +1,166 @@
+// AMVFX desktop shell (Electron).
+// A real installed application window - not a browser tab. Spawns the
+// Python sidecar (amvfx.desktop_api) on 127.0.0.1, loads the renderer,
+// schedules auto-update checks, and can open as the installer GUI
+// (`AMVFX --installer`, also from Updates > Open installer).
+const { app, BrowserWindow, ipcMain, dialog, Notification, shell } =
+  require("electron");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+
+const INSTALLER_MODE = process.argv.includes("--installer");
+const APP_DIR = app.isPackaged
+  ? process.resourcesPath
+  : path.join(__dirname, "..");
+let apiPort = null;
+let apiProc = null;
+let mainWindow = null;
+let updateTimer = null;
+
+function pythonCmd() {
+  const venvPy = process.platform === "win32"
+    ? path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+    : path.join(APP_DIR, ".venv", "bin", "python");
+  if (fs.existsSync(venvPy)) return venvPy;
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function startApi() {
+  return new Promise((resolve, reject) => {
+    apiProc = spawn(pythonCmd(),
+      ["-m", "amvfx.desktop_api", "--port", "0"],
+      { cwd: APP_DIR });
+    let buf = "";
+    apiProc.stdout.on("data", (chunk) => {
+      buf += chunk.toString();
+      const m = buf.match(/AMVFX_API_PORT=(\d+)/);
+      if (m) { apiPort = Number(m[1]); resolve(apiPort); }
+    });
+    apiProc.stderr.on("data", (c) => console.error("[amvfx-api]", c.toString()));
+    apiProc.on("exit", (code) => {
+      if (!apiPort) reject(new Error("AMVFX engine exited: " + code));
+    });
+    setTimeout(() => { if (!apiPort) reject(new Error("engine timeout")); },
+               30000);
+  });
+}
+
+function api(method, route, body) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const req = http.request(
+      { host: "127.0.0.1", port: apiPort, path: route, method,
+        headers: data ? { "Content-Type": "application/json",
+                          "Content-Length": Buffer.byteLength(data) } : {} },
+      (res) => {
+        let buf = "";
+        res.on("data", (c) => (buf += c));
+        res.on("end", () => {
+          try { resolve(JSON.parse(buf || "{}")); }
+          catch (e) { reject(e); }
+        });
+      });
+    req.on("error", reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+// ---- auto-update: scheduled checks, notify, countdown, then apply ----
+async function scheduleAutoUpdate() {
+  clearTimeout(updateTimer);
+  let settings;
+  try { settings = (await api("GET", "/api/status")).settings; }
+  catch (e) { return; }
+  if (!settings.auto_update) return;
+  const intervalMs = Math.max(1, settings.update_interval_hours) * 3600e3;
+  const last = (settings.last_update_check || 0) * 1000;
+  const wait = Math.max(60e3, last + intervalMs - Date.now());
+  updateTimer = setTimeout(async () => {
+    const info = await api("GET", "/api/update/check").catch(() => null);
+    settings.last_update_check = Math.floor(Date.now() / 1000);
+    await api("POST", "/api/settings", settings).catch(() => {});
+    if (info && info.update_available) {
+      const countdown = settings.update_countdown_seconds || 60;
+      const modelNote = (info.model_changes || [])
+        .map((c) => `Model ${c.change}: ${c.model}`).join("\n");
+      if (Notification.isSupported()) {
+        new Notification({
+          title: `AMVFX ${info.latest} available`,
+          body: `Auto-updating in ${countdown}s. Settings, custom ` +
+                `presets, models and venv are preserved.` +
+                (modelNote ? "\n" + modelNote : ""),
+        }).show();
+      }
+      if (mainWindow) {
+        mainWindow.webContents.send("update-countdown",
+          { seconds: countdown, latest: info.latest,
+            model_changes: info.model_changes || [] });
+      }
+      // The renderer owns the visible countdown + cancel button; it
+      // calls update:apply when the timer reaches zero.
+    }
+    scheduleAutoUpdate();
+  }, Math.min(wait, 2147483647));
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 900, minHeight: 600,
+    backgroundColor: "#0b0b14",
+    title: INSTALLER_MODE ? "AMVFX Installer" : "AMVFX",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, nodeIntegration: false,
+    },
+  });
+  mainWindow.loadFile(path.join(__dirname, "renderer",
+    INSTALLER_MODE ? "installer.html" : "index.html"));
+}
+
+ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
+ipcMain.handle("api-port", () => apiPort);
+ipcMain.handle("pick-file", async () => {
+  const r = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile"],
+    filters: [{ name: "Clips & images",
+      extensions: ["mp4", "mov", "mkv", "webm", "png", "jpg", "jpeg",
+                   "gif", "webp"] }],
+  });
+  return r.canceled ? "" : r.filePaths[0];
+});
+ipcMain.handle("pick-folder", async () => {
+  const r = await dialog.showOpenDialog(mainWindow,
+    { properties: ["openDirectory"] });
+  return r.canceled ? "" : r.filePaths[0];
+});
+ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
+ipcMain.handle("open-installer", () => {
+  const win = new BrowserWindow({
+    width: 880, height: 640, backgroundColor: "#0b0b14",
+    title: "AMVFX Installer", autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadFile(path.join(__dirname, "renderer", "installer.html"));
+  return true;
+});
+ipcMain.handle("user-data-dir", () =>
+  path.join(os.homedir(), ".amvfx"));
+
+app.whenReady().then(async () => {
+  await startApi();
+  createWindow();
+  scheduleAutoUpdate();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+app.on("window-all-closed", () => {
+  if (apiProc) apiProc.kill();
+  if (process.platform !== "darwin") app.quit();
+});

@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AMVFX</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="nav-vertical">
+  <aside id="nav">
+    <div class="brand">
+      <div class="brand-mark">A</div>
+      <div><div class="brand-name">AMVFX</div>
+      <div class="brand-sub" id="version">v…</div></div>
+    </div>
+    <nav id="nav-items">
+      <button data-section="home" class="active"><span>◆</span>Home</button>
+      <button data-section="generate"><span>✦</span>Generate Passes</button>
+      <button data-section="relight"><span>☀</span>Anime Relight</button>
+      <button data-section="presets"><span>▦</span>Presets</button>
+      <button data-section="extensions"><span>⧉</span>Extensions</button>
+      <button data-section="updates"><span>↻</span>Updates</button>
+      <button data-section="settings"><span>⚙</span>Customize</button>
+    </nav>
+    <div class="nav-foot">Passes · Relight · AE / Blender / Resolve</div>
+  </aside>
+
+  <main id="content">
+    <!-- HOME -->
+    <section id="section-home" class="section active">
+      <div class="hero">
+        <canvas id="hero-canvas"></canvas>
+        <img id="hero-media" alt="" hidden>
+        <video id="hero-video" autoplay muted loop playsinline hidden></video>
+        <svg class="hero-art" viewBox="0 0 900 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#1b1035"/><stop offset=".55" stop-color="#3b1155"/>
+              <stop offset="1" stop-color="#0b2a4a"/>
+            </linearGradient>
+            <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ff5c8a"/><stop offset="1" stop-color="#7b2ff7"/>
+            </linearGradient>
+          </defs>
+          <rect width="900" height="360" fill="url(#sky)"/>
+          <circle class="moon" cx="735" cy="82" r="46" fill="#ffe9f3" opacity=".9"/>
+          <g class="speedlines" stroke="#ffffff" stroke-opacity=".35" stroke-width="2">
+            <line x1="40" y1="60" x2="300" y2="60"/><line x1="0" y1="110" x2="360" y2="110"/>
+            <line x1="80" y1="300" x2="420" y2="300"/><line x1="520" y1="330" x2="880" y2="330"/>
+          </g>
+          <g class="city" fill="#120826">
+            <rect x="0" y="250" width="90" height="110"/><rect x="100" y="215" width="70" height="145"/>
+            <rect x="660" y="230" width="80" height="130"/><rect x="755" y="195" width="65" height="165"/>
+            <rect x="830" y="245" width="70" height="115"/>
+          </g>
+          <g class="windows" fill="#ffd166">
+            <rect x="115" y="235" width="8" height="10"/><rect x="140" y="260" width="8" height="10"/>
+            <rect x="680" y="255" width="8" height="10"/><rect x="775" y="220" width="8" height="10"/>
+            <rect x="795" y="250" width="8" height="10"/><rect x="25" y="275" width="8" height="10"/>
+          </g>
+          <!-- original anime-style character silhouette -->
+          <g class="character">
+            <path d="M450 58 C392 58 362 108 368 168 C372 214 350 262 318 300 C372 282 392 300 398 338 L502 338 C508 300 528 282 582 300 C550 262 528 214 532 168 C538 108 508 58 450 58Z" fill="url(#hair)"/>
+            <ellipse cx="450" cy="150" rx="52" ry="58" fill="#ffd9c4"/>
+            <path d="M398 138 C402 92 430 74 450 74 C470 74 498 92 502 138 C486 112 470 118 450 104 C430 118 414 112 398 138Z" fill="#ff5c8a"/>
+            <ellipse cx="430" cy="152" rx="7" ry="11" fill="#2b1055"/>
+            <ellipse cx="470" cy="152" rx="7" ry="11" fill="#2b1055"/>
+            <circle cx="433" cy="147" r="2.4" fill="#fff"/><circle cx="473" cy="147" r="2.4" fill="#fff"/>
+            <path d="M440 182 Q450 189 460 182" stroke="#c24b6d" stroke-width="3" fill="none" stroke-linecap="round"/>
+            <path d="M404 338 C410 268 428 232 450 232 C472 232 490 268 496 338Z" fill="#14142b"/>
+            <path d="M450 232 L434 262 L450 282 L466 262Z" fill="#ff2e63"/>
+          </g>
+          <g class="petals" fill="#ffb7d5">
+            <ellipse cx="180" cy="90" rx="9" ry="5"/><ellipse cx="300" cy="150" rx="8" ry="4"/>
+            <ellipse cx="620" cy="120" rx="9" ry="5"/><ellipse cx="700" cy="200" rx="7" ry="4"/>
+            <ellipse cx="240" cy="240" rx="7" ry="4"/>
+          </g>
+        </svg>
+        <div class="hero-text">
+          <h1>Light your edit<br>like a scene.</h1>
+          <p>Alpha, depth, normals, base color, roughness, specular,
+             metallic and AO — then relight with <b>all</b> of them,
+             not depth alone.</p>
+          <div class="hero-actions">
+            <button class="primary" data-goto="generate">Generate passes</button>
+            <button data-goto="relight">Anime Relight</button>
+          </div>
+        </div>
+      </div>
+      <div class="cards">
+        <div class="card"><h3>✦ Pass generator</h3><p>Beeble-style VFX passes from any clip or image, local and open-source.</p></div>
+        <div class="card"><h3>☀ All-passes relight</h3><p>Point / spot / rim lights, cel bands, GGX specular, cast shadows, glow.</p></div>
+        <div class="card"><h3>▦ Presets on your clip</h3><p>Every preset thumbnail is rendered on your own footage first.</p></div>
+        <div class="card"><h3>⧉ Host extensions</h3><p>After Effects, Blender, DaVinci Resolve, Fusion/Nuke EXR.</p></div>
+      </div>
+      <p class="hint" id="home-status"></p>
+    </section>
+
+    <!-- GENERATE -->
+    <section id="section-generate" class="section">
+      <h2>Generate Passes</h2>
+      <div class="panel">
+        <label>Clip or image</label>
+        <div class="row"><input id="gen-input" placeholder="/path/to/clip.mp4">
+          <button id="gen-pick">Browse…</button></div>
+        <label>Profile</label>
+        <select id="gen-profile"><option value="lite">Lite (CPU, fast)</option>
+          <option value="gpu">GPU quality (Marigold)</option></select>
+        <button class="primary big" id="gen-run">Generate passes</button>
+        <p class="hint" id="gen-status"></p>
+        <div id="gen-previews" class="thumb-grid"></div>
+      </div>
+    </section>
+
+    <!-- RELIGHT -->
+    <section id="section-relight" class="section">
+      <h2>Anime Relight</h2>
+      <div class="panel">
+        <label>Job folder (generated passes)</label>
+        <div class="row"><input id="rel-job" placeholder="/path/to/clip_amvfx">
+          <button id="rel-pick">Browse…</button>
+          <button id="rel-previews-btn">Preset previews on my clip</button></div>
+        <div id="rel-previews" class="thumb-grid"></div>
+        <div class="sliders">
+          <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"></label>
+          <label>Key elevation <input type="range" id="rel-el" min="-60" max="90" value="35"></label>
+          <label>Key intensity <input type="range" id="rel-int" min="0" max="3" step="0.05" value="1.4"></label>
+          <label>Key colour <input type="color" id="rel-color" value="#ffd9a0"></label>
+          <label>Cel bands <input type="range" id="rel-cel" min="0" max="6" step="1" value="3"></label>
+          <label>Specular <input type="range" id="rel-spec" min="0" max="2" step="0.05" value="0.7"></label>
+          <label>Shadows <input type="range" id="rel-shadow" min="0" max="1" step="0.05" value="0.55"></label>
+          <label>Glow <input type="range" id="rel-glow" min="0" max="1" step="0.05" value="0.25"></label>
+          <label>Style <select id="rel-style"><option value="anime">Anime</option>
+            <option value="realistic">Realistic</option></select></label>
+        </div>
+        <div class="row">
+          <button class="primary big" id="rel-render">Render relit clip</button>
+          <input id="rel-custom-name" placeholder="Save as custom preset…">
+          <button id="rel-save-custom">Save preset</button>
+        </div>
+        <p class="hint" id="rel-status"></p>
+        <img id="rel-result" class="result-img" alt="" hidden>
+      </div>
+    </section>
+
+    <!-- PRESETS -->
+    <section id="section-presets" class="section">
+      <h2>Presets</h2>
+      <p class="hint">Built-in looks preview on your clip in Anime Relight.
+        Custom presets are yours forever — updates never remove them.</p>
+      <div id="preset-list" class="cards"></div>
+      <h3>Your custom presets</h3>
+      <div id="custom-preset-list" class="cards"></div>
+    </section>
+
+    <!-- EXTENSIONS -->
+    <section id="section-extensions" class="section">
+      <h2>Extensions</h2>
+      <p class="hint">Host integrations for the apps you edit in. Drop a
+        manifest JSON into <code>~/.amvfx/extensions/</code> to add your own.</p>
+      <div id="extension-list" class="cards"></div>
+    </section>
+
+    <!-- UPDATES -->
+    <section id="section-updates" class="section">
+      <h2>Updates</h2>
+      <div class="panel">
+        <p id="update-status">Checking…</p>
+        <div id="update-countdown" class="countdown" hidden>
+          <span id="countdown-text"></span>
+          <button id="countdown-cancel">Cancel auto-update</button>
+        </div>
+        <div class="row">
+          <button class="primary" id="update-check">Check now</button>
+          <button id="update-apply">Update now</button>
+          <button id="open-installer">Open installer GUI</button>
+        </div>
+        <label class="check"><input type="checkbox" id="upd-auto"> Auto-update</label>
+        <label>Check every (hours)
+          <input type="number" id="upd-interval" min="1" max="720" value="24"></label>
+        <label>Countdown before auto-update (seconds)
+          <input type="number" id="upd-countdown" min="0" max="3600" value="60"></label>
+        <p class="hint">Updates replace the app and its extensions only.
+          Your models, venv, settings, custom presets and outputs are
+          preserved. A model is removed only when a release replaces or
+          retires it — and you are notified first.</p>
+        <ul id="update-notes"></ul>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="section-settings" class="section">
+      <h2>Customize</h2>
+      <div class="panel">
+        <label>Theme</label>
+        <div class="row" id="theme-row">
+          <button data-theme="midnight">Midnight</button>
+          <button data-theme="sakura">Sakura</button>
+          <button data-theme="neon">Neon City</button>
+          <button data-theme="mono">Mono Ink</button>
+        </div>
+        <label>Accent <input type="color" id="set-accent" value="#ff2e63"></label>
+        <label>Second accent <input type="color" id="set-accent2" value="#08d9d6"></label>
+        <label>Navigation</label>
+        <div class="row">
+          <button data-nav="vertical">Vertical pane</button>
+          <button data-nav="horizontal">Horizontal tabs</button>
+        </div>
+        <label>Density</label>
+        <div class="row">
+          <button data-density="comfortable">Comfortable</button>
+          <button data-density="compact">Compact</button>
+        </div>
+        <label class="check"><input type="checkbox" id="set-animations" checked>
+          Animations &amp; hero loop</label>
+        <label>Your hero media (anime edit clip / GIF, optional)</label>
+        <div class="row"><input id="set-hero" placeholder="/path/to/your-edit.mp4">
+          <button id="set-hero-pick">Browse…</button></div>
+        <p class="hint">Bring your own edit as the home hero loop. Built-in
+          artwork is original; your clips stay on your machine.</p>
+        <button class="primary" id="set-save">Save customization</button>
+        <p class="hint" id="set-status"></p>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

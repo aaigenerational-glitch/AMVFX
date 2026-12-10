@@ -1,0 +1,124 @@
+"""Desktop app core: settings, custom presets, extensions, updater
+preservation, model-change notices, API handler, DaVinci script."""
+import json
+import os
+import zipfile
+
+import pytest
+
+from amvfx import desktop_api, settings as user_settings, updater
+
+
+@pytest.fixture()
+def user_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMVFX_USER_DIR", str(tmp_path / "user"))
+    return tmp_path / "user"
+
+
+def test_settings_roundtrip_and_custom_presets(user_dir):
+    saved = user_settings.save_settings(
+        {"theme": "sakura", "nav_layout": "horizontal",
+         "accent": "#123456", "bogus": 1})
+    assert saved["theme"] == "sakura" and "bogus" not in saved
+    assert user_settings.load_settings()["nav_layout"] == "horizontal"
+    user_settings.save_custom_preset("My Look", {"cel_steps": 4})
+    assert list(user_settings.load_custom_presets()) == ["My Look"]
+    user_settings.delete_custom_preset("My Look")
+    assert user_settings.load_custom_presets() == {}
+
+
+def test_extensions_builtin_and_user_manifest(user_dir):
+    exts = user_settings.list_extensions(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ids = {e["id"] for e in exts}
+    assert {"ae-scriptui", "ae-cep", "blender", "davinci"} <= ids
+    assert all(e["present"] for e in exts if e["builtin"])
+    ext_dir = user_dir / "extensions"
+    ext_dir.mkdir(parents=True)
+    (ext_dir / "mine.json").write_text(json.dumps(
+        {"id": "mine", "name": "My Tool", "host": "Premiere"}))
+    user_settings.set_extension_enabled("blender", False)
+    exts = {e["id"]: e for e in user_settings.list_extensions()}
+    assert exts["mine"]["builtin"] is False
+    assert exts["blender"]["enabled"] is False
+
+
+def test_model_changes_and_schedule():
+    notices = updater.model_changes(
+        {"models": {"a": {"repo": "x/1"}, "b": {"repo": "y"}}},
+        {"models": {"a": {"repo": "x/2"}, "c": {"repo": "z"}}})
+    kinds = {(n["model"], n["change"]) for n in notices}
+    assert kinds == {("a", "replaced"), ("b", "removed"), ("c", "added")}
+    assert updater.next_check_due(
+        {"auto_update": False}, 10 ** 10) == (False, None)
+    due, wait = updater.next_check_due(
+        {"auto_update": True, "update_interval_hours": 24,
+         "last_update_check": 0}, 90000)
+    assert due and wait == 0
+
+
+def test_update_preserves_user_data_and_removes_stale(tmp_path):
+    app = tmp_path / "AMVFX"
+    (app / ".venv").mkdir(parents=True)
+    (app / ".venv" / "keep.txt").write_text("venv")
+    (app / "models").mkdir()
+    (app / "models" / "keep.bin").write_text("model")
+    (app / "desktop").mkdir()
+    (app / "desktop" / "stale.js").write_text("old")
+    (app / "VERSION").write_text("0.29.0\n")
+    (app / "models.json").write_text(json.dumps(
+        {"models": {"depth": {"repo": "old/depth"}}}))
+    src = tmp_path / "AMVFX-main"
+    (src / "desktop").mkdir(parents=True)
+    (src / "desktop" / "main.js").write_text("new")
+    (src / "VERSION").write_text("0.30.0\n")
+    (src / "models.json").write_text(json.dumps(
+        {"models": {"depth": {"repo": "new/depth"}}}))
+    archive = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for root, _dirs, files in os.walk(src):
+            for fn in files:
+                full = os.path.join(root, fn)
+                z.write(full, os.path.relpath(full, tmp_path))
+    logs = []
+    version = updater.apply_update(str(app), source=str(archive),
+                                   log=logs.append)
+    assert version == "0.30.0"
+    assert (app / ".venv" / "keep.txt").exists()
+    assert (app / "models" / "keep.bin").exists()
+    assert (app / "desktop" / "main.js").read_text() == "new"
+    assert not (app / "desktop" / "stale.js").exists()
+    assert any("Model replaced" in line for line in logs)
+
+
+def test_api_status_settings_and_toggle(user_dir):
+    code, payload = desktop_api.handle("GET", "/api/status")
+    assert code == 200 and payload["presets"]
+    code, payload = desktop_api.handle(
+        "POST", "/api/settings", {"theme": "neon"})
+    assert payload["settings"]["theme"] == "neon"
+    code, payload = desktop_api.handle(
+        "POST", "/api/extension/toggle", {"id": "davinci",
+                                          "enabled": False})
+    davinci = [e for e in payload["extensions"]
+               if e["id"] == "davinci"][0]
+    assert davinci["enabled"] is False
+    code, _payload = desktop_api.handle("GET", "/api/nope")
+    assert code == 404
+
+
+def test_davinci_dry_run(tmp_path, capsys):
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location(
+        "amvfx_resolve", os.path.join(root, "DaVinci", "AMVFX_Resolve.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    job = tmp_path / "job"
+    (job / "source").mkdir(parents=True)
+    (job / "source" / "frame_0000.png").write_bytes(b"x")
+    (job / "relit").mkdir()
+    (job / "relit" / "frame_0000.png").write_bytes(b"x")
+    assert module.main(str(job)) == 0
+    out = capsys.readouterr().out
+    assert "source" in out and "relit" in out

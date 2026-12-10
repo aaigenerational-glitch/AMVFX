@@ -1,0 +1,9 @@
+{
+  "models": {
+    "depth": {"repo": "onnx-community/depth-anything-v2-small", "profile": "lite"},
+    "alpha": {"repo": "onnx-community/BiRefNet_512x512-ONNX", "profile": "lite"},
+    "alpha-quality": {"repo": "onnx-community/BiRefNet-ONNX", "profile": "gpu"},
+    "iid": {"repo": "prs-eth/marigold-iid-appearance-v1-1", "profile": "gpu"},
+    "normals": {"repo": "prs-eth/marigold-normals-v1-1", "profile": "gpu"}
+  }
+}

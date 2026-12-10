@@ -31,7 +31,16 @@ COMMITS_URL = (f"https://api.github.com/repos/{REPO}/commits"
 UPDATE_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
                 "requirements-lite.txt", "LICENSE", "README.md", "MODELS.md",
                 "VERSION", "AE", "Blender Export", "blender", "docs",
-                "examples", "tests", "installer"]
+                "examples", "tests", "installer", "desktop", "DaVinci",
+                "models.json"]
+# NEVER removed or overwritten by an update/install: the private venv,
+# downloaded models, and everything user-owned (settings, custom
+# presets, extensions, outputs). A model leaves the cache ONLY when a
+# new release's models.json marks it removed/replaced, and the user is
+# notified first (see model_changes).
+PRESERVE = [".venv", "models", ".git", "outputs"]
+USER_DATA_NOTE = ("settings, custom presets, extensions, models and "
+                  "the venv are preserved")
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
                                 "*.zip", ".DS_Store")
 TIMEOUT = 30
@@ -106,6 +115,52 @@ def recent_commits(limit=5):
     return commits
 
 
+def load_model_manifest(app_dir):
+    try:
+        with open(os.path.join(app_dir, "models.json")) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def model_changes(old_manifest, new_manifest):
+    """Diff two models.json manifests -> user-facing notices.
+
+    A model is only ever removed when the new manifest drops it or
+    marks it replaced; each such change becomes a notice so the user
+    is told before anything leaves their cache.
+    """
+    old = (old_manifest or {}).get("models", {})
+    new = (new_manifest or {}).get("models", {})
+    notices = []
+    for name, info in new.items():
+        if name not in old:
+            notices.append({"model": name, "change": "added",
+                            "detail": info.get("repo", "")})
+        elif old[name].get("repo") != info.get("repo"):
+            notices.append({"model": name, "change": "replaced",
+                            "detail": f"{old[name].get('repo')} -> "
+                                      f"{info.get('repo')}; the old "
+                                      "model will be removed"})
+    for name, info in old.items():
+        if name not in new:
+            notices.append({"model": name, "change": "removed",
+                            "detail": f"{info.get('repo', '')} is no "
+                                      "longer used and will be removed"})
+    return notices
+
+
+def next_check_due(settings, now):
+    """Auto-update schedule: (due: bool, seconds_until_due)."""
+    if not settings.get("auto_update", True):
+        return False, None
+    interval = max(1, int(settings.get("update_interval_hours", 24))) * 3600
+    last = float(settings.get("last_update_check") or 0)
+    due_at = last + interval
+    return now >= due_at, max(0, int(due_at - now))
+
+
 def check_for_update(app_dir):
     """Return {current, latest, update_available} or {error: ...}."""
     current = local_version(app_dir)
@@ -115,8 +170,20 @@ def check_for_update(app_dir):
         return {"current": current, "latest": None,
                 "update_available": False, "error": str(exc)}
     available = is_newer(latest, current)
+    changes = []
+    if available:
+        try:
+            remote_manifest = json.loads(_fetch(
+                f"https://raw.githubusercontent.com/{REPO}/{BRANCH}"
+                "/models.json").decode("utf-8", "replace"))
+            changes = model_changes(load_model_manifest(app_dir),
+                                    remote_manifest)
+        except Exception:
+            changes = []
     return {"current": current, "latest": latest,
             "update_available": available, "error": None,
+            "model_changes": changes,
+            "preserves": USER_DATA_NOTE,
             "recent_commits": recent_commits() if available else []}
 
 
@@ -143,6 +210,21 @@ def apply_update(app_dir, source=None, log=print):
             raise RuntimeError("Unexpected update archive layout.")
         src_root = os.path.join(work, roots[0])
         new_version = local_version(src_root)
+        for notice in model_changes(load_model_manifest(app_dir),
+                                    load_model_manifest(src_root)):
+            log(f"Model {notice['change']}: {notice['model']} - "
+                f"{notice['detail']}")
+        # Remove payload files the new release no longer ships, so the
+        # old version is fully replaced - but NEVER preserved/user data.
+        for item in UPDATE_ITEMS:
+            if item in PRESERVE:
+                continue
+            src = os.path.join(src_root, item)
+            dst = os.path.join(app_dir, item)
+            if not os.path.exists(src) and os.path.isdir(dst):
+                shutil.rmtree(dst)
+            elif not os.path.exists(src) and os.path.isfile(dst):
+                os.remove(dst)
         for item in UPDATE_ITEMS:
             src = os.path.join(src_root, item)
             dst = os.path.join(app_dir, item)

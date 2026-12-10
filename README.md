@@ -106,6 +106,21 @@ Alpha isolates the crowd from the stage, depth puts the crowd near and
 the stage far, and the normal + AO passes are derived from that depth —
 the same five passes the Blender add-on and the AE panels consume.
 
+## Desktop app (Electron)
+
+AMVFX is a real installed application, not a browser tab: a
+navigation-pane window (Home, Generate Passes, Anime Relight,
+Presets, Extensions, Updates, Customize — vertical pane or
+horizontal tabs) with themes, accent colours, animations and your
+own hero edit clip. Host extensions cover After Effects (ScriptUI +
+CEP), Blender, DaVinci Resolve and Fusion/Nuke EXR, and you can add
+your own via `~/.amvfx/extensions/*.json`. Auto-updates run on a
+schedule with notification + cancellable countdown; updates and the
+installer GUI replace only the app and extensions — models, venv,
+settings, customization and custom presets are preserved, and a
+model is removed only when a release replaces/retires it, with
+notice first. See `desktop/README.md`.
+
 ## Anime Relight — all passes, not depth alone
 
 Depth-map relighting (the workflow AMV tutorials show with tools like

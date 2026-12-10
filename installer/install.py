@@ -62,7 +62,13 @@ FULL_MODELS = LITE_MODELS + [
 PAYLOAD_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
                  "requirements-lite.txt", "LICENSE", "README.md", "MODELS.md",
                  "VERSION", "AE", "Blender Export",
-                 "blender", "docs", "examples", "tests", "installer"]
+                 "blender", "docs", "examples", "tests", "installer",
+                 "desktop", "DaVinci", "models.json"]
+# Install/update replaces ONLY the payload above. Preserved forever:
+# .venv, downloaded models, and ~/.amvfx (settings, customization,
+# custom presets, user extensions). A model is removed only when a
+# release's models.json replaces/retires it, with user notification
+# (amvfx.updater.model_changes).
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
                                 "*.zip", ".DS_Store")
 
@@ -320,6 +326,34 @@ def install_cep(target, dry):
             "see AE/README.md.")
 
 
+def detect_resolve_scripts_dir():
+    override = os.environ.get("AMVFX_RESOLVE_SCRIPTS_DIR")
+    if override:
+        return override
+    home = os.path.expanduser("~")
+    if IS_WIN:
+        return os.path.join(os.environ.get("APPDATA", ""),
+                            "Blackmagic Design", "DaVinci Resolve",
+                            "Support", "Fusion", "Scripts", "Utility")
+    if IS_MAC:
+        return os.path.join(home, "Library", "Application Support",
+                            "Blackmagic Design", "DaVinci Resolve",
+                            "Fusion", "Scripts", "Utility")
+    return os.path.join(home, ".local", "share", "DaVinciResolve",
+                        "Fusion", "Scripts", "Utility")
+
+
+def install_davinci(target, dry):
+    src = os.path.join(PAYLOAD, "DaVinci", "AMVFX_Resolve.py")
+    dst_dir = detect_resolve_scripts_dir()
+    dst = os.path.join(dst_dir, "AMVFX_Resolve.py")
+    log(f"DaVinci Resolve script -> {dst}")
+    if dry or not os.path.isfile(src):
+        return
+    os.makedirs(dst_dir, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
 def detect_desktop_dir():
     override = os.environ.get("AMVFX_DESKTOP_DIR")
     if override:
@@ -525,6 +559,7 @@ def do_install(state, dry=False, gui_log=None):
         install_ae_panel(target, dry)
     if state.get("cep"):
         install_cep(target, dry)
+    install_davinci(target, dry)
     if state.get("shortcut"):
         install_shortcut(target, dry)
     log(f"Finished. App: {target}")

@@ -1,0 +1,167 @@
+"""Local API sidecar for the AMVFX desktop (Electron) app.
+
+Stdlib-only HTTP server bound to 127.0.0.1. The Electron shell spawns
+``python -m amvfx.desktop_api --port 0`` and reads the chosen port from
+stdout ("AMVFX_API_PORT=<n>"). The renderer talks JSON to /api/* and
+loads job images through /file?path=... (restricted to image files).
+
+Endpoints:
+  GET  /api/status            version, settings, presets, extensions
+  POST /api/settings          save customization/update preferences
+  POST /api/generate          {input, profile, passes} -> job + previews
+  POST /api/preset-previews   {job_dir} -> presets on the user's clip
+  POST /api/relight           {job_dir, preset|settings} -> relit render
+  POST /api/custom-preset     {name, settings} / {name, delete:true}
+  POST /api/extension/toggle  {id, enabled}
+  GET  /api/update/check      manual update check (+ model changes)
+  POST /api/update/apply      apply update, preserving user data
+"""
+import argparse
+import json
+import mimetypes
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def status_payload():
+    from . import __version__, relight, settings as user_settings
+    return {
+        "version": __version__,
+        "app_dir": APP_DIR,
+        "settings": user_settings.load_settings(),
+        "presets": [{"id": n, "label": relight.preset_label(n)}
+                    for n in relight.preset_names()],
+        "custom_presets": list(user_settings.load_custom_presets()),
+        "extensions": user_settings.list_extensions(APP_DIR),
+    }
+
+
+def handle(method, path, body=None):
+    """Pure request handler (testable without a socket)."""
+    from . import relight, settings as user_settings, updater
+    body = body or {}
+    if method == "GET" and path == "/api/status":
+        return 200, status_payload()
+    if method == "POST" and path == "/api/settings":
+        return 200, {"settings": user_settings.save_settings(body)}
+    if method == "POST" and path == "/api/custom-preset":
+        if body.get("delete"):
+            presets = user_settings.delete_custom_preset(body["name"])
+        else:
+            presets = user_settings.save_custom_preset(
+                body["name"], body.get("settings") or {})
+        return 200, {"custom_presets": list(presets)}
+    if method == "POST" and path == "/api/extension/toggle":
+        user_settings.set_extension_enabled(body["id"],
+                                            body.get("enabled", True))
+        return 200, {"extensions": user_settings.list_extensions(APP_DIR)}
+    if method == "POST" and path == "/api/generate":
+        from .pipeline import run
+        src = body["input"]
+        out = body.get("out") or os.path.join(
+            os.path.dirname(os.path.abspath(src)),
+            os.path.splitext(os.path.basename(src))[0] + "_amvfx")
+        manifest = run(src, out, profile=body.get("profile", "lite"),
+                       passes=body.get("passes") or None,
+                       max_frames=48, max_width=1024)
+        settings = user_settings.load_settings()
+        settings["last_job_dir"] = out
+        user_settings.save_settings(settings)
+        return 200, {"job_dir": out, "manifest": manifest,
+                     "preset_previews": relight.preset_previews(out)}
+    if method == "POST" and path == "/api/preset-previews":
+        return 200, {"preset_previews":
+                     relight.preset_previews(body["job_dir"])}
+    if method == "POST" and path == "/api/relight":
+        settings = None
+        if body.get("settings"):
+            settings = relight.RelightSettings.from_dict(body["settings"])
+        record = relight.relight_job(body["job_dir"], settings=settings,
+                                     preset=body.get("preset"))
+        if body.get("save_custom_preset"):
+            user_settings.save_custom_preset(
+                body["save_custom_preset"], record["settings"])
+        return 200, record
+    if method == "GET" and path == "/api/update/check":
+        return 200, updater.check_for_update(APP_DIR)
+    if method == "POST" and path == "/api/update/apply":
+        info = updater.check_for_update(APP_DIR)
+        if info.get("error"):
+            return 502, info
+        if not info["update_available"]:
+            return 200, {"updated": False, **info}
+        new = updater.apply_update(APP_DIR, log=lambda m: None)
+        return 200, {"updated": True, "version": new,
+                     "model_changes": info.get("model_changes", [])}
+    return 404, {"error": f"no route {method} {path}"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _send_json(self, code, payload):
+        data = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/file":
+            return self._serve_file(parse_qs(parsed.query))
+        code, payload = handle("GET", parsed.path)
+        self._send_json(code, payload)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            return self._send_json(400, {"error": "bad JSON"})
+        try:
+            code, payload = handle("POST", parsed.path, body)
+        except Exception as exc:
+            code, payload = 500, {"error": str(exc)}
+        self._send_json(code, payload)
+
+    def _serve_file(self, query):
+        path = (query.get("path") or [""])[0]
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp",
+                       ".mp4", ".webm") or not os.path.isfile(path):
+            return self._send_json(404, {"error": "not found"})
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type",
+                         mimetypes.guess_type(path)[0]
+                         or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="amvfx-desktop-api")
+    ap.add_argument("--port", type=int, default=0)
+    args = ap.parse_args(argv)
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"AMVFX_API_PORT={server.server_address[1]}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
