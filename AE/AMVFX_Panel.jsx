@@ -257,6 +257,11 @@
         var rAo = relSlider("AO strength", 0, 1, 0.85);
         var rShadow = relSlider("Depth cast shadows", 0, 1, 0.45);
         var rLine = relSlider("Line-art preserve", 0, 1, 0.8);
+        var rContrast = relSlider("Look: contrast", 0.5, 2, 1.0);
+        var rGlow = relSlider("Look: glow", 0, 2, 0);
+        var rStyle = relPanel.add("dropdownlist", undefined,
+            ["anime", "realistic"]);
+        rStyle.selection = 0;
         relPreset.onChange = function () {
             var p = REL_PRESETS[relPreset.selection.text];
             if (!p) return;
@@ -287,7 +292,10 @@
                 ',"specular_strength":' + rSpec.value +
                 ',"ao_strength":' + rAo.value +
                 ',"shadow_strength":' + rShadow.value +
-                ',"lineart_preserve":' + rLine.value + '}';
+                ',"lineart_preserve":' + rLine.value +
+                ',"contrast":' + rContrast.value +
+                ',"glow_strength":' + rGlow.value +
+                ',"style":"' + rStyle.selection.text + '"}';
         }
         function writeRelightSettings(out) {
             var f = new File(out.fsName + "/relight_panel_settings.json");

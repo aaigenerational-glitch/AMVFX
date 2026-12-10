@@ -109,7 +109,9 @@ def relight_settings_from_controls(values):
      s.cel_softness, s.normal_strength, s.specular_strength,
      s.roughness_scale, s.ao_strength, s.rim_strength,
      s.shadow_strength, s.lineart_preserve,
-     s.fog_strength) = vals
+     s.fog_strength) = vals[:13]
+    if len(vals) > 13:  # Look tab + depth cleanup + style
+        s.contrast, s.glow_strength, s.depth_gamma, s.style = vals[13:17]
     s.cel_steps = int(s.cel_steps)
     return s
 
@@ -124,7 +126,8 @@ def relight_controls_from_settings(s):
                s.cel_steps, s.cel_softness, s.normal_strength,
                s.specular_strength, s.roughness_scale, s.ao_strength,
                s.rim_strength, s.shadow_strength, s.lineart_preserve,
-               s.fog_strength]
+               s.fog_strength, s.contrast, s.glow_strength,
+               s.depth_gamma, s.style]
     return values
 
 
@@ -396,6 +399,17 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
                     ("Depth fog", _defaults.fog_strength)):
                 relight_controls.append(gr.Slider(
                     0, 1, value=_val, step=0.05, label=_label))
+        with gr.Row():
+            relight_controls.append(gr.Slider(
+                0.5, 2, value=1.0, step=0.05, label="Look: contrast"))
+            relight_controls.append(gr.Slider(
+                0, 2, value=0.0, step=0.05, label="Look: glow"))
+            relight_controls.append(gr.Slider(
+                0.3, 2.5, value=1.0, step=0.05,
+                label="Depth cleanup gamma (Levels)"))
+            relight_controls.append(gr.Dropdown(
+                choices=["anime", "realistic"], value="anime",
+                label="Style (anime = cel bands + line art)"))
         relight_img = gr.Image(label="Relit preview")
         relight_zip = gr.File(label="Relit sequence (ZIP)")
         relight_note = gr.Textbox(label="Relight status",

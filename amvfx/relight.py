@@ -69,12 +69,17 @@ class Light:
     color: str = "#ffd9a8"
     intensity: float = 1.6
     wrap: float = 0.35          # wrapped diffuse: soft anime terminator
+    kind: str = "point"         # point | spot | rim (video light types)
+    x: float = 0.0              # drag-in-preview offset, plate units
+    y: float = 0.0
+    cone_angle: float = 45.0    # spot cone half-angle, degrees
+    cone_softness: float = 0.4
 
     def position(self):
         az, el = math.radians(self.azimuth), math.radians(self.elevation)
         d = max(float(self.distance), 0.05)
-        return np.array([math.sin(az) * math.cos(el) * d,
-                         math.sin(el) * d,
+        return np.array([math.sin(az) * math.cos(el) * d + self.x,
+                         math.sin(el) * d + self.y,
                          math.cos(az) * math.cos(el) * d], dtype=np.float32)
 
 
@@ -106,6 +111,13 @@ class RelightSettings:
     fog_color: str = "#1a2030"
     lineart_preserve: float = 0.8  # keep dark anime line art dark
     composite_alpha: bool = True   # relight subject, keep background plate
+    style: str = "anime"        # anime (cel bands, line art) | realistic
+    contrast: float = 1.0       # Look tab
+    glow_strength: float = 0.0  # Look tab bloom
+    glow_threshold: float = 0.6
+    depth_black: float = 0.0    # depth cleanup (Levels/Curves in video)
+    depth_white: float = 1.0
+    depth_gamma: float = 1.0
 
     def to_dict(self):
         return asdict(self)
@@ -297,6 +309,14 @@ def relight_frame(source, passes=None, settings=None,
         depth = np.full((h, w), 0.5, np.float32)
         derived.append("depth=flat (no depth pass)")
 
+    # depth cleanup: Levels black/white point + gamma, like the
+    # Curves/Levels pass editors put on a raw depth map before relight
+    span = max(float(settings.depth_white) - float(settings.depth_black),
+               1e-4)
+    depth = np.clip((depth - float(settings.depth_black)) / span, 0, 1)
+    if settings.depth_gamma != 1.0:
+        depth = depth ** float(settings.depth_gamma)
+
     if "normal" in passes:
         n = _as_rgb(passes["normal"], None) * 2.0 - 1.0
         used.append("normal")
@@ -377,13 +397,28 @@ def relight_frame(source, passes=None, settings=None,
         dist = np.linalg.norm(to_light, axis=2)
         ldir = to_light / (dist[..., None] + 1e-8)
         atten = 1.0 / (1.0 + (dist / max(float(light.radius), 0.05)) ** 2)
+        if light.kind == "spot":
+            # cone aimed at plate centre: fade outside cone_angle
+            axis = -lpos / (np.linalg.norm(lpos) + 1e-8)
+            cosang = np.sum(-ldir * axis, axis=2)
+            cos_inner = math.cos(math.radians(
+                max(light.cone_angle * (1 - light.cone_softness), 1)))
+            cos_outer = math.cos(math.radians(light.cone_angle))
+            atten = atten * _smoothstep(cos_outer, cos_inner, cosang)
+        elif light.kind == "rim":
+            # rim lights bite mainly at grazing view angles (edges)
+            atten = atten * (1.0 - ndv) ** 1.5
         shadow = _cast_shadow(depth, light, settings.shadow_strength)
         shadow_maps[light.name] = shadow
         ndl_raw = np.sum(n * ldir, axis=2)
         wrap = float(np.clip(light.wrap, 0.0, 1.0))
         wrapped = np.clip((ndl_raw + wrap) / (1.0 + wrap), 0.0, 1.0)
-        cel = _cel(wrapped, int(settings.cel_steps),
-                   settings.cel_softness)
+        cel_steps = int(settings.cel_steps)
+        if settings.style == "realistic":
+            cel_steps = 0
+        elif settings.style == "anime" and cel_steps == 0:
+            cel_steps = 3
+        cel = _cel(wrapped, cel_steps, settings.cel_softness)
         colour = _srgb_to_linear(np.array(hex_to_rgb(light.color),
                                            np.float32))
         energy = (colour * float(light.intensity)
@@ -430,6 +465,18 @@ def relight_frame(source, passes=None, settings=None,
         out_linear = out_linear * (1 - fog_f[..., None]) + fog * fog_f[..., None]
 
     out = _linear_to_srgb(out_linear)
+
+    if settings.contrast != 1.0:
+        out = np.clip((out - 0.5) * float(settings.contrast) + 0.5, 0, 1)
+    if settings.glow_strength > 0:
+        bright = np.clip(out - float(settings.glow_threshold), 0, None)
+        glow = bright
+        for _ in range(3):  # cheap bloom: repeated neighbour averaging
+            glow = (glow + np.stack(
+                [_shift(glow[..., c], 0, 4) + _shift(glow[..., c], 0, -4)
+                 + _shift(glow[..., c], 4, 0) + _shift(glow[..., c], -4, 0)
+                 for c in range(3)], axis=2)) / 5.0
+        out = np.clip(out + glow * float(settings.glow_strength), 0, 1)
 
     if settings.lineart_preserve > 0:
         lum = src.mean(axis=2)

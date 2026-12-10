@@ -129,7 +129,12 @@ python -m amvfx relight out/ --preset neon_night --set key.azimuth=290 --set cel
 python -m amvfx relight out/ --settings out/relight_settings.json
 ```
 
-Presets: Studio Anime, Sunset, Neon Night, Moonlight, Horror Red,
+Light types: point / spot (cone) / rim, each draggable by x/y offset
+plus azimuth/elevation/depth. Style: **Anime** (cel bands + line-art
+protection) or **Realistic** (smooth), Look contrast + glow, and depth
+cleanup Levels (black/white/gamma) — matching the tabs in the
+reference workflow, on top of the full pass set. Presets: Studio
+Anime, Sunset, Neon Night, Moonlight, Horror Red,
 Golden Hour. Key/fill/rim/back lights each have azimuth, elevation
 (negative = under-light), distance, falloff radius, colour, intensity
 and wrap; global controls cover ambient, exposure, cel steps/softness,

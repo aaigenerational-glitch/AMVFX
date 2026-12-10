@@ -60,7 +60,8 @@
         return [val("amvfxDir"), val("py"), val("src"), val("relPreset"),
                 val("relAz"), val("relEl"), val("relInt"), val("relCol"),
                 val("relCel"), val("relExp"), val("relSpec"),
-                val("relShadow")].join("|").replace(/"/g, '');
+                val("relShadow"), val("relContrast"), val("relGlow"),
+                val("relStyle")].join("|").replace(/"/g, '');
     }
     document.getElementById("relBuild").addEventListener("click", function () {
         if (!val("src")) { status("Pick a source file first."); return; }

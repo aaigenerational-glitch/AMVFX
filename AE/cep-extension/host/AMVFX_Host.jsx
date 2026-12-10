@@ -216,7 +216,10 @@ function amvfxRelightRender(args) {
               ' --set cel_steps=' + p[8] +
               ' --set exposure=' + p[9] +
               ' --set specular_strength=' + p[10] +
-              ' --set shadow_strength=' + p[11];
+              ' --set shadow_strength=' + p[11] +
+              ' --set contrast=' + (p[12] || 1) +
+              ' --set glow_strength=' + (p[13] || 0) +
+              ' --set style=' + (p[14] || "anime");
     var cmd = isWin
         ? 'cmd /c "cd /d ' + q(amvfxDir) + ' && ' + run + '"'
         : 'cd ' + q(amvfxDir) + ' && ' + run;

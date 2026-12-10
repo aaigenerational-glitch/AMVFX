@@ -63,6 +63,13 @@
     <div><label>Specular</label><input type="text" id="relSpec" value="1.0"></div>
     <div><label>Cast shadows</label><input type="text" id="relShadow" value="0.45"></div>
   </div>
+  <div class="row">
+    <div><label>Look: contrast</label><input type="text" id="relContrast" value="1.0"></div>
+    <div><label>Look: glow</label><input type="text" id="relGlow" value="0"></div>
+  </div>
+  <label>Style</label>
+  <select id="relStyle"><option value="anime">Anime (cel + line art)</option>
+  <option value="realistic">Realistic (smooth)</option></select>
   <button id="relBuild" class="secondary">3) Build Relight Comp (passes + controls)</button>
   <button id="relRender">4) Render Relight + Import</button>
   <div id="status">Runs your local AMVFX install; AE pauses while generating.</div>

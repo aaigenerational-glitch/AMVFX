@@ -136,3 +136,32 @@ def test_relight_job_folder(tmp_path):
     saved = json.loads((job / "relight_settings.json").read_text())
     assert saved["preset"] == "neon_night"
     assert "normal" in record["used_passes"]
+
+
+def test_video_features_spot_style_look_depth_levels():
+    # From the full AvoidAEP tutorial: point/spot/rim light types,
+    # drag position + depth, Shadows/Look tabs (contrast/glow),
+    # Realistic vs Anime style, depth Levels cleanup.
+    src, passes = sphere_passes()
+    spot = relight.RelightSettings()
+    spot.light("key").kind = "spot"
+    spot.light("key").cone_angle = 18
+    point = relight.RelightSettings()
+    assert not np.allclose(relight.relight_frame(src, passes, spot),
+                           relight.relight_frame(src, passes, point))
+    moved = relight.RelightSettings()
+    moved.light("key").x = -1.2
+    assert not np.allclose(relight.relight_frame(src, passes, moved),
+                           relight.relight_frame(src, passes, point))
+    realistic = relight.RelightSettings(style="realistic", cel_steps=4)
+    anime = relight.RelightSettings(style="anime", cel_steps=0)
+    assert not np.allclose(relight.relight_frame(src, passes, realistic),
+                           relight.relight_frame(src, passes, anime))
+    look = relight.RelightSettings(contrast=1.5, glow_strength=1.2,
+                                   glow_threshold=0.3)
+    out = relight.relight_frame(src, passes, look)
+    assert np.isfinite(out).all() and out.max() <= 1
+    levels = relight.RelightSettings(depth_black=0.2, depth_white=0.8,
+                                     depth_gamma=1.4)
+    assert not np.allclose(relight.relight_frame(src, passes, levels),
+                           relight.relight_frame(src, passes, point))
