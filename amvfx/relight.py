@@ -596,3 +596,48 @@ def apply_overrides(settings, overrides):
         else:
             raise ValueError(f"unknown relight setting {path!r}")
     return settings
+
+
+def preset_previews(job_dir, out_dir=None, max_width=384):
+    """Render EVERY preset on frame 1 of the user's own clip/job.
+
+    This is what the preset picker shows: not stock example images,
+    but exactly how THIS clip will look if that preset is pressed.
+    Writes <out>/preset_previews/<preset>.png and returns a list of
+    {"preset", "label", "path"} in preset_names() order.
+    """
+    from . import io_utils
+    out_dir = out_dir or job_dir
+    source = _read_pass_frames(job_dir, "source")
+    if not source:
+        raise RuntimeError(
+            f"no source/frame_*.png in {job_dir} - generate passes first")
+    passes = {}
+    for name in PASS_NAMES:
+        if name == "source":
+            continue
+        frames = _read_pass_frames(job_dir, name)
+        if frames:
+            passes[name] = frames[0]
+    src = source[0]
+    for name, arr in list(passes.items()):
+        if arr.shape[:2] != src.shape[:2]:
+            import cv2
+            passes[name] = cv2.resize(arr, (src.shape[1], src.shape[0]))
+    preview_dir = os.path.join(out_dir, "preset_previews")
+    os.makedirs(preview_dir, exist_ok=True)
+    results = []
+    for name in preset_names():
+        img = relight_frame(src, passes, preset_settings(name))
+        if max_width and img.shape[1] > max_width:
+            import cv2
+            scale = max_width / img.shape[1]
+            img = cv2.resize(img, (max_width,
+                                   max(1, int(img.shape[0] * scale))))
+        path = os.path.join(preview_dir, f"{name}.png")
+        io_utils.save_png(path, img)
+        results.append({"preset": name, "label": preset_label(name),
+                        "path": path})
+    with open(os.path.join(preview_dir, "preset_previews.json"), "w") as f:
+        json.dump(results, f, indent=2)
+    return results

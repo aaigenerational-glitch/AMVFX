@@ -25,11 +25,19 @@ def relight_main(argv):
     ap.add_argument("--settings", default="",
                     help="relight_settings.json (or bare settings dict) "
                          "exported by the app / AE panel")
+    ap.add_argument("--preset-previews", action="store_true",
+                    help="render every preset on frame 1 of this clip "
+                         "(preset picker thumbnails) and exit")
     ap.add_argument("--set", action="append", default=[], dest="overrides",
                     metavar="NAME=VALUE",
                     help="override, e.g. --set key.azimuth=290 "
                          "--set cel_steps=3 (repeatable)")
     args = ap.parse_args(argv)
+    if args.preset_previews:
+        previews = relight.preset_previews(
+            args.job_dir, out_dir=args.out or None)
+        print(json.dumps(previews, indent=2))
+        return 0
     settings = (relight.preset_settings(args.preset) if args.preset
                 else relight.RelightSettings())
     if args.settings:

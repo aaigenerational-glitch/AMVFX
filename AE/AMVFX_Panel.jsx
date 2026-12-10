@@ -338,6 +338,48 @@
             sliderCtl("Line-art Preserve", rLine.value);
             return ctrl;
         }
+        var btnRelPreviews = relPanel.add("button", undefined,
+            "Preview presets on my clip (grid comp)");
+        btnRelPreviews.onClick = function () {
+            var out = outFolder();
+            if (!out.exists) { alert("Generate passes first."); return; }
+            var run = q(pyCmd.text) + ' -m amvfx relight ' +
+                      q(out.fsName) + ' --preset-previews';
+            var cmd = isWin
+                ? 'cmd /c "cd /d ' + q(amvfxDir.text) + ' && ' + run + '"'
+                : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            status.text = "Rendering preset previews on your clip...";
+            pal.update();
+            system.callSystem(cmd);
+            var names = ["studio_anime","sunset","neon_night",
+                         "moonlight","horror_red","golden_hour"];
+            app.beginUndoGroup("AMVFX: preset previews");
+            var items = [];
+            for (var i = 0; i < names.length; i++) {
+                var f = new File(out.fsName + "/preset_previews/" +
+                                 names[i] + ".png");
+                if (!f.exists) continue;
+                var item = app.project.importFile(new ImportOptions(f));
+                item.name = "AMVFX_preset_" + names[i];
+                items.push(item);
+            }
+            if (items.length) {
+                var w = items[0].width, h = items[0].height;
+                var comp = app.project.items.addComp(
+                    "AMVFX_Preset_Previews", w * 3, h * 2, 1, 1, 30);
+                for (var j = 0; j < items.length; j++) {
+                    var layer = comp.layers.add(items[j]);
+                    layer.property("Position").setValue([
+                        w * (j % 3) + w / 2,
+                        h * Math.floor(j / 3) + h / 2]);
+                }
+                status.text = "Preset previews built from your clip: " +
+                    comp.name + " (pick one, set it in the dropdown)";
+            } else {
+                status.text = "Preset previews failed - check output.";
+            }
+            app.endUndoGroup();
+        };
         var btnRelBuild = relPanel.add("button", undefined,
             "3) Build Relight Comp (passes + controls)");
         var btnRelRender = relPanel.add("button", undefined,

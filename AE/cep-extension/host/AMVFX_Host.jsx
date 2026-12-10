@@ -243,3 +243,22 @@ function amvfxRelightRender(args) {
     app.endUndoGroup();
     return "OK:relit " + files.length + " frame(s) with all passes";
 }
+
+/* Render every preset on frame 1 of the selected clip (preset picker
+ * thumbnails on the user's own footage, not stock images).
+ * args: amvfxDir|python|src  ->  "OK:<preset_previews folder>" */
+function amvfxPresetPreviews(args) {
+    var p = args.split("|");
+    var out = amvfxOutFolder(p[2]);
+    if (!out.exists) return "ERROR:generate passes first";
+    var isWin = ($.os.indexOf("Windows") !== -1);
+    var run = q(p[1]) + ' -m amvfx relight ' + q(out.fsName) +
+              ' --preset-previews';
+    var cmd = isWin
+        ? 'cmd /c "cd /d ' + q(p[0]) + ' && ' + run + '"'
+        : 'cd ' + q(p[0]) + ' && ' + run;
+    system.callSystem(cmd);
+    var dir = new Folder(out.fsName + "/preset_previews");
+    return dir.exists ? "OK:" + dir.fsName
+                      : "ERROR:preset previews failed";
+}

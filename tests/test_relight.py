@@ -165,3 +165,22 @@ def test_video_features_spot_style_look_depth_levels():
                                      depth_gamma=1.4)
     assert not np.allclose(relight.relight_frame(src, passes, levels),
                            relight.relight_frame(src, passes, point))
+
+
+def test_preset_previews_render_on_users_clip(tmp_path):
+    from amvfx import io_utils
+    src, passes = sphere_passes(48)
+    job = tmp_path / "job"
+    io_utils.save_png(str(job / "source" / "frame_0000.png"), src)
+    for name, arr in passes.items():
+        io_utils.save_png(str(job / name / "frame_0000.png"), arr)
+    previews = relight.preset_previews(str(job))
+    assert [p["preset"] for p in previews] == relight.preset_names()
+    for item in previews:
+        assert item["label"]
+        import os
+        assert os.path.exists(item["path"])
+    # previews actually differ per preset (not stock images)
+    import cv2
+    imgs = [cv2.imread(p["path"]).astype(float) for p in previews]
+    assert abs(imgs[0].mean() - imgs[2].mean()) > 1.0

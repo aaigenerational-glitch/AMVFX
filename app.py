@@ -82,7 +82,8 @@ def process(file_obj, profile, passes, alpha_source, key_color,
     # Full-size viewer defaults to the first pass; clicking a thumbnail
     # below swaps it (see gallery.select handler).
     zoom_path, zoom_label = preview.select_preview(previews, 0)
-    return previews, zoom_path, zoom_label, zip_path, note, history_md, out_dir
+    return (previews, zoom_path, zoom_label, zip_path, note, history_md,
+            out_dir, relight_preset_gallery(out_dir))
 
 
 # ---------------- Anime Relight: all-passes shading ----------------
@@ -129,6 +130,19 @@ def relight_controls_from_settings(s):
                s.fog_strength, s.contrast, s.glow_strength,
                s.depth_gamma, s.style]
     return values
+
+
+def relight_preset_gallery(job_dir):
+    """Preset thumbnails rendered on the user's OWN clip (frame 1),
+    so the picker previews exactly how this clip will look."""
+    from amvfx import relight
+    if not job_dir or not os.path.isdir(job_dir):
+        return []
+    try:
+        previews = relight.preset_previews(job_dir)
+    except Exception:
+        return []
+    return [(item["path"], item["label"]) for item in previews]
 
 
 def relight_preview(job_dir, *values):
@@ -354,6 +368,14 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
             relight_preview_btn = gr.Button("Preview relight (frame 1)",
                                             variant="primary")
             relight_render_btn = gr.Button("Render relight sequence")
+        gr.Markdown("**Presets on YOUR clip** - each thumbnail is this "
+                    "clip's first frame relit with that preset. Click "
+                    "one to apply it.")
+        relight_preset_gallery_ui = gr.Gallery(
+            label="Preset previews (your clip, frame 1)", columns=3,
+            allow_preview=False)
+        relight_gallery_btn = gr.Button(
+            "Refresh preset previews on my clip")
         _defaults = _relight.preset_settings("studio_anime")
         relight_controls = []
         for _name in RELIGHT_LIGHTS:
@@ -421,6 +443,24 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
 
         relight_preset.change(_apply_preset, [relight_preset],
                               relight_controls)
+        relight_gallery_btn.click(
+            relight_preset_gallery, [relight_dir],
+            [relight_preset_gallery_ui])
+
+        def _pick_preset_preview(job_dir, evt: gr.SelectData):
+            names = _relight.preset_names()
+            name = names[min(evt.index, len(names) - 1)]
+            settings = _relight.preset_settings(name)
+            values = relight_controls_from_settings(settings)
+            img, note = relight_preview(job_dir, *values)
+            return [name] + values + [img, f"Preset applied: "
+                                      f"{_relight.preset_label(name)}. "
+                                      + note]
+
+        relight_preset_gallery_ui.select(
+            _pick_preset_preview, [relight_dir],
+            [relight_preset] + relight_controls
+            + [relight_img, relight_note])
         relight_preview_btn.click(
             relight_preview, [relight_dir] + relight_controls,
             [relight_img, relight_note])
@@ -430,7 +470,7 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
 
     btn.click(process, [inp, profile, passes, alpha_source, key_color],
               [gallery, zoom, zoom_name, zip_out, note_out, history_md,
-               relight_dir])
+               relight_dir, relight_preset_gallery_ui])
 
     # ---------------- Updates: check + install in place ----------------
     APP_DIR = os.path.dirname(os.path.abspath(__file__))

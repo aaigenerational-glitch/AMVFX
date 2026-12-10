@@ -123,6 +123,7 @@ pass it generates (`amvfx/relight.py`, pure numpy):
   background plate; **source** → dark line art stays dark
 
 ```bash
+python -m amvfx relight out/ --preset-previews  # every preset on YOUR clip frame 1
 python -m amvfx relight out/ --preset sunset
 python -m amvfx relight out/ --preset neon_night --set key.azimuth=290 --set cel_steps=3
 # settings exported by the app / AE panel:
@@ -142,8 +143,10 @@ normal/specular/roughness/metallic/AO/rim/shadow/fog/line-art. Output:
 `relit/frame_%04d.png` (+ `relit.mp4`) and `relight_settings.json`
 recording exactly which passes were used vs derived — a lite job still
 relights (missing PBR passes degrade with provenance), a gpu job gets
-the full treatment. The same settings live in the web app's **Anime
-Relight** panel and in both After Effects panels (build a relight comp
+the full treatment. The preset picker renders every preset on **your own clip's** first
+frame (app gallery + AE panels), so thumbnails preview exactly how
+this clip will look - no stock example images. The same settings live
+in the web app's **Anime Relight** panel and in both After Effects panels (build a relight comp
 with a controls null, or render + import the relit sequence).
 
 ## Web app

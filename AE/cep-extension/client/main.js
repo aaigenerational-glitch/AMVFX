@@ -75,4 +75,31 @@
         cs.evalScript('amvfxRelightRender("' + relightArgs() + '")',
             function (res) { status(res); });
     });
+    document.getElementById("relPreviews").addEventListener("click", function () {
+        if (!val("src")) { status("Pick a source file first."); return; }
+        status("Rendering preset previews on your clip...");
+        var args = [val("amvfxDir"), val("py"), val("src")].join("|")
+            .replace(/"/g, '');
+        cs.evalScript('amvfxPresetPreviews("' + args + '")', function (res) {
+            if (res.indexOf("OK:") !== 0) { status(res); return; }
+            var folder = res.slice(3).replace(/\\/g, "/");
+            var presets = ["studio_anime", "sunset", "neon_night",
+                           "moonlight", "horror_red", "golden_hour"];
+            var box = document.getElementById("relThumbs");
+            box.innerHTML = "";
+            presets.forEach(function (name) {
+                var img = document.createElement("img");
+                img.src = "file:///" + folder + "/" + name + ".png";
+                img.title = name;
+                img.style.width = "100%";
+                img.style.cursor = "pointer";
+                img.addEventListener("click", function () {
+                    document.getElementById("relPreset").value = name;
+                    status("Preset applied: " + name);
+                });
+                box.appendChild(img);
+            });
+            status("Preset previews on your clip - click one to apply.");
+        });
+    });
 })();
