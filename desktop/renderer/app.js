@@ -461,8 +461,8 @@ class Player {
     $(this.pre + "-empty").hidden = true;
     this.video.src = await fileUrl(path);
     this.video.playbackRate = this.speed;
-    this.video.play().catch(() => {});
-    this.setPlaying(true);
+    this.video.play().then(() => this.setPlaying(true))
+      .catch(() => this.setPlaying(false));
   }
   async loadSequence(frames, fps) {
     this.mode = "sequence"; this.frames = frames || [];
@@ -511,17 +511,35 @@ class Player {
   }
   toggle() {
     if (this.playing) { this.pause(); return; }
-    if (this.mode === "video") this.video.play().catch(() => {});
-    else if (this.mode === "sequence") this.playSeq();
-    else return;
+    if (this.mode === "video") {
+      this.video.play().then(() => this.setPlaying(true))
+        .catch(() => this.setPlaying(false));
+      return;
+    }
+    if (this.mode !== "sequence") return;
+    this.playSeq();
     this.setPlaying(true);
+  }
+  toggleMute() {
+    this.video.muted = !this.video.muted;
+    $(this.pre + "-mute").textContent = this.video.muted ? "🔇" : "🔊";
+  }
+  toggleLoop() {
+    const box = $(this.pre + "-loop");
+    box.checked = !box.checked;
+  }
+  fullscreen() {
+    const el = $(this.pre + "-player");
+    if (el.requestFullscreen) el.requestFullscreen();
   }
   step(delta) {
     this.pause();
     if (this.mode === "sequence") this.showFrame(this.frame + delta);
     else if (this.mode === "video") {
-      this.video.currentTime = Math.max(0,
-        this.video.currentTime + delta / this.fps);
+      const dur = isFinite(this.video.duration)
+        ? this.video.duration : Infinity;
+      this.video.currentTime = Math.min(dur, Math.max(0,
+        this.video.currentTime + delta / this.fps));
     }
   }
 }
@@ -578,8 +596,12 @@ function previewChosenClip(path) {
 }
 $("gen-input").addEventListener("change", () =>
   previewChosenClip($("gen-input").value));
-$("gen-input").addEventListener("input", () =>
-  previewChosenClip($("gen-input").value));
+let genInputTimer = null;
+$("gen-input").addEventListener("input", () => {
+  clearTimeout(genInputTimer);
+  genInputTimer = setTimeout(() =>
+    previewChosenClip($("gen-input").value), 600);
+});
 const genStage = $("gen-player");
 genStage.addEventListener("dragover", (e) => e.preventDefault());
 genStage.addEventListener("drop", (e) => {
@@ -594,12 +616,40 @@ genPlayer.video.addEventListener("error", () => {
     "Generation still works; try MP4/H.264 for preview.";
 });
 
+// Player keyboard shortcuts: Space play/pause, arrows step a frame,
+// Shift+arrows step 10, M mute, L loop, F fullscreen, Home/End ends.
+// Ignored while typing in a field; applies to the visible section.
+document.addEventListener("keydown", (e) => {
+  const tag = (e.target && e.target.tagName) || "";
+  if (/INPUT|TEXTAREA|SELECT/.test(tag) || e.metaKey || e.ctrlKey ||
+      e.altKey) return;
+  const active = document.querySelector(".section.active");
+  const player = !active ? null
+    : active.id === "section-generate" ? genPlayer
+    : active.id === "section-relight" ? relPlayer : null;
+  if (!player || player.mode === "none") return;
+  const stepN = e.shiftKey ? 10 : 1;
+  if (e.code === "Space") { e.preventDefault(); player.toggle(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); player.step(-stepN); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); player.step(stepN); }
+  else if (e.key === "Home") { e.preventDefault(); player.step(-1e9); }
+  else if (e.key === "End") { e.preventDefault(); player.step(1e9); }
+  else if (e.key === "m" || e.key === "M") player.toggleMute();
+  else if (e.key === "l" || e.key === "L") player.toggleLoop();
+  else if (e.key === "f" || e.key === "F") player.fullscreen();
+});
+
 // ---- model library ----
 function renderModels() {
-  const models = state.models || [];
+  const all = state.models || [];
+  const q = (($("models-filter") || {}).value || "").toLowerCase();
+  const models = q ? all.filter((m) =>
+    (m.name + " " + m.pass + " " + m.repo + " " + m.license)
+      .toLowerCase().includes(q)) : all;
   const missingDeps = state.gpu_deps_missing || [];
   $("models-status").textContent =
-    `${models.filter((m) => m.installed).length}/${models.length} models installed` +
+    `${all.filter((m) => m.installed).length}/${all.length} models installed` +
+    (q ? ` · showing ${models.length} matching "${q}"` : "") +
     (missingDeps.length
       ? ` · GPU deps missing (${missingDeps.join(", ")}) — GPU generate installs them automatically`
       : " · GPU deps ready");
@@ -617,6 +667,7 @@ function renderModels() {
     }));
 }
 $("models-refresh").addEventListener("click", refreshStatus);
+$("models-filter").addEventListener("input", renderModels);
 $("models-install-lite").addEventListener("click", async () => {
   await runJob("install-profile", { profile: "lite" }, "models-progress")
     .catch((e) => alert(e.message));

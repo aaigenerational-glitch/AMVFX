@@ -52,6 +52,12 @@ def start_job(kind, body):
            "error": None}
     with _JOBS_LOCK:
         JOBS[job_id] = job
+        # Bound the registry: a long session must not leak every job
+        # (results can hold full manifests). Keep the newest 50.
+        finished = [k for k, v in JOBS.items()
+                    if v["status"] in ("done", "error")]
+        for k in finished[:-50]:
+            del JOBS[k]
 
     def progress(message, fraction=None):
         with _JOBS_LOCK:
@@ -161,8 +167,13 @@ def status_payload():
     }
 
 
+_PASS_NAME_OK = __import__("re").compile(r"^[A-Za-z0-9_-]+$")
+
+
 def job_frames(job_dir, pass_name="source"):
     import glob
+    if not _PASS_NAME_OK.match(str(pass_name)):
+        raise ValueError(f"bad pass name {pass_name!r}")
     frames = sorted(glob.glob(os.path.join(
         job_dir, pass_name, "frame_*.png")))
     fps = 24.0
@@ -315,14 +326,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/file":
-            return self._serve_file(parse_qs(parsed.query))
-        code, payload = handle("GET", self.path)
+        try:
+            if parsed.path == "/file":
+                return self._serve_file(parse_qs(parsed.query))
+            code, payload = handle("GET", self.path)
+        except Exception as exc:  # never drop the connection silently
+            code, payload = 500, {"error": str(exc)}
         self._send_json(code, payload)
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send_json(400, {"error": "bad Content-Length"})
+        if length < 0 or length > 4 * 1024 * 1024:
+            return self._send_json(413, {"error": "request too large"})
         raw = self.rfile.read(length) if length else b"{}"
         try:
             body = json.loads(raw or b"{}")
@@ -363,9 +382,13 @@ class Handler(BaseHTTPRequestHandler):
                     start = int(first)
                     end = int(last) if last else size - 1
                 elif last:  # suffix range
+                    if int(last) <= 0:
+                        raise ValueError
                     start = max(0, size - int(last))
+                else:
+                    raise ValueError
                 end = min(end, size - 1)
-                if start > end:
+                if start < 0 or start > end or start >= size:
                     raise ValueError
                 status = 206
             except ValueError:

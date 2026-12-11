@@ -120,8 +120,8 @@
           <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0">
           <div class="player-controls">
             <button id="gen-play" title="Play/Pause (Space)">▶</button>
-            <button id="gen-prev" title="Previous frame">⏮</button>
-            <button id="gen-next" title="Next frame">⏭</button>
+            <button id="gen-prev" title="Previous frame (←, Shift = 10)">⏮</button>
+            <button id="gen-next" title="Next frame (→, Shift = 10)">⏭</button>
             <span class="player-time" id="gen-time">0:00.00 / 0:00.00 · frame 0</span>
             <select id="gen-speed" title="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
@@ -129,8 +129,8 @@
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="gen-loop" checked> Loop</label>
-            <button id="gen-mute" title="Mute">🔊</button>
-            <button id="gen-full" title="Fullscreen">⛶</button>
+            <button id="gen-mute" title="Mute (M)">🔊</button>
+            <button id="gen-full" title="Fullscreen (F)">⛶</button>
           </div>
         </div>
         <label>Profile</label>
@@ -189,8 +189,8 @@
           <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0">
           <div class="player-controls">
             <button id="rel-play" title="Play/Pause (Space)">▶</button>
-            <button id="rel-prev" title="Previous frame">⏮</button>
-            <button id="rel-next" title="Next frame">⏭</button>
+            <button id="rel-prev" title="Previous frame (←, Shift = 10)">⏮</button>
+            <button id="rel-next" title="Next frame (→, Shift = 10)">⏭</button>
             <span class="player-time" id="rel-time">0:00.00 / 0:00.00 · frame 0</span>
             <select id="rel-speed" title="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
@@ -198,8 +198,8 @@
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="rel-loop" checked> Loop</label>
-            <button id="rel-mute" title="Mute">🔊</button>
-            <button id="rel-full" title="Fullscreen">⛶</button>
+            <button id="rel-mute" title="Mute (M)">🔊</button>
+            <button id="rel-full" title="Fullscreen (F)">⛶</button>
           </div>
         </div>
         <label class="check"><input type="checkbox" id="rel-live" checked>
@@ -249,6 +249,7 @@
         <button class="primary" id="models-install-lite">Install Lite models</button>
         <button id="models-install-gpu">Install GPU models + deps</button>
         <button id="models-refresh">Refresh</button>
+        <input id="models-filter" placeholder="Filter models (pass, licence, repo…)">
       </div>
       <div class="progress" id="models-progress" hidden>
         <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>

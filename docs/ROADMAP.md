@@ -204,6 +204,14 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-12-10 (v0.35.0, 5-min loop bundle 1)** - API robustness
+  (GET JSON errors, body/Range guards, bounded job registry,
+  pass-name traversal blocked), player keyboard shortcuts wired
+  (Space/arrows/Home/End/M/L/F) + typed-path preview debounce +
+  honest play state, Models library +5 licence-verified entries
+  (DA3 Small/Mono Apache-2.0, Lotus depth/normal Apache-2.0,
+  BEN2 MIT; CC-BY-NC DA3 Large/Giant + BEN3 excluded) + filter box.
+
 - **2026-12-10 (v0.33.0, evening bundle)** - **Small-size icon,
   motion customization, Fusion/Nuke layouts**: icon sizes <=48px
   now use a simplified flat mark (`desktop/assets/icon-small.svg`,

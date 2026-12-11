@@ -290,3 +290,46 @@ def test_range_streaming_headers():
     source = inspect.getsource(desktop_api.Handler._serve_file)
     assert "Accept-Ranges" in source and "206" in source
     assert ".mkv" in source and ".mov" in source
+
+
+def test_api_robustness_and_job_pruning(user_dir, tmp_path):
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        desktop_api.job_frames(str(tmp_path), "../etc")
+    assert desktop_api.job_frames(str(tmp_path), "depth")["count"] == 0
+    # finished-job registry is bounded
+    desktop_api.JOBS.clear()
+    for i in range(60):
+        desktop_api.JOBS[f"old{i}"] = {"id": f"old{i}", "kind": "x",
+                                       "status": "done", "percent": 100,
+                                       "stage": "Done", "result": None,
+                                       "error": None}
+    desktop_api.start_job("bogus-kind", {})
+    assert len([j for j in desktop_api.JOBS.values()
+                if j["status"] in ("done", "error")]) <= 51
+    desktop_api.JOBS.clear()
+
+
+def test_model_catalog_expansion_verified():
+    from amvfx import models_library
+    by_id = {e["id"]: e for e in models_library.CATALOG}
+    for mid, repo in [("depth-da3-small", "depth-anything/DA3-SMALL"),
+                      ("depth-da3-mono", "depth-anything/DA3MONO-LARGE"),
+                      ("lotus-depth", "jingheya/lotus-depth-d-v1-1"),
+                      ("lotus-normal", "jingheya/lotus-normal-d-v1-1"),
+                      ("alpha-ben2", "PramaLLC/BEN2")]:
+        assert by_id[mid]["repo"] == repo
+        assert by_id[mid]["wired"] is False  # discoverable, not wired
+        assert "NC" not in by_id[mid]["license"]
+    repos = [e["repo"] for e in models_library.CATALOG]
+    assert len(repos) == len(set(repos))
+
+
+def test_player_shortcuts_wired():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js = open(os.path.join(root, "desktop/renderer/app.js")).read()
+    assert 'document.addEventListener("keydown"' in js
+    assert 'e.code === "Space"' in js
+    assert "genInputTimer" in js  # typed-path preview is debounced
+    html = open(os.path.join(root, "desktop/renderer/index.html")).read()
+    assert 'id="models-filter"' in html

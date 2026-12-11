@@ -28,6 +28,9 @@ recording exactly which model (or derivation) produced each pass.
 | NormalCrafter | Temporally consistent video normals | Check license |
 | MatAnyone 2 | Memory-propagated video matting (Beeble itself licenses this model for its Background Remover) | NTU S-Lab License 1.0 — non-commercial free, commercial use needs author permission (verified 2026-11-18). **Not a default/commercial-safe alpha backend**; research-only, opt-in non-commercial experiment at most |
 | RGB↔X (`zheng95z/rgb-to-x`) | Alternative albedo/roughness/metallic/normals estimator, interior scenes | Check repo license |
+| Depth Anything 3 Small / Mono Large (`depth-anything/DA3-SMALL`, `DA3MONO-LARGE`) | Newer depth generation, in Models library (not wired) | Apache-2.0 ✅ verified 2026-12-10 (DA3 Large/Giant are CC-BY-NC — excluded) |
+| Lotus Depth/Normal D v1.1 (`jingheya/lotus-*-d-v1-1`) | Diffusion dense depth + aligned normals, in Models library (not wired) | Apache-2.0 ✅ verified 2026-12-10 |
+| BEN2 Base (`PramaLLC/BEN2`) | Confidence-guided hair matting, in Models library (not wired) | MIT (base) ✅ verified 2026-12-10; BEN3 skipped (DINOv3-derived weights) |
 | BRIA RMBG-2.0 | Strong alpha model | ❌ CC-BY-NC for open weights — **not used** |
 
 ## Why two profiles?

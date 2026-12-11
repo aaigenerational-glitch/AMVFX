@@ -2,6 +2,12 @@
 
 Every version from the original release to the latest. The app shows the newest entry under Updates > Latest Update and the full archive under Updates > Archive.
 
+## v0.35.0 — 2026-12-10
+
+- bug fixes: API GET errors return JSON instead of dropping the connection; bad/oversized request bodies rejected; invalid Range requests (negative, zero-suffix, past EOF) return 416; finished-job registry bounded so long sessions do not leak; pass-name path traversal in job-frames blocked
+- player: keyboard shortcuts actually wired (Space was promised in tooltips but did nothing) — Space play/pause, arrows step a frame, Shift+arrows 10 frames, Home/End, M mute, L loop, F fullscreen, ignored while typing; typed clip paths preview after a pause instead of reloading the video on every keystroke; play button reflects real playback state when play() is rejected
+- Models page: 5 verified additions (Depth Anything 3 Small + Mono Large Apache-2.0, Lotus Depth/Normal D v1.1 Apache-2.0, BEN2 Base MIT — licences/repos checked 2026-12-10; DA3 Large/Giant CC-BY-NC and BEN3 DINOv3 terms deliberately excluded), discovery terms updated, filter box for the library
+
 ## v0.34.0 — 2026-12-10
 
 - fixed preview player: HTTP Range streaming so uploaded clips actually play and seek, drag-and-drop clip onto the player, codec error message that says the fix
