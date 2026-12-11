@@ -44,18 +44,27 @@ def hex_to_rgb(value):
     if isinstance(value, (list, tuple)):
         if len(value) != 3:
             raise ValueError(f"colour needs 3 channels, got {value!r}")
-        return tuple(float(np.clip(c, 0.0, 1.0)) for c in value)
+        out = tuple(float(c) for c in value)
+        if not all(math.isfinite(c) for c in out):
+            raise ValueError(f"colour channels must be finite, got {value!r}")
+        return tuple(float(np.clip(c, 0.0, 1.0)) for c in out)
     s = str(value).strip().lstrip("#")
     if len(s) == 3:
         s = "".join(c * 2 for c in s)
     if len(s) != 6:
         raise ValueError(f"bad hex colour: {value!r}")
-    return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        raise ValueError(f"bad hex colour: {value!r}") from None
 
 
 def rgb_to_hex(rgb):
+    vals = tuple(float(c) for c in rgb)
+    if len(vals) != 3 or not all(math.isfinite(c) for c in vals):
+        raise ValueError(f"colour needs 3 finite channels, got {rgb!r}")
     return "#" + "".join(f"{int(round(np.clip(c, 0, 1) * 255)):02x}"
-                         for c in rgb)
+                         for c in vals)
 
 
 @dataclass
@@ -118,31 +127,49 @@ class RelightSettings:
     depth_black: float = 0.0    # depth cleanup (Levels/Curves in video)
     depth_white: float = 1.0
     depth_gamma: float = 1.0
+    # Keyframed lights over time (start -> optional mid -> end): {"easing": "linear"|"smooth",
+    # "end": {"key": {azimuth/elevation/intensity/color/...},
+    #         "exposure": ..}} — start = the settings above, end is
+    # reached on the last frame; azimuth takes the shortest arc.
+    animation: dict = field(default_factory=dict)
 
     def to_dict(self):
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data):
-        data = dict(data or {})
+        """Build settings from imported JSON, sanitising every field:
+        junk/non-finite numbers, bad colours, unknown styles/kinds fall
+        back to defaults instead of crashing or poisoning the render,
+        and the four canonical lights are always present."""
+        data = dict(data or {}) if isinstance(data, dict) else {}
+        defaults = cls()
         lights = []
         for item in data.pop("lights", []) or []:
-            lights.append(Light(**{k: v for k, v in item.items()
-                                   if k in Light.__dataclass_fields__}))
+            if isinstance(item, dict):
+                lights.append(_clean_light(item))
         named = {}
         for lname in ("key", "fill", "rim", "back"):
             if isinstance(data.get(lname), dict):
                 named[lname] = data.pop(lname)
         known = {k: v for k, v in data.items()
                  if k in cls.__dataclass_fields__ and k != "lights"}
-        out = cls(**known)
+        out = cls()
+        for k, v in known.items():
+            if k == "animation":
+                continue
+            setattr(out, k, _clean_setting(k, v, getattr(defaults, k)))
         if lights:
-            out.lights = lights
+            seen = {l.name for l in lights}
+            out.lights = lights + [l for l in defaults.lights
+                                   if l.name not in seen]
         for lname, fields in named.items():
             light = out.light(lname)
             for k, v in fields.items():
                 if k in Light.__dataclass_fields__ and k != "name":
-                    setattr(light, k, v)
+                    setattr(light, k, _clean_light_field(k, v,
+                                                        getattr(light, k)))
+        out.animation = clean_animation(known.get("animation"))
         return out
 
     def light(self, name):
@@ -150,6 +177,204 @@ class RelightSettings:
             if item.name == name:
                 return item
         raise KeyError(f"no light named {name!r}")
+
+
+_LIGHT_NUMERIC = ("azimuth", "elevation", "distance", "radius",
+                  "intensity", "wrap", "x", "y", "cone_angle",
+                  "cone_softness")
+_SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
+                    "normal_strength", "diffuse_mix", "specular_strength",
+                    "roughness_scale", "metallic_scale", "ao_strength",
+                    "rim_strength", "rim_power", "depth_strength",
+                    "shadow_strength", "fog_strength", "lineart_preserve",
+                    "contrast", "glow_strength", "glow_threshold",
+                    "depth_black", "depth_white", "depth_gamma")
+
+
+def _finite_float(value, fallback):
+    if isinstance(value, bool):
+        return fallback
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return out if math.isfinite(out) else fallback
+
+
+def _clean_light_field(key, value, fallback):
+    if key in _LIGHT_NUMERIC:
+        return _finite_float(value, fallback)
+    if key == "enabled":
+        return value if isinstance(value, bool) else fallback
+    if key == "kind":
+        return value if value in ("point", "spot", "rim") else fallback
+    if key == "color":
+        try:
+            return rgb_to_hex(hex_to_rgb(value))
+        except (TypeError, ValueError):
+            return fallback
+    if key == "name":
+        return value if isinstance(value, str) and value.strip() else fallback
+    return fallback
+
+
+def _clean_light(item):
+    base = Light()
+    return Light(**{k: _clean_light_field(k, item.get(k, getattr(base, k)),
+                                          getattr(base, k))
+                    for k in Light.__dataclass_fields__})
+
+
+def _clean_setting(key, value, fallback):
+    if key in _SETTING_NUMERIC:
+        return _finite_float(value, fallback)
+    if key == "cel_steps":
+        if isinstance(value, bool):
+            return fallback
+        try:
+            return max(0, min(6, int(value)))
+        except (TypeError, ValueError):
+            return fallback
+    if key in ("ambient_color", "fog_color"):
+        try:
+            return rgb_to_hex(hex_to_rgb(value))
+        except (TypeError, ValueError):
+            return fallback
+    if key == "style":
+        return value if value in ("anime", "realistic") else fallback
+    if key == "composite_alpha":
+        return value if isinstance(value, bool) else fallback
+    return fallback
+
+
+_ANIM_LIGHT_FIELDS = ("azimuth", "elevation", "intensity", "distance",
+                      "x", "y")
+_ANIM_GLOBALS = ("exposure", "ambient_intensity")
+
+
+def _clean_keyframe(raw):
+    """One keyframe dict ({light: {field: value}, exposure: ..}) cleaned."""
+    end = {}
+    if not isinstance(raw, dict):
+        return end
+    for name, fields in raw.items():
+        if name in _ANIM_GLOBALS:
+            val = _finite_float(fields, None)
+            if val is not None:
+                end[name] = val
+        elif name in ("key", "fill", "rim", "back") \
+                and isinstance(fields, dict):
+            clean = {}
+            for k in _ANIM_LIGHT_FIELDS:
+                if k in fields:
+                    val = _finite_float(fields[k], None)
+                    if val is not None:
+                        clean[k] = val
+            if "color" in fields:
+                try:
+                    clean["color"] = rgb_to_hex(hex_to_rgb(fields["color"]))
+                except (TypeError, ValueError):
+                    pass
+            if clean:
+                end[name] = clean
+    return end
+
+
+def clean_animation(raw):
+    """Validate an animation dict from settings JSON; drop junk.
+
+    Shape: {"easing": "linear"|"smooth", "end": {...},
+    optional "mid": {...}, "mid_at": 0.5,
+    optional "loop": "pingpong"} — start is the base settings, mid
+    (when present) is a second keyframe reached at fraction mid_at
+    of the clip, end is reached on the last frame. A mid with no end
+    holds its values to the last frame. With loop="pingpong" the
+    whole move plays out to the end values by the clip's midpoint
+    and then plays back, so the last frame matches the first and the
+    clip loops seamlessly (mid_at is a fraction of the outward leg).
+    Non-finite values are dropped, never animated to."""
+    if not isinstance(raw, dict):
+        return {}
+    end = _clean_keyframe(raw.get("end"))
+    mid = _clean_keyframe(raw.get("mid"))
+    if not end and not mid:
+        return {}
+    easing = raw.get("easing")
+    out = {"easing": easing if easing in ("linear", "smooth")
+           else "linear", "end": end}
+    if mid:
+        mid_at = _finite_float(raw.get("mid_at", 0.5), 0.5)
+        out["mid"] = mid
+        out["mid_at"] = min(0.95, max(0.05, mid_at))
+    if raw.get("loop") == "pingpong":
+        out["loop"] = "pingpong"
+    return out
+
+
+def interpolated_settings(settings, t):
+    """Settings at fraction t (0=first frame, 1=last) of the keyframe
+    animation; returns settings unchanged when nothing is animated.
+
+    Each animated field follows its own timeline through the keyframes
+    that set it (start -> mid -> end), easing applied per segment;
+    azimuth takes the shortest arc on every segment. A field set only
+    at mid holds after mid_at; one set only at end animates the whole
+    clip even when other fields have a mid keyframe."""
+    anim = clean_animation(getattr(settings, "animation", None))
+    if not anim:
+        return settings
+    t = _finite_float(t, 0.0)
+    t = min(1.0, max(0.0, t))
+    if anim.get("loop") == "pingpong":
+        # Out to the end values by the midpoint, back to the start
+        # values on the last frame: first frame == last frame.
+        t = 1.0 - abs(1.0 - 2.0 * t)
+    out = RelightSettings.from_dict(settings.to_dict())
+    out.animation = {}
+
+    def eased(u):
+        return u * u * (3.0 - 2.0 * u) if anim["easing"] == "smooth" else u
+
+    def value_at(points, wrap_degrees=False, is_color=False):
+        # points: [(time, value), ...] sorted, first at t=0
+        if t <= points[0][0]:
+            return points[0][1]
+        for (t0, v0), (t1, v1) in zip(points, points[1:]):
+            if t <= t1:
+                u = eased((t - t0) / (t1 - t0)) if t1 > t0 else 1.0
+                if is_color:
+                    a, b = hex_to_rgb(v0), hex_to_rgb(v1)
+                    return rgb_to_hex(tuple(x + (y - x) * u
+                                            for x, y in zip(a, b)))
+                if wrap_degrees:
+                    delta = ((v1 - v0 + 180.0) % 360.0) - 180.0
+                    return (v0 + delta * u) % 360.0
+                return v0 + (v1 - v0) * u
+        return points[-1][1]  # hold after the last keyframe that sets it
+
+    mid, mid_at, end = anim.get("mid", {}), anim.get("mid_at", 0.5), anim["end"]
+    names = set(mid) | set(end)
+    for name in names:
+        if name in _ANIM_GLOBALS:
+            points = [(0.0, float(getattr(out, name)))]
+            if name in mid:
+                points.append((mid_at, mid[name]))
+            if name in end:
+                points.append((1.0, end[name]))
+            setattr(out, name, value_at(points))
+            continue
+        light = out.light(name)
+        fields = set(mid.get(name, {})) | set(end.get(name, {}))
+        for k in fields:
+            points = [(0.0, getattr(light, k))]
+            if k in mid.get(name, {}):
+                points.append((mid_at, mid[name][k]))
+            if k in end.get(name, {}):
+                points.append((1.0, end[name][k]))
+            setattr(light, k, value_at(points,
+                                       wrap_degrees=(k == "azimuth"),
+                                       is_color=(k == "color")))
+    return out
 
 
 def _preset(**kw):
@@ -282,15 +507,32 @@ def _cast_shadow(depth, light, strength):
     return (1.0 - np.clip(occlusion, 0, 1) * float(strength)).astype(np.float32)
 
 
-def _as_rgb(arr, shape):
+def _check_pass_shape(a, shape, name):
+    if a.ndim not in (2, 3) or a.size == 0:
+        raise ValueError(f"{name} pass must be a non-empty 2D/3D array, "
+                         f"got shape {a.shape}")
+    if shape is not None and tuple(a.shape[:2]) != tuple(shape):
+        raise ValueError(f"{name} pass shape {a.shape[:2]} does not match "
+                         f"the source frame {tuple(shape)} — passes must "
+                         f"be rendered at the same resolution")
+
+
+def _as_rgb(arr, shape, name="source"):
     a = np.asarray(arr, dtype=np.float32)
+    _check_pass_shape(a, shape, name)
     if a.ndim == 2:
         a = np.repeat(a[..., None], 3, axis=2)
+    elif a.shape[2] == 1:
+        a = np.repeat(a, 3, axis=2)
+    elif a.shape[2] < 3:
+        raise ValueError(f"{name} pass needs 1 or 3+ channels, "
+                         f"got shape {a.shape}")
     return np.clip(a[..., :3], 0.0, 1.0)
 
 
-def _as_gray(arr):
+def _as_gray(arr, shape=None, name="pass"):
     a = np.asarray(arr, dtype=np.float32)
+    _check_pass_shape(a, shape, name)
     if a.ndim == 3:
         a = a.mean(axis=2)
     return np.clip(a, 0.0, 1.0)
@@ -311,7 +553,7 @@ def relight_frame(source, passes=None, settings=None,
     h, w = src.shape[:2]
     used, derived = ["source"], []
 
-    depth = _as_gray(passes["depth"]) if "depth" in passes else None
+    depth = _as_gray(passes["depth"], (h, w), "depth") if "depth" in passes else None
     if depth is not None:
         used.append("depth")
     else:
@@ -327,7 +569,7 @@ def relight_frame(source, passes=None, settings=None,
         depth = depth ** float(settings.depth_gamma)
 
     if "normal" in passes:
-        n = _as_rgb(passes["normal"], None) * 2.0 - 1.0
+        n = _as_rgb(passes["normal"], (h, w), "normal") * 2.0 - 1.0
         used.append("normal")
     else:
         n = geometry.depth_to_normal(depth, strength=8.0) * 2.0 - 1.0
@@ -338,7 +580,7 @@ def relight_frame(source, passes=None, settings=None,
     n = n / (np.linalg.norm(n, axis=2, keepdims=True) + 1e-8)
 
     if "basecolor" in passes:
-        albedo_srgb = _as_rgb(passes["basecolor"], None)
+        albedo_srgb = _as_rgb(passes["basecolor"], (h, w), "basecolor")
         used.append("basecolor")
         mix = float(np.clip(settings.diffuse_mix, 0, 1))
         albedo_srgb = albedo_srgb * mix + src * (1.0 - mix)
@@ -348,28 +590,28 @@ def relight_frame(source, passes=None, settings=None,
     albedo = _srgb_to_linear(albedo_srgb)
 
     if "roughness" in passes:
-        roughness = _as_gray(passes["roughness"]); used.append("roughness")
+        roughness = _as_gray(passes["roughness"], (h, w), "roughness"); used.append("roughness")
     else:
         roughness = np.full((h, w), 0.55, np.float32)
         derived.append("roughness=0.55 constant")
     roughness = np.clip(roughness * settings.roughness_scale, 0.03, 1.0)
 
     if "metallic" in passes:
-        metallic = _as_gray(passes["metallic"]); used.append("metallic")
+        metallic = _as_gray(passes["metallic"], (h, w), "metallic"); used.append("metallic")
     else:
         metallic = np.zeros((h, w), np.float32)
         derived.append("metallic=0")
     metallic = np.clip(metallic * settings.metallic_scale, 0.0, 1.0)
 
     if "specular" in passes:
-        f0 = _srgb_to_linear(_as_rgb(passes["specular"], None))
+        f0 = _srgb_to_linear(_as_rgb(passes["specular"], (h, w), "specular"))
         used.append("specular")
     else:
         f0 = geometry.specular_f0(albedo_srgb, metallic)
         derived.append("specular F0=mix(0.04, basecolor, metallic)")
 
     if "ao" in passes:
-        ao = _as_gray(passes["ao"]); used.append("ao")
+        ao = _as_gray(passes["ao"], (h, w), "ao"); used.append("ao")
     else:
         ao = geometry.ao_from_depth(depth)
         derived.append("ao=from depth")
@@ -377,7 +619,7 @@ def relight_frame(source, passes=None, settings=None,
 
     alpha = None
     if "alpha" in passes:
-        alpha = _as_gray(passes["alpha"]); used.append("alpha")
+        alpha = _as_gray(passes["alpha"], (h, w), "alpha"); used.append("alpha")
 
     # 2.5D positions from depth: plate spans x in [-aspect, aspect]
     aspect = w / max(h, 1)
@@ -564,7 +806,10 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 import cv2
                 arr = cv2.resize(arr, (src.shape[1], src.shape[0]))
             frame_passes[name] = arr
-        img, comp = relight_frame(src, frame_passes, settings,
+        frame_settings = interpolated_settings(
+            settings, i / (len(source_frames) - 1)
+            if len(source_frames) > 1 else 0.0)
+        img, comp = relight_frame(src, frame_passes, frame_settings,
                                    return_components=True)
         used, derived = comp["used_passes"], comp["derived"]
         io_utils.save_png(os.path.join(relit_dir, f"frame_{i:04d}.png"), img)
@@ -577,6 +822,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         if io_utils.encode_mp4(relit_dir, target, 24.0):
             mp4 = target
     record = {"preset": preset, "settings": settings.to_dict(),
+              "animated": bool(clean_animation(settings.animation)),
               "used_passes": used, "derived": derived,
               "frames": len(source_frames), "relit_dir": relit_dir,
               "first_frame": os.path.join(relit_dir, "frame_0000.png"),

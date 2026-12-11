@@ -88,15 +88,29 @@ def format_history(entries):
     if not entries:
         return ("No jobs yet. Generate some passes and they will be "
                 "listed here with their profile, passes and output folder.")
+    def cell(value):
+        # A filename/folder with |, a newline or a backtick must not
+        # break the Markdown table (or inject rows); corrupt entries
+        # with non-string fields render blank instead of crashing.
+        text = value if isinstance(value, str) else (
+            "" if value is None else str(value))
+        return (text.replace("\\", "\\\\").replace("|", "\\|")
+                .replace("`", "'").replace("\r", " ").replace("\n", " "))
+
     lines = ["| When | Input | Profile | Passes | Frames | Output folder |",
              "|---|---|---|---|---|---|"]
     for e in entries:
-        when = e.get("time", "")[:16].replace("T", " ")
+        if not isinstance(e, dict):
+            continue
+        when = cell(e.get("time", ""))[:16].replace("T", " ")
+        passes = e.get("passes", [])
+        if not isinstance(passes, (list, tuple)):
+            passes = [passes]
         lines.append("| {when} | {inp} | {prof} | {passes} | {frames} | `{out}` |".format(
             when=when,
-            inp=e.get("input", ""),
-            prof=e.get("profile", ""),
-            passes=", ".join(e.get("passes", [])),
-            frames=e.get("frames", ""),
-            out=e.get("output", "")))
+            inp=cell(e.get("input", "")),
+            prof=cell(e.get("profile", "")),
+            passes=cell(", ".join(str(x) for x in passes)),
+            frames=cell(e.get("frames", "")),
+            out=cell(e.get("output", ""))))
     return "\n".join(lines)

@@ -2,6 +2,12 @@
 // falls back to fetch() when opened in a plain browser for preview.
 "use strict";
 const $ = (id) => document.getElementById(id);
+// Everything interpolated into innerHTML goes through esc(): custom
+// preset names, imported settings, extension manifests, Hugging Face
+// discovery results and commit messages are all untrusted text.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+     "'": "&#39;" }[c]));
 let state = { settings: {}, presets: [], custom_presets: [], extensions: [] };
 let apiPort = null;
 let countdownTimer = null;
@@ -13,7 +19,24 @@ async function api(method, route, body) {
     body: body ? JSON.stringify(body) : undefined });
   return res.json();
 }
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)],
+                        { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+const runningBars = new Set();
 async function runJob(kind, body, barId) {
+  if (runningBars.has(barId))
+    throw new Error("already running — wait for it to finish");
+  runningBars.add(barId);
+  try { return await runJobInner(kind, body, barId); }
+  finally { runningBars.delete(barId); }
+}
+async function runJobInner(kind, body, barId) {
   const bar = $(barId);
   const fill = bar.querySelector(".progress-fill");
   const stage = bar.querySelector(".progress-stage");
@@ -26,11 +49,24 @@ async function runJob(kind, body, barId) {
     if (text) stage.textContent = text;
   };
   set(2, "Starting…");
-  const started = await api("POST", "/api/job/start", { kind, ...body });
-  if (started.error) { bar.classList.add("error"); throw new Error(started.error); }
+  let started;
+  try { started = await api("POST", "/api/job/start", { kind, ...body }); }
+  catch (e) { bar.classList.add("error"); set(100, "Failed to start");
+    throw e; }
+  if (!started || started.error || !started.job_id) {
+    bar.classList.add("error");
+    throw new Error((started && started.error) || "job did not start");
+  }
+  let pollFails = 0;
   for (;;) {
     await new Promise((r) => setTimeout(r, 350));
-    const job = await api("GET", "/api/job?id=" + started.job_id);
+    let job;
+    try { job = await api("GET", "/api/job?id=" + started.job_id); pollFails = 0; }
+    catch (e) {
+      if (++pollFails >= 20) { bar.classList.add("error");
+        throw new Error("lost contact with the AMVFX engine"); }
+      continue;
+    }
     if (job.error && !job.status) { bar.classList.add("error"); throw new Error(job.error); }
     set(job.percent, job.stage);
     if (job.status === "done") {
@@ -104,8 +140,8 @@ async function showHeroMedia(path) {
 }
 
 async function saveSettings(patch) {
-  state.settings = { ...state.settings, ...patch };
-  const r = await api("POST", "/api/settings", state.settings);
+  const r = await api("POST", "/api/settings", patch);
+  if (!r || !r.settings) throw new Error((r && r.error) || "save failed");
   state.settings = r.settings;
   applySettings(state.settings);
   return state.settings;
@@ -128,19 +164,28 @@ async function renderThumbs(el, previews, onPick) {
 
 function renderPresets() {
   $("preset-list").innerHTML = state.presets.map((p) =>
-    `<div class="card"><h3>${p.label}</h3>
+    `<div class="card"><h3>${esc(p.label)}</h3>
      <p>Preview it on your clip in Anime Relight, click to apply.</p>
-     <button data-preset="${p.id}">Use in Relight</button></div>`).join("");
+     <button data-preset="${esc(p.id)}">Use in Relight</button></div>`).join("");
   document.querySelectorAll("[data-preset]").forEach((b) =>
     b.addEventListener("click", () => {
       goto("relight"); renderRelight(b.dataset.preset);
     }));
   $("custom-preset-list").innerHTML = state.custom_presets.length
     ? state.custom_presets.map((name) =>
-      `<div class="card"><h3>${name}</h3><p>Your custom preset.</p>
-       <button data-del-preset="${name}">Delete</button></div>`).join("")
+      `<div class="card"><h3>${esc(name)}</h3><p>Your custom preset.</p>
+       <button data-export-preset="${esc(name)}">Export file</button>
+       <button data-del-preset="${esc(name)}">Delete</button></div>`).join("")
     : `<div class="card"><p>No custom presets yet — dial in a look in
        Anime Relight and save it.</p></div>`;
+  document.querySelectorAll("[data-export-preset]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const r = await api("POST", "/api/custom-preset",
+        { export: b.dataset.exportPreset }).catch((e) => ({ error: e.message }));
+      if (!r || r.error || !r.export) return alert((r && r.error) || "export failed");
+      downloadJson(r.export,
+        b.dataset.exportPreset.replace(/[^\w-]+/g, "-") + ".amvfx-preset.json");
+    }));
   document.querySelectorAll("[data-del-preset]").forEach((b) =>
     b.addEventListener("click", async () => {
       const r = await api("POST", "/api/custom-preset",
@@ -149,13 +194,31 @@ function renderPresets() {
     }));
 }
 
+$("preset-import").addEventListener("click", () =>
+  $("preset-import-file").click());
+$("preset-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const r = await api("POST", "/api/custom-preset", { import: data });
+    if (!r || r.error) throw new Error((r && r.error) || "import failed");
+    state.custom_presets = r.custom_presets; renderPresets();
+    $("preset-status").textContent =
+      `Imported preset “${data.name}” — kept across updates.`;
+  } catch (err) {
+    $("preset-status").textContent = "Import failed: " + err.message;
+  }
+});
+
 function renderExtensions() {
   $("extension-list").innerHTML = state.extensions.map((e) =>
-    `<div class="card"><div class="ext-head"><h3>${e.name}</h3>
+    `<div class="card"><div class="ext-head"><h3>${esc(e.name)}</h3>
       <span class="pill ${e.enabled ? "on" : ""}">${e.enabled ? "enabled" : "off"}</span></div>
-     <p><b>${e.host}</b> · v${e.version}${e.builtin ? "" : " · custom"}</p>
-     <p>${e.description}</p><p class="hint">${e.install_hint || ""}</p>
-     <button data-ext="${e.id}" data-on="${e.enabled ? 0 : 1}">
+     <p><b>${esc(e.host)}</b> · v${esc(e.version)}${e.builtin ? "" : " · custom"}</p>
+     <p>${esc(e.description)}</p><p class="hint">${esc(e.install_hint || "")}</p>
+     <button data-ext="${esc(e.id)}" data-on="${e.enabled ? 0 : 1}">
        ${e.enabled ? "Disable" : "Enable"}</button></div>`).join("");
   document.querySelectorAll("[data-ext]").forEach((b) =>
     b.addEventListener("click", async () => {
@@ -166,7 +229,10 @@ function renderExtensions() {
 }
 
 async function refreshStatus() {
-  state = await api("GET", "/api/status");
+  const fresh = await api("GET", "/api/status");
+  if (!fresh || fresh.error || !fresh.settings)
+    throw new Error((fresh && fresh.error) || "engine returned no status");
+  state = fresh;
   $("version").textContent = "v" + state.version + " · desktop";
   $("home-status").textContent =
     `Engine ready · ${state.extensions.filter((e) => e.enabled).length} ` +
@@ -208,7 +274,9 @@ $("gen-run").addEventListener("click", async () => {
 
 // ---- relight ----
 $("rel-pick").addEventListener("click", async () => {
-  if (window.amvfx) $("rel-job").value = await window.amvfx.pickFolder();
+  if (!window.amvfx) return;
+  const picked = await window.amvfx.pickFolder();
+  if (picked) { $("rel-job").value = picked; loadRelightSequence(); }
 });
 async function loadPresetPreviews() {
   $("rel-status").textContent = "Rendering presets on your clip…";
@@ -224,7 +292,7 @@ $("rel-previews-btn").addEventListener("click", loadPresetPreviews);
 
 function sliderSettings() {
   const az = Number($("rel-az").value), el = Number($("rel-el").value);
-  return {
+  const settings = {
     style: $("rel-style").value,
     cel_steps: Number($("rel-cel").value),
     specular_strength: Number($("rel-spec").value),
@@ -234,6 +302,23 @@ function sliderSettings() {
            intensity: Number($("rel-int").value),
            color: $("rel-color").value },
   };
+  if ($("rel-anim").checked) {
+    settings.animation = { easing: $("rel-easing").value,
+      loop: $("rel-loop").value, end: { key: {
+      azimuth: Number($("rel-end-az").value),
+      elevation: Number($("rel-end-el").value),
+      intensity: Number($("rel-end-int").value),
+      color: $("rel-end-color").value } } };
+    if ($("rel-mid").checked) {
+      settings.animation.mid_at = Number($("rel-mid-at").value);
+      settings.animation.mid = { key: {
+        azimuth: Number($("rel-mid-az").value),
+        elevation: Number($("rel-mid-el").value),
+        intensity: Number($("rel-mid-int").value),
+        color: $("rel-mid-color").value } };
+    }
+  }
+  return settings;
 }
 async function renderRelight(preset) {
   $("rel-status").textContent = "Relighting with all passes…";
@@ -265,7 +350,10 @@ $("rel-save-custom").addEventListener("click", () => {
 // ---- updates ----
 async function checkUpdates() {
   $("update-status").textContent = "Checking GitHub…";
-  const info = await api("GET", "/api/update/check");
+  let info;
+  try { info = await api("GET", "/api/update/check"); }
+  catch (e) { info = { error: e.message }; }
+  if (!info) info = { error: "no reply from the engine" };
   if (info.error) {
     $("update-status").textContent = "Update check failed: " + info.error;
     return info;
@@ -277,7 +365,7 @@ async function checkUpdates() {
   const notes = [...(info.model_changes || []).map((c) =>
       `Model ${c.change}: ${c.model} — ${c.detail}`),
     ...(info.recent_commits || []).map((c) => `${c.sha} ${c.message}`)];
-  $("update-notes").innerHTML = notes.map((n) => `<li>${n}</li>`).join("");
+  $("update-notes").innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join("");
   return info;
 }
 $("update-check").addEventListener("click", checkUpdates);
@@ -355,7 +443,9 @@ document.querySelectorAll("[data-nav]").forEach((b) =>
 document.querySelectorAll("[data-density]").forEach((b) =>
   b.addEventListener("click", () => saveSettings({ density: b.dataset.density })));
 $("set-hero-pick").addEventListener("click", async () => {
-  if (window.amvfx) $("set-hero").value = await window.amvfx.pickFile();
+  if (!window.amvfx) return;
+  const picked = await window.amvfx.pickFile();
+  if (picked) $("set-hero").value = picked;
 });
 $("set-save").addEventListener("click", async () => {
   await saveSettings({
@@ -365,6 +455,36 @@ $("set-save").addEventListener("click", async () => {
     hero_media: $("set-hero").value.trim(),
   });
   $("set-status").textContent = "Saved — kept across updates and reinstalls.";
+});
+$("set-export").addEventListener("click", async () => {
+  const data = await api("GET", "/api/settings/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)],
+                        { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "amvfx-settings.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  $("set-status").textContent = "Exported settings + custom presets.";
+});
+$("set-import").addEventListener("click", () =>
+  $("set-import-file").click());
+$("set-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const r = await api("POST", "/api/settings/import", data);
+    if (!r || r.error || !r.settings)
+      throw new Error((r && r.error) || "not an AMVFX export file");
+    state.settings = r.settings;
+    applySettings(state.settings);
+    $("set-status").textContent =
+      `Imported settings + ${r.custom_presets.length} custom preset(s).`;
+  } catch (err) {
+    $("set-status").textContent = "Import failed: " + err.message;
+  }
 });
 
 // ---- hero particle loop (original canvas animation) ----
@@ -409,6 +529,7 @@ class Player {
     this.pre = prefix; this.onFrame = onFrame || (() => {});
     this.mode = "none"; this.frames = []; this.fps = 24;
     this.frame = 0; this.playing = false; this.timer = null;
+    this.loadToken = 0;
     this.video = $(prefix + "-video");
     this.img = $(prefix + "-frame");
     this.overlay = $(prefix + "-overlay");
@@ -455,16 +576,22 @@ class Player {
     $(this.pre + "-play").textContent = on ? "⏸" : "▶";
   }
   async loadVideo(path) {
+    const token = ++this.loadToken;
+    clearInterval(this.timer); this.setPlaying(false);
     this.mode = "video"; this.frames = [];
     this.img.hidden = true; this.overlay.hidden = true;
     this.video.hidden = false;
     $(this.pre + "-empty").hidden = true;
-    this.video.src = await fileUrl(path);
+    const url = await fileUrl(path);
+    if (token !== this.loadToken) return; // a newer pick won
+    this.video.src = url;
     this.video.playbackRate = this.speed;
     this.video.play().then(() => this.setPlaying(true))
       .catch(() => this.setPlaying(false));
   }
   async loadSequence(frames, fps) {
+    ++this.loadToken;
+    clearInterval(this.timer); this.setPlaying(false);
     this.mode = "sequence"; this.frames = frames || [];
     this.fps = fps || 24;
     this.video.hidden = true; this.video.pause();
@@ -475,7 +602,10 @@ class Player {
   async showFrame(i) {
     if (!this.frames.length) return;
     this.frame = Math.max(0, Math.min(i, this.frames.length - 1));
-    this.img.src = await fileUrl(this.frames[this.frame]);
+    const token = this.loadToken, wanted = this.frame;
+    const url = await fileUrl(this.frames[wanted]);
+    if (token !== this.loadToken || wanted !== this.frame) return;
+    this.img.src = url;
     this.seek.value = this.frames.length > 1
       ? Math.round(1000 * this.frame / (this.frames.length - 1)) : 0;
     $(this.pre + "-time").textContent =
@@ -566,10 +696,67 @@ async function liveRelight() {
 const relPlayer = new Player("rel", () => liveRelight());
 let liveTimer = null;
 ["rel-az", "rel-el", "rel-int", "rel-color", "rel-cel", "rel-spec",
- "rel-shadow", "rel-glow", "rel-style"].forEach((id) =>
+ "rel-shadow", "rel-glow", "rel-style", "rel-anim", "rel-end-az",
+ "rel-end-el", "rel-end-int", "rel-end-color", "rel-easing", "rel-loop",
+ "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el", "rel-mid-int",
+ "rel-mid-color"].forEach((id) =>
   $(id).addEventListener("input", () => {
     clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 120);
   }));
+
+// Drag-the-light: a sun handle over the relight preview. Horizontal
+// position = key azimuth (0-360), vertical = elevation (-60..90, top
+// is high). Dragging drives the same sliders, so live relight, saved
+// presets and renders all see one source of truth.
+const lightHandle = $("rel-light-handle");
+function syncLightHandle() {
+  const az = Number($("rel-az").value), el = Number($("rel-el").value);
+  lightHandle.style.left = (az / 360 * 100) + "%";
+  lightHandle.style.top = ((90 - el) / 150 * 100) + "%";
+  lightHandle.title =
+    `Key light: azimuth ${Math.round(az)}°, elevation ${Math.round(el)}°` +
+    " — drag to move it";
+  lightHandle.setAttribute("aria-valuetext",
+    `azimuth ${Math.round(az)} degrees, elevation ${Math.round(el)} degrees`);
+}
+function setLightFromPointer(e) {
+  const stage = $("rel-stage").getBoundingClientRect();
+  const fx = Math.min(1, Math.max(0, (e.clientX - stage.left) / stage.width));
+  const fy = Math.min(1, Math.max(0, (e.clientY - stage.top) / stage.height));
+  $("rel-az").value = Math.round(fx * 360);
+  $("rel-el").value = Math.round(90 - fy * 150);
+  syncLightHandle();
+  $("rel-az").dispatchEvent(new Event("input")); // debounced live relight
+}
+lightHandle.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  lightHandle.setPointerCapture(e.pointerId);
+  lightHandle.classList.add("dragging");
+  setLightFromPointer(e);
+});
+lightHandle.addEventListener("pointermove", (e) => {
+  if (lightHandle.classList.contains("dragging")) setLightFromPointer(e);
+});
+["pointerup", "pointercancel"].forEach((ev) =>
+  lightHandle.addEventListener(ev, () =>
+    lightHandle.classList.remove("dragging")));
+lightHandle.addEventListener("keydown", (e) => {
+  const step = e.shiftKey ? 15 : 5;
+  let az = Number($("rel-az").value), el = Number($("rel-el").value);
+  if (e.key === "ArrowLeft") az -= step;
+  else if (e.key === "ArrowRight") az += step;
+  else if (e.key === "ArrowUp") el += step;
+  else if (e.key === "ArrowDown") el -= step;
+  else return;
+  e.preventDefault(); e.stopPropagation();
+  $("rel-az").value = ((az % 360) + 360) % 360;
+  $("rel-el").value = Math.min(90, Math.max(-60, el));
+  syncLightHandle();
+  $("rel-az").dispatchEvent(new Event("input"));
+});
+["rel-az", "rel-el"].forEach((id) =>
+  $(id).addEventListener("input", syncLightHandle));
+syncLightHandle();
 
 async function loadRelightSequence() {
   const job = $("rel-job").value;
@@ -582,6 +769,10 @@ async function loadRelightSequence() {
   }
 }
 $("rel-job").addEventListener("change", loadRelightSequence);
+$("rel-live").addEventListener("change", () => {
+  if ($("rel-live").checked) liveRelight();
+  else relPlayer.overlay.hidden = true; // never leave a stale relight up
+});
 
 // generate: preview chosen clip immediately (browse, type, or drop)
 function previewChosenClip(path) {
@@ -607,8 +798,11 @@ genStage.addEventListener("dragover", (e) => e.preventDefault());
 genStage.addEventListener("drop", (e) => {
   e.preventDefault();
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
-  const path = file && (file.path || file.name);
+  const path = file && ((window.amvfx && window.amvfx.pathForFile &&
+    window.amvfx.pathForFile(file)) || file.path || "");
   if (path) { $("gen-input").value = path; previewChosenClip(path); }
+  else if (file) $("gen-status").textContent =
+    "Drop could not read that file's path — use Browse… instead.";
 });
 genPlayer.video.addEventListener("error", () => {
   $("gen-status").textContent =
@@ -653,12 +847,13 @@ function renderModels() {
     (missingDeps.length
       ? ` · GPU deps missing (${missingDeps.join(", ")}) — GPU generate installs them automatically`
       : " · GPU deps ready");
-  $("model-list").innerHTML = models.map((m) =>
-    `<div class="card"><div class="ext-head"><h3>${m.name}</h3>
+  $("model-list").innerHTML = models.length ? models.map((m) =>
+    `<div class="card"><div class="ext-head"><h3>${esc(m.name)}</h3>
       <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : "not installed"}</span></div>
-     <p><b>${m.pass}</b> · ${m.profile} · ${m.media} · ${m.license}</p>
-     <p>${m.notes}</p><p class="hint">${m.repo}${m.wired ? "" : " · discoverable (not wired yet)"}</p>
-     <button data-model="${m.id}">${m.installed ? "Reinstall / verify" : "Install"}</button></div>`).join("");
+     <p><b>${esc(m.pass)}</b> · ${esc(m.profile)} · ${esc(m.media)} · ${esc(m.license)}</p>
+     <p>${esc(m.notes)}</p><p class="hint">${esc(m.repo)}${m.wired ? "" : " · discoverable (not wired yet)"}</p>
+     <button data-model="${esc(m.id)}">${m.installed ? "Reinstall / verify" : "Install"}</button></div>`).join("")
+    : "<div class='card'><p>No models match that filter.</p></div>";
   document.querySelectorAll("[data-model]").forEach((b) =>
     b.addEventListener("click", async () => {
       await runJob("install-model", { model: b.dataset.model },
@@ -685,15 +880,19 @@ $("discover-run").addEventListener("click", async () => {
     encodeURIComponent(q));
   if (r.error) {
     $("discover-list").innerHTML =
-      `<div class="card"><p>Discovery failed: ${r.error}</p></div>`;
+      `<div class="card"><p>Discovery failed: ${esc(r.error)}</p></div>`;
     return;
   }
-  $("discover-list").innerHTML = (r.results || []).map((m) =>
-    `<div class="card"><div class="ext-head"><h3>${m.repo}</h3>
+  const results = r.results || [];
+  $("discover-list").innerHTML = results.length ? results.map((m) =>
+    `<div class="card"><div class="ext-head"><h3>${esc(m.repo)}</h3>
       <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : (m.in_library ? "in library" : "discovered")}</span></div>
-     <p>${(m.downloads || 0).toLocaleString()} downloads · ♥ ${m.likes || 0}` +
-     `${m.license ? " · " + m.license : ""}${m.gated ? " · gated" : ""}</p>
-     <button data-discover="${m.repo}">Install</button></div>`).join("");
+     <p>${(Number(m.downloads) || 0).toLocaleString()} downloads · ♥ ${Number(m.likes) || 0}` +
+     `${m.license ? " · " + esc(m.license) : ""}${m.gated ? " · gated" : ""}</p>
+     ${m.gated
+       ? `<button disabled title="Accept this model's licence on Hugging Face and sign in first">Gated — accept licence on HF first</button>`
+       : `<button data-discover="${esc(m.repo)}">Install</button>`}</div>`).join("")
+    : "<div class='card'><p>No models found — try another search.</p></div>";
   document.querySelectorAll("[data-discover]").forEach((b) =>
     b.addEventListener("click", async () => {
       await runJob("install-model", { model: b.dataset.discover },
@@ -703,11 +902,183 @@ $("discover-run").addEventListener("click", async () => {
 });
 
 
+// ---- character stage & looks (WIP) ----
+const LOOK_FIELDS = [["lift", -0.5, 0.5, 0], ["gamma", 0.2, 3, 1],
+  ["gain", 0, 3, 1], ["contrast", 0, 3, 1], ["saturation", 0, 3, 1],
+  ["temperature", -1, 1, 0], ["glow", 0, 1, 0],
+  ["vignette", 0, 1, 0], ["rays", 0, 1, 0], ["grain", 0, 1, 0],
+  ["halation", 0, 1, 0],
+  ["aberration", 0, 1, 0], ["sharpen", 0, 1, 0],
+  ["diffusion", 0, 1, 0], ["tiltshift", 0, 1, 0],
+  ["streak", 0, 1, 0], ["halftone", 0, 1, 0],
+  ["outline", 0, 1, 0], ["mosaic", 0, 1, 0],
+  ["scanlines", 0, 1, 0], ["fisheye", 0, 1, 0],
+  ["speedlines", 0, 1, 0], ["glitch", 0, 1, 0],
+  ["ripple", 0, 1, 0], ["swirl", 0, 1, 0],
+  ["kaleidoscope", 0, 1, 0], ["zoomblur", 0, 1, 0],
+  ["spinblur", 0, 1, 0], ["motionblur", 0, 1, 0],
+  ["echo", 0, 1, 0], ["lightleak", 0, 1, 0],
+  ["letterbox", 0, 1, 0], ["reflect", 0, 1, 0],
+  ["sparkle", 0, 1, 0], ["petals", 0, 1, 0],
+  ["snow", 0, 1, 0], ["rain", 0, 1, 0], ["leaves", 0, 1, 0],
+  ["fireflies", 0, 1, 0], ["bubbles", 0, 1, 0],
+  ["confetti", 0, 1, 0], ["hearts", 0, 1, 0],
+  ["stars", 0, 1, 0], ["butterflies", 0, 1, 0],
+  ["feathers", 0, 1, 0], ["embers", 0, 1, 0],
+  ["dust", 0, 1, 0], ["pollen", 0, 1, 0],
+  ["mist", 0, 1, 0], ["aurora", 0, 1, 0],
+  ["lanterns", 0, 1, 0], ["comets", 0, 1, 0],
+  ["fireworks", 0, 1, 0], ["balloons", 0, 1, 0],
+  ["kites", 0, 1, 0], ["pinwheels", 0, 1, 0],
+  ["paperplanes", 0, 1, 0],
+  ["dragonflies", 0, 1, 0], ["bees", 0, 1, 0],
+  ["ladybugs", 0, 1, 0],
+  ["acorns", 0, 1, 0],
+  ["mushrooms", 0, 1, 0],
+  ["pinecones", 0, 1, 0],
+  ["seashells", 0, 1, 0],
+  ["snowflakes", 0, 1, 0],
+  ["icicles", 0, 1, 0],
+  ["frost", 0, 1, 0],
+  ["dew", 0, 1, 0],
+  ["cobwebs", 0, 1, 0],
+  ["moths", 0, 1, 0]];
+$("look-sliders").innerHTML = LOOK_FIELDS.map(([f, lo, hi, v]) =>
+  `<label>${f} <span id="look-${f}-v">${v}</span>
+   <input type="range" id="look-${f}" min="${lo}" max="${hi}"
+     step="0.01" value="${v}"></label>`).join("");
+LOOK_FIELDS.forEach(([f]) => $("look-" + f).addEventListener("input",
+  (e) => { $("look-" + f + "-v").textContent = e.target.value; }));
+function setLookSliders(look) {
+  LOOK_FIELDS.forEach(([f]) => {
+    if (look[f] === undefined) return;
+    $("look-" + f).value = look[f];
+    $("look-" + f + "-v").textContent = look[f];
+  });
+}
+async function refreshLookOptions() {
+  const r = await api("GET", "/api/looks").catch(() => null);
+  if (!r || !r.looks) return;
+  const sel = $("stage-look"), keep = sel.value;
+  sel.innerHTML = '<option value="">None</option>' + r.looks.map((l) =>
+    `<option value="${esc(l.name)}">${esc(l.name)}${l.custom ? " ★" : ""}</option>`).join("");
+  sel.value = keep;
+}
+refreshLookOptions();
+async function pickInto(id) {
+  if (!window.amvfx) return;
+  const picked = await window.amvfx.pickFile();
+  if (picked) $(id).value = picked;
+}
+$("stage-char-pick").addEventListener("click", () => pickInto("stage-char"));
+$("stage-plate-pick").addEventListener("click", () => pickInto("stage-plate"));
+$("looks-pick").addEventListener("click", () => pickInto("looks-image"));
+$("stage-run").addEventListener("click", async () => {
+  $("stage-status").textContent = "Compositing…";
+  const body = { character: $("stage-char").value,
+    plate: $("stage-plate").value,
+    center_x: Number($("stage-cx").value),
+    bottom_y: Number($("stage-by").value),
+    shadow_opacity: Number($("stage-shadow-opacity").value),
+    shadow_softness: Number($("stage-shadow-softness").value),
+    rim_strength: Number($("stage-rim").value),
+    look: $("stage-look").value || undefined };
+  if ($("stage-scale").value) body.scale = Number($("stage-scale").value);
+  const r = await api("POST", "/api/stage", body).catch((e) => ({ error: e.message }));
+  if (!r || r.error) {
+    $("stage-status").textContent = "Error: " + ((r && r.error) || "failed");
+    return;
+  }
+  $("stage-img").src = await fileUrl(r.path) + "&t=" + Date.now();
+  $("stage-img").hidden = false;
+  const s = r.plate_sample || {};
+  $("stage-status").textContent =
+    `Plate light azimuth ${Math.round(s.azimuth_deg || 0)}° ` +
+    `(confidence ${Math.round((s.direction_confidence || 0) * 100)}%) · ` +
+    `saved ${r.path}`;
+});
+$("looks-previews").addEventListener("click", async () => {
+  $("looks-status").textContent = "Rendering looks on your image…";
+  const r = await api("POST", "/api/looks/previews",
+    { image: $("looks-image").value }).catch((e) => ({ error: e.message }));
+  if (!r || r.error) {
+    $("looks-status").textContent = "Error: " + ((r && r.error) || "failed");
+    return;
+  }
+  $("looks-status").textContent = "Click a look to apply it full-size + export its .cube.";
+  const strip = $("looks-strip");
+  strip.innerHTML = "";
+  for (const p of r.previews || []) {
+    const b = document.createElement("button");
+    b.className = "thumb";
+    const img = document.createElement("img");
+    img.src = await fileUrl(p.path) + "&t=" + Date.now();
+    img.alt = p.name;
+    const label = document.createElement("span");
+    label.textContent = p.name + (p.custom ? " ★" : "");
+    b.append(img, label);
+    b.addEventListener("click", async () => {
+      setLookSliders(p.look || {});
+      $("look-name").value = p.custom ? p.name : "";
+      const a = await api("POST", "/api/looks/apply",
+        { image: $("looks-image").value, look: p.name, export_cube: true })
+        .catch((e) => ({ error: e.message }));
+      $("looks-status").textContent = (!a || a.error)
+        ? "Error: " + ((a && a.error) || "failed")
+        : `Applied ${p.name}: ${a.out} · LUT ${a.exported_cube}`;
+    });
+    strip.appendChild(b);
+  }
+});
+$("look-save").addEventListener("click", async () => {
+  const look = { name: $("look-name").value.trim() };
+  LOOK_FIELDS.forEach(([f]) => { look[f] = Number($("look-" + f).value); });
+  const r = await api("POST", "/api/custom-look", { look })
+    .catch((e) => ({ error: e.message }));
+  $("looks-status").textContent = (!r || r.error)
+    ? "Error: " + ((r && r.error) || "failed")
+    : `Saved custom look “${look.name}” — kept across updates.`;
+  if (r && !r.error) refreshLookOptions();
+});
+
+$("look-export").addEventListener("click", async () => {
+  const name = $("look-name").value.trim();
+  if (!name) { $("looks-status").textContent =
+    "Name your saved custom look first, then export it."; return; }
+  const r = await api("POST", "/api/custom-look", { export: name })
+    .catch((e) => ({ error: e.message }));
+  if (!r || r.error || !r.export) {
+    $("looks-status").textContent = "Error: " +
+      ((r && r.error) || "export failed (save the look first?)");
+    return;
+  }
+  downloadJson(r.export,
+    name.replace(/[^\w-]+/g, "-") + ".amvfx-look.json");
+  $("looks-status").textContent = "Exported look \u201c" + name + "\u201d as a shareable file.";
+});
+$("look-import").addEventListener("click", () =>
+  $("look-import-file").click());
+$("look-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const r = await api("POST", "/api/custom-look", { import: data });
+    if (!r || r.error) throw new Error((r && r.error) || "import failed");
+    refreshLookOptions();
+    $("looks-status").textContent =
+      "Imported look — it now appears in previews and Stage.";
+  } catch (err) {
+    $("looks-status").textContent = "Import failed: " + err.message;
+  }
+});
+
 // ---- changelog: latest update + full archive ----
 function changelogHtml(entry) {
   if (!entry) return "<p class='hint'>No changelog yet.</p>";
-  return `<h3>${entry.version} <span class="pill">${entry.date}</span></h3>` +
-    "<ul>" + entry.items.map((i) => `<li>${i}</li>`).join("") + "</ul>";
+  return `<h3>${esc(entry.version)} <span class="pill">${esc(entry.date)}</span></h3>` +
+    "<ul>" + entry.items.map((i) => `<li>${esc(i)}</li>`).join("") + "</ul>";
 }
 async function loadChangelog() {
   const r = await api("GET", "/api/changelog").catch(() => null);

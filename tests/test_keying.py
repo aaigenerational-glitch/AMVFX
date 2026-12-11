@@ -104,3 +104,19 @@ if __name__ == "__main__":
     test_despill_clamps_green_cast_on_edges()
     test_bad_inputs_raise()
     print("all keying tests passed")
+
+
+def test_keying_rejects_nonfinite_and_bad_strength():
+    import pytest
+    f = np.zeros((4, 4, 3), dtype=np.float32)
+    with pytest.raises(ValueError):
+        keying.resolve_key_color((float("nan"), 0.0, 0.0))
+    with pytest.raises(ValueError):
+        keying.chroma_key(None)
+    bad = f.copy(); bad[0, 0, 0] = np.inf
+    with pytest.raises(ValueError):
+        keying.chroma_key(bad)
+    with pytest.raises(ValueError):
+        keying.despill(f, strength=5.0)
+    with pytest.raises(ValueError):
+        keying.despill(f, alpha=np.zeros((2, 2), dtype=np.float32))

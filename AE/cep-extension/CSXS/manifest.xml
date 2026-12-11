@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0" ExtensionBundleId="com.amvfx.panel"
-                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.1.0"
+                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.114.0"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.amvfx.panel.main" Version="0.1.0"/>
+    <Extension Id="com.amvfx.panel.main" Version="0.114.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -36,12 +36,12 @@
           <Menu>AMVFX</Menu>
           <Geometry>
             <Size>
-              <Height>430</Height>
-              <Width>340</Width>
+              <Height>720</Height>
+              <Width>420</Width>
             </Size>
             <MinSize>
-              <Height>360</Height>
-              <Width>280</Width>
+              <Height>480</Height>
+              <Width>320</Width>
             </MinSize>
           </Geometry>
         </UI>

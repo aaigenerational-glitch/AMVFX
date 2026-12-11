@@ -63,9 +63,12 @@ Builds a relightable plate from an AMVFX job folder (the output of
   a gel colour from the panel, the Sun and its arrow coloured
   alike, so the colour-split background is planned, not fixed.
 
-Install: Edit > Preferences > Add-ons > Install... -> AMVFX_Blender_Export.zip
-(or drop the amvfx_blender_export folder into your addons directory).
-Then look for the "AMVFX" tab in the 3D Viewport sidebar (N).
+Install (Blender 4.2+/5.x, incl. 5.2.2 LTS): Edit > Preferences >
+Add-ons > Install from Disk... -> AMVFX_Blender_Extension.zip
+(the extension build with blender_manifest.toml at the zip root),
+then tick "AMVFX Blender Export" to enable it. Older Blender:
+AMVFX_Blender_Export.zip (legacy add-on layout). Then look for the
+"AMVFX" tab in the 3D Viewport sidebar (N).
 """
 
 import json
@@ -79,8 +82,8 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 25, 0),
-    "blender": (3, 6, 0),    "location": "3D Viewport > Sidebar > AMVFX",
+    "version": (0, 44, 0),
+    "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
                    "matched to the plate, a ground plane, a depth-layer "
@@ -294,6 +297,18 @@ MASTER_DIMMER_MIN = 0.0
 MASTER_DIMMER_MAX = 2.0
 MASTER_DIMMER_DEFAULT = 1.0
 BULB_EMISSION = 5.0
+# Animated fade (v0.40.0): two keyframes on the dimmer itself.
+DIMMER_FADE_EASINGS = ("linear", "smooth")
+DIMMER_FADE_DEFAULT_FRAMES = 48
+DIMMER_FADE_DEFAULT_FROM = 0.0
+DIMMER_FADE_DEFAULT_TO = 1.0
+# Fade-in/hold/fade-out envelope (v0.41.0): four keyframes, three
+# when the hold is 0. Standalone copy of the master_dimmer constants.
+DIMMER_ENVELOPE_DEFAULT_FADE_IN_FRAMES = 48
+DIMMER_ENVELOPE_DEFAULT_HOLD_FRAMES = 96
+DIMMER_ENVELOPE_DEFAULT_FADE_OUT_FRAMES = 48
+DIMMER_ENVELOPE_DEFAULT_FLOOR = 0.0
+DIMMER_ENVELOPE_DEFAULT_PEAK = 1.0
 
 
 def _scaled_energy(base_strength, dimmer):
@@ -498,6 +513,115 @@ def _on_master_dimmer_change(self, context):
     _apply_master_dimmer(context)
 
 
+def _dimmer_at_frame(frame, start, frames, from_dimmer, to_dimmer,
+                     easing):
+    """Standalone copy of master_dimmer.dimmer_at_frame (clamped)."""
+    end = start + frames
+    if frame <= start:
+        return float(from_dimmer)
+    if frame >= end:
+        return float(to_dimmer)
+    t = (frame - start) / float(frames)
+    if easing == "smooth":
+        t = t * t * (3.0 - 2.0 * t)
+    return float(from_dimmer) + (float(to_dimmer)
+                                 - float(from_dimmer)) * t
+
+
+def _dimmer_envelope_keys(start, fade_in, hold, fade_out, floor, peak):
+    """Standalone copy of master_dimmer.dimmer_envelope_keyframes."""
+    peak_start = start + fade_in
+    peak_end = peak_start + hold
+    keys = [(start, float(floor)), (peak_start, float(peak))]
+    if hold:
+        keys.append((peak_end, float(peak)))
+    keys.append((peak_end + fade_out, float(floor)))
+    return keys
+
+
+def _dimmer_envelope_at_frame(frame, start, fade_in, hold, fade_out,
+                              floor, peak, easing):
+    """Standalone copy of master_dimmer.dimmer_envelope_at_frame."""
+    keys = _dimmer_envelope_keys(start, fade_in, hold, fade_out,
+                                 floor, peak)
+    if frame <= keys[0][0]:
+        return keys[0][1]
+    if frame >= keys[-1][0]:
+        return keys[-1][1]
+    for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
+        if f0 <= frame <= f1:
+            if v0 == v1:
+                return v0
+            t = (frame - f0) / float(f1 - f0)
+            if easing == "smooth":
+                t = t * t * (3.0 - 2.0 * t)
+            return v0 + (v1 - v0) * t
+    return keys[-1][1]
+
+
+def _master_dimmer_fcurves(scene):
+    """Every F-curve driving master_dimmer (legacy + slotted actions)."""
+    action = getattr(getattr(scene, "animation_data", None),
+                     "action", None)
+    if action is None:
+        return []
+    fcurves = list(getattr(action, "fcurves", []) or [])
+    for layer in getattr(action, "layers", []) or []:
+        for strip in getattr(layer, "strips", []) or []:
+            channelbag = getattr(strip, "channelbag", None)
+            if channelbag is not None:
+                fcurves += list(channelbag.fcurves)
+    return [fc for fc in fcurves
+            if fc.data_path.endswith("master_dimmer")]
+
+
+def _clear_master_dimmer_keyframes(scene):
+    """Remove every existing master-dimmer keyframe.
+
+    Re-running a fade/envelope used to leave the old keys in place,
+    so a moved fade silently kept the previous segment too. One
+    operator owns the dimmer's animation: it replaces, never stacks.
+    """
+    for fcurve in _master_dimmer_fcurves(scene):
+        for kp in reversed(list(fcurve.keyframe_points)):
+            fcurve.keyframe_points.remove(kp)
+
+
+def _keyframe_master_dimmer(context, keys, easing):
+    """Replace the dimmer animation with ``keys`` [(frame, value)]."""
+    props = context.scene.amvfx
+    _clear_master_dimmer_keyframes(context.scene)
+    for frame, value in keys:
+        props.master_dimmer = value
+        props.keyframe_insert(data_path="master_dimmer", frame=frame)
+    interp = "LINEAR" if easing == "linear" else "BEZIER"
+    lo, hi = keys[0][0], keys[-1][0]
+    for fcurve in _master_dimmer_fcurves(context.scene):
+        for kp in fcurve.keyframe_points:
+            if lo <= kp.co.x <= hi:
+                kp.interpolation = interp
+
+
+@bpy.app.handlers.persistent
+def _on_frame_change_apply_dimmer(scene, depsgraph=None):
+    """Re-apply the master dimmer on every frame change.
+
+    Blender does NOT call a property's update callback when animation
+    drives the value, so a keyframed dimmer would move the slider
+    without moving any light. This handler closes that gap; it is a
+    no-op in scenes without AMVFX props or rig lights.
+    """
+    props = getattr(scene, "amvfx", None)
+    if props is None:
+        return
+
+    class _Ctx:
+        pass
+    ctx = _Ctx()
+    ctx.scene = scene
+    _apply_master_dimmer(ctx)
+
+
 # --------------------------------------------------------------------------
 # properties
 # --------------------------------------------------------------------------
@@ -577,6 +701,65 @@ class AMVFXProps(PropertyGroup):
         default=MASTER_DIMMER_DEFAULT,
         min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX,
         update=_on_master_dimmer_change)
+    dimmer_fade_from: FloatProperty(
+        name="Dimmer Fade From",
+        description="Master dimmer value at the fade's first frame "
+                    "(0 = blackout, 1 = rig as built)",
+        default=DIMMER_FADE_DEFAULT_FROM,
+        min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX)
+    dimmer_fade_to: FloatProperty(
+        name="Dimmer Fade To",
+        description="Master dimmer value at the fade's last frame",
+        default=DIMMER_FADE_DEFAULT_TO,
+        min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX)
+    dimmer_fade_frames: IntProperty(
+        name="Dimmer Fade Frames",
+        description="Fade length in frames (48 = 2s at 24fps)",
+        default=DIMMER_FADE_DEFAULT_FRAMES, min=1, max=10000)
+    dimmer_fade_start_frame: IntProperty(
+        name="Dimmer Fade Start Frame",
+        description="First frame of the master-dimmer fade",
+        default=1, min=1, max=10000)
+    dimmer_fade_easing: EnumProperty(
+        name="Dimmer Fade Easing",
+        description="Linear rides the fader evenly; Smooth eases in "
+                    "and out (Bezier keyframes)",
+        items=[("smooth", "Smooth", "Ease in and out"),
+               ("linear", "Linear", "Even ride")],
+        default="smooth")
+    dimmer_envelope_floor: FloatProperty(
+        name="Envelope Floor",
+        description="Master dimmer value before the fade-in and "
+                    "after the fade-out (0 = blackout)",
+        default=DIMMER_ENVELOPE_DEFAULT_FLOOR,
+        min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX)
+    dimmer_envelope_peak: FloatProperty(
+        name="Envelope Peak",
+        description="Master dimmer value held between the fades "
+                    "(1 = rig as built)",
+        default=DIMMER_ENVELOPE_DEFAULT_PEAK,
+        min=MASTER_DIMMER_MIN, max=MASTER_DIMMER_MAX)
+    dimmer_envelope_fade_in_frames: IntProperty(
+        name="Envelope Fade-In Frames",
+        description="Fade-in length in frames (48 = 2s at 24fps)",
+        default=DIMMER_ENVELOPE_DEFAULT_FADE_IN_FRAMES,
+        min=1, max=10000)
+    dimmer_envelope_hold_frames: IntProperty(
+        name="Envelope Hold Frames",
+        description="Frames held at the peak between the fades "
+                    "(0 = the fades meet at one peak point)",
+        default=DIMMER_ENVELOPE_DEFAULT_HOLD_FRAMES,
+        min=0, max=10000)
+    dimmer_envelope_fade_out_frames: IntProperty(
+        name="Envelope Fade-Out Frames",
+        description="Fade-out length in frames (48 = 2s at 24fps)",
+        default=DIMMER_ENVELOPE_DEFAULT_FADE_OUT_FRAMES,
+        min=1, max=10000)
+    dimmer_envelope_start_frame: IntProperty(
+        name="Envelope Start Frame",
+        description="First frame of the fade-in/hold/fade-out "
+                    "envelope",
+        default=1, min=1, max=10000)
     light_azimuth: FloatProperty(
         name="Key Light Azimuth",
         description="Compass angle of the key light around the plate: "
@@ -4574,6 +4757,63 @@ class AMVFX_OT_apply_preset(Operator):
         return {"FINISHED"}
 
 
+class AMVFX_OT_animate_dimmer(Operator):
+    bl_idname = "amvfx.animate_master_dimmer"
+    bl_label = "Animate Master Dimmer (Fade)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        props = context.scene.amvfx
+        start = int(props.dimmer_fade_start_frame)
+        frames = int(props.dimmer_fade_frames)
+        end = start + frames
+        _keyframe_master_dimmer(
+            context,
+            [(start, props.dimmer_fade_from),
+             (end, props.dimmer_fade_to)],
+            props.dimmer_fade_easing)
+        # Leave the slider where the playhead is, not at the end value.
+        props.master_dimmer = _dimmer_at_frame(
+            context.scene.frame_current, start, frames,
+            props.dimmer_fade_from, props.dimmer_fade_to,
+            props.dimmer_fade_easing)
+        self.report({"INFO"},
+                    f"Master dimmer fade keyframed: "
+                    f"{props.dimmer_fade_from:.2f} -> "
+                    f"{props.dimmer_fade_to:.2f}, frames {start}-{end} "
+                    f"({props.dimmer_fade_easing})")
+        return {"FINISHED"}
+
+
+class AMVFX_OT_animate_dimmer_envelope(Operator):
+    bl_idname = "amvfx.animate_master_dimmer_envelope"
+    bl_label = "Animate Master Dimmer (Fade In / Hold / Fade Out)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        props = context.scene.amvfx
+        start = int(props.dimmer_envelope_start_frame)
+        fade_in = int(props.dimmer_envelope_fade_in_frames)
+        hold = int(props.dimmer_envelope_hold_frames)
+        fade_out = int(props.dimmer_envelope_fade_out_frames)
+        keys = _dimmer_envelope_keys(
+            start, fade_in, hold, fade_out,
+            props.dimmer_envelope_floor, props.dimmer_envelope_peak)
+        _keyframe_master_dimmer(context, keys,
+                                props.dimmer_fade_easing)
+        props.master_dimmer = _dimmer_envelope_at_frame(
+            context.scene.frame_current, start, fade_in, hold,
+            fade_out, props.dimmer_envelope_floor,
+            props.dimmer_envelope_peak, props.dimmer_fade_easing)
+        self.report({"INFO"},
+                    f"Master dimmer envelope keyframed: "
+                    f"{props.dimmer_envelope_floor:.2f} -> "
+                    f"{props.dimmer_envelope_peak:.2f} -> "
+                    f"{props.dimmer_envelope_floor:.2f}, frames "
+                    f"{keys[0][0]}-{keys[-1][0]} "
+                    f"({props.dimmer_fade_easing})")
+        return {"FINISHED"}
+
 class AMVFX_OT_key_light(Operator):
     bl_idname = "amvfx.add_key_light"
     bl_label = "Add Key Light + Direction Arrow"
@@ -4871,6 +5111,20 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "preset")
         plan_box.operator("amvfx.apply_lighting_preset", icon="LIGHT")
         plan_box.prop(props, "master_dimmer", slider=True)
+        plan_box.operator("amvfx.animate_master_dimmer", icon="PLAY")
+        plan_box.prop(props, "dimmer_fade_from")
+        plan_box.prop(props, "dimmer_fade_to")
+        plan_box.prop(props, "dimmer_fade_frames")
+        plan_box.prop(props, "dimmer_fade_start_frame")
+        plan_box.prop(props, "dimmer_fade_easing")
+        plan_box.operator("amvfx.animate_master_dimmer_envelope",
+                          icon="PLAY")
+        plan_box.prop(props, "dimmer_envelope_floor")
+        plan_box.prop(props, "dimmer_envelope_peak")
+        plan_box.prop(props, "dimmer_envelope_fade_in_frames")
+        plan_box.prop(props, "dimmer_envelope_hold_frames")
+        plan_box.prop(props, "dimmer_envelope_fade_out_frames")
+        plan_box.prop(props, "dimmer_envelope_start_frame")
         plan_box.operator("amvfx.add_camera", icon="CAMERA_DATA")
         plan_box.operator("amvfx.add_ground_plane", icon="MESH_PLANE")
         plan_box.prop(props, "ground_depth")
@@ -4986,7 +5240,9 @@ class AMVFX_PT_panel(Panel):
 
 classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
-           AMVFX_OT_apply_preset, AMVFX_OT_key_light, AMVFX_OT_motion_path,
+           AMVFX_OT_apply_preset, AMVFX_OT_animate_dimmer,
+           AMVFX_OT_animate_dimmer_envelope,
+           AMVFX_OT_key_light, AMVFX_OT_motion_path,
            AMVFX_OT_animate_camera, AMVFX_OT_subject_path,
            AMVFX_OT_animate_subject, AMVFX_OT_animate_light,
            AMVFX_OT_fill_light, AMVFX_OT_animate_fill_light,
@@ -5003,9 +5259,17 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.amvfx = PointerProperty(type=AMVFXProps)
+    if _on_frame_change_apply_dimmer not in \
+            bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(
+            _on_frame_change_apply_dimmer)
 
 
 def unregister():
+    if _on_frame_change_apply_dimmer in \
+            bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(
+            _on_frame_change_apply_dimmer)
     del bpy.types.Scene.amvfx
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

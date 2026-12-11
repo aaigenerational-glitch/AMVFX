@@ -96,3 +96,82 @@ def test_addon_wiring_offers_and_applies_the_dimmer():
     # No rig light may set energy straight from a panel strength.
     assert not re.search(r"light_data\.energy = props\.", text)
     assert "light_data.energy = strength" not in text
+
+
+def test_dimmer_fade_keyframes_and_values():
+    keys = master_dimmer.dimmer_fade_keyframes(1, 48, 0.0, 1.0)
+    assert keys == ((1, 0.0), (49, 1.0))
+    at = master_dimmer.dimmer_at_frame
+    assert at(0, 1, 48, 0.0, 1.0) == 0.0      # holds before
+    assert at(99, 1, 48, 0.0, 1.0) == 1.0     # holds after
+    assert at(25, 1, 48, 0.0, 1.0, "linear") == 0.5
+    assert at(25, 1, 48, 0.0, 1.0, "smooth") == 0.5
+    # Smooth starts slower than linear, ends faster.
+    assert at(13, 1, 48, 0.0, 1.0, "smooth") < 0.25
+    assert at(37, 1, 48, 0.0, 1.0, "smooth") > 0.75
+    # Fade down to blackout works too.
+    assert at(49, 1, 48, 1.0, 0.0) == 0.0
+    for bad in ((0, 48, 0.0, 1.0), (1, 0, 0.0, 1.0),
+                (1, 48, -0.1, 1.0), (1, 48, 0.0, 2.1),
+                (True, 48, 0.0, 1.0)):
+        with pytest.raises(ValueError):
+            master_dimmer.dimmer_fade_keyframes(*bad)
+    with pytest.raises(ValueError):
+        master_dimmer.dimmer_fade_keyframes(1, 48, 0.0, 1.0, "bounce")
+
+
+def test_addon_dimmer_fade_wiring():
+    text = ADDON.read_text()
+    for name in ("DIMMER_FADE_DEFAULT_FRAMES",):
+        match = re.search(rf"^{name} = ([0-9.]+)$", text, re.M)
+        assert match and int(float(match.group(1))) == \
+            getattr(master_dimmer, name)
+    assert 'bl_idname = "amvfx.animate_master_dimmer"' in text
+    assert 'props.keyframe_insert(data_path="master_dimmer"' in text
+    # Playback needs the frame-change handler (update callbacks do
+    # not fire when animation drives a property).
+    assert "_on_frame_change_apply_dimmer" in text
+    assert "frame_change_post.append" in text
+    assert "frame_change_post.remove" in text
+    assert 'plan_box.operator("amvfx.animate_master_dimmer"' in text
+
+
+def test_dimmer_envelope_keyframes_and_values():
+    keys = master_dimmer.dimmer_envelope_keyframes(1, 48, 96, 48)
+    assert keys == ((1, 0.0), (49, 1.0), (145, 1.0), (193, 0.0))
+    # Zero hold: the fades meet at a single peak point.
+    assert master_dimmer.dimmer_envelope_keyframes(
+        1, 48, 0, 48, 0.2, 1.5) == ((1, 0.2), (49, 1.5), (97, 0.2))
+    at = master_dimmer.dimmer_envelope_at_frame
+    assert at(0, 1, 48, 96, 48) == 0.0       # holds before
+    assert at(25, 1, 48, 96, 48, easing="linear") == 0.5
+    assert at(100, 1, 48, 96, 48) == 1.0     # the hold
+    assert at(169, 1, 48, 96, 48, easing="linear") == 0.5
+    assert at(999, 1, 48, 96, 48) == 0.0     # holds after
+    for bad in ((0, 48, 96, 48), (1, 0, 96, 48), (1, 48, -1, 48),
+                (1, 48, 96, 0), (1, 48, 96, 48, -0.1),
+                (1, 48, 96, 48, 0.0, 2.1)):
+        with pytest.raises(ValueError):
+            master_dimmer.dimmer_envelope_keyframes(*bad)
+    with pytest.raises(ValueError):
+        master_dimmer.dimmer_envelope_keyframes(
+            1, 48, 96, 48, easing="bounce")
+
+
+def test_addon_dimmer_envelope_wiring():
+    text = ADDON.read_text()
+    for name in ("DIMMER_ENVELOPE_DEFAULT_FADE_IN_FRAMES",
+                 "DIMMER_ENVELOPE_DEFAULT_HOLD_FRAMES",
+                 "DIMMER_ENVELOPE_DEFAULT_FADE_OUT_FRAMES",
+                 "DIMMER_ENVELOPE_DEFAULT_FLOOR",
+                 "DIMMER_ENVELOPE_DEFAULT_PEAK"):
+        match = re.search(rf"^{name} = ([0-9.]+)$", text, re.M)
+        assert match, name
+        assert float(match.group(1)) == getattr(master_dimmer, name), name
+    assert 'bl_idname = "amvfx.animate_master_dimmer_envelope"' in text
+    assert "AMVFX_OT_animate_dimmer_envelope," in text  # registered
+    assert 'plan_box.operator("amvfx.animate_master_dimmer_envelope"' \
+        in text
+    # Re-running replaces old dimmer keys instead of stacking segments.
+    assert "_clear_master_dimmer_keyframes(context.scene)" in text
+    assert "keyframe_points.remove(kp)" in text

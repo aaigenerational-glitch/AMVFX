@@ -1,0 +1,282 @@
+"""Character Stage (WIP, started 2026-12-10): place an alpha-isolated
+character onto a user background plate with an auto-generated shadow
+behind/under them and rim/back light auto-matched to the plate.
+
+Core engine only in this bundle — desktop/AE/CLI surfaces follow.
+Pure numpy. Conventions match amvfx.relight: depth 1 = near, 0 = far;
+light azimuth 0 = front/camera side, 90 = camera-right, 180 = behind
+(backlight), 270 = camera-left. Images are float RGB in [0, 1]
+(uint8 is accepted and converted); alpha/depth are float in [0, 1].
+"""
+import math
+
+import numpy as np
+
+
+def _as_rgb(img, name):
+    a = np.asarray(img)
+    if a.dtype == np.uint8:
+        a = a.astype(np.float32) / 255.0
+    a = np.asarray(a, dtype=np.float32)
+    if a.ndim != 3 or a.shape[2] != 3 or 0 in a.shape:
+        raise ValueError(f"{name} must be an HxWx3 image, got {a.shape}")
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} contains non-finite pixels")
+    return np.clip(a, 0.0, 1.0)
+
+
+def _as_gray(a, shape, name):
+    a = np.asarray(a)
+    if a.dtype == np.uint8:
+        a = a.astype(np.float32) / 255.0
+    a = np.asarray(a, dtype=np.float32)
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    if a.shape != shape:
+        raise ValueError(f"{name} shape {a.shape} does not match {shape}")
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} contains non-finite pixels")
+    return np.clip(a, 0.0, 1.0)
+
+
+def _finite(value, name, lo, hi):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number") from None
+    if isinstance(value, bool) or not math.isfinite(v):
+        raise ValueError(f"{name} must be a finite number")
+    return max(lo, min(hi, v))
+
+
+def sample_plate(plate):
+    """Sample a background plate: mean colour, bright (light-source)
+    colour, and the dominant light azimuth from the luminance centroid
+    (a bright region at frame-right reads as light from the right)."""
+    rgb = _as_rgb(plate, "plate")
+    lum = rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    mean = rgb.reshape(-1, 3).mean(axis=0)
+    thresh = np.percentile(lum, 90)
+    bright_mask = lum >= thresh
+    bright = rgb[bright_mask].reshape(-1, 3).mean(axis=0)
+    # Weight by luminance above the mean so a flat plate has no strong
+    # direction instead of a noise-driven one.
+    w = np.clip(lum - lum.mean(), 0.0, None)
+    total = float(w.sum())
+    h, wd = lum.shape
+    if total <= 1e-9:
+        azimuth, confidence = 0.0, 0.0
+    else:
+        ys, xs = np.mgrid[0:h, 0:wd]
+        cx = float((w * xs).sum() / total) / max(wd - 1, 1) * 2 - 1
+        cy = float((w * ys).sum() / total) / max(h - 1, 1) * 2 - 1
+        azimuth = math.degrees(math.atan2(cx, cy)) % 360.0
+        confidence = min(1.0, math.hypot(cx, cy) * 2.0)
+    return {"mean_color": [float(c) for c in mean],
+            "bright_color": [float(c) for c in bright],
+            "azimuth_deg": float(azimuth),
+            "direction_confidence": float(confidence),
+            "mean_luminance": float(lum.mean())}
+
+
+def _box_blur(a, radius):
+    if radius < 1:
+        return a
+    out = a
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (radius, radius)
+        p = np.pad(out, pad, mode="edge")
+        c = np.cumsum(p, axis=axis, dtype=np.float64)
+        c = np.pad(c, [(1, 0) if i == axis else (0, 0) for i in range(2)])
+        hi = [slice(None)] * 2
+        lo = [slice(None)] * 2
+        hi[axis] = slice(2 * radius + 1, None)
+        lo[axis] = slice(None, -(2 * radius + 1))
+        out = ((c[tuple(hi)] - c[tuple(lo)]) / (2 * radius + 1)
+               ).astype(np.float32)
+    return out
+
+
+def _shift(a, dy, dx):
+    out = np.zeros_like(a)
+    h, w = a.shape
+    ys = slice(max(dy, 0), h + min(dy, 0))
+    xs = slice(max(dx, 0), w + min(dx, 0))
+    yt = slice(max(-dy, 0), h + min(-dy, 0))
+    xt = slice(max(-dx, 0), w + min(-dx, 0))
+    if ys.stop > ys.start and xs.stop > xs.start:
+        out[ys, xs] = a[yt, xt]
+    return out
+
+
+def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
+                   light_azimuth_deg=0.0):
+    """Shadow alpha (0..1, multiply plate by 1-this) cast behind and
+    under the character: the silhouette blurred, pushed away from the
+    light and downward, weighted toward the feet (bottom of the alpha
+    bbox) so it grounds instead of floating. Depth-aware: a nearer
+    subject (higher mean depth over the alpha) casts a darker,
+    sharper shadow; a far subject a lighter, softer one."""
+    a = np.asarray(alpha)
+    if a.dtype == np.uint8:
+        a = a.astype(np.float32) / 255.0
+    a = np.asarray(a, dtype=np.float32)
+    if a.ndim != 2 or 0 in a.shape or not np.all(np.isfinite(a)):
+        raise ValueError("alpha must be a finite 2-D map")
+    a = np.clip(a, 0.0, 1.0)
+    opacity = _finite(opacity, "opacity", 0.0, 1.0)
+    softness = int(round(_finite(softness, "softness", 0, 64)))
+    azimuth = _finite(light_azimuth_deg, "light_azimuth_deg", -1e6, 1e6)
+    if not a.any() or opacity == 0.0:
+        return np.zeros_like(a)
+    near = 0.5
+    if depth is not None:
+        d = _as_gray(depth, a.shape, "depth")
+        near = float((d * a).sum() / max(a.sum(), 1e-9))
+    radius = max(0, int(round(softness * (1.4 - 0.8 * near))))
+    shadow = a
+    for _ in range(2):  # two box passes ≈ gaussian falloff
+        shadow = _box_blur(shadow, radius)
+    rad = math.radians(azimuth)
+    dx = int(round(-math.sin(rad) * softness * 1.5))
+    dy = int(round(softness * (0.8 + 0.7 * abs(math.cos(rad)))))
+    shadow = _shift(shadow, dy, dx)
+    strength = opacity * (0.55 + 0.65 * near)
+    rows = np.where(a.max(axis=1) > 0.05)[0]
+    if rows.size == 0:
+        # A faint-but-nonzero matte (max alpha <= 0.05) has no feet
+        # row; it still casts its (very light) shadow unweighted
+        # instead of crashing on the empty row list.
+        return np.clip(shadow * strength, 0.0, 1.0)
+    top, bottom = rows[0], rows[-1]
+    span = max(bottom - top, 1)
+    yy = np.arange(a.shape[0], dtype=np.float32)[:, None]
+    feet = np.clip((yy - top) / span, 0.0, 1.0) ** 1.5
+    return np.clip(shadow * (0.35 + 0.65 * feet) * strength, 0.0, 1.0)
+
+
+def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
+              strength=0.8, width=2):
+    """Add plate-matched rim/back light to the character's silhouette
+    edge on the side facing the plate's light. Returns new RGB."""
+    rgb = _as_rgb(character_rgb, "character")
+    a = _as_gray(alpha, rgb.shape[:2], "alpha")
+    strength = _finite(strength, "strength", 0.0, 4.0)
+    width = int(round(_finite(width, "width", 1, 16)))
+    color = np.asarray(bright_color, dtype=np.float32)
+    if color.shape != (3,) or not np.all(np.isfinite(color)):
+        raise ValueError("bright_color must be three finite numbers")
+    color = np.clip(color, 0.0, 1.0)
+    eroded = a
+    for _ in range(width):
+        eroded = np.minimum(np.minimum(_shift(eroded, 1, 0),
+                                       _shift(eroded, -1, 0)),
+                            np.minimum(_shift(eroded, 0, 1),
+                                       _shift(eroded, 0, -1)))
+        eroded = np.minimum(eroded, a)
+    edge = np.clip(a - eroded, 0.0, 1.0)
+    gy, gx = np.gradient(a)
+    rad = math.radians(_finite(azimuth_deg, "azimuth_deg", -1e6, 1e6))
+    # Edge normal points outward (down alpha gradient); rim shows where
+    # the outward normal faces the light direction.
+    lx, ly = math.sin(rad), math.cos(rad)
+    facing = np.clip(-(gx * lx + gy * ly) * 4.0, 0.0, 1.0)
+    rim = edge * (0.25 + 0.75 * facing) * strength
+    return np.clip(rgb + rim[:, :, None] * color[None, None, :], 0.0, 1.0)
+
+
+def placement_for_depth(depth_value):
+    """Depth-aware placement hint: nearer characters sit larger and
+    lower in frame. depth 1 = near, 0 = far."""
+    d = _finite(depth_value, "depth_value", 0.0, 1.0)
+    return {"scale": 0.55 + 0.65 * d, "y_offset_frac": 0.18 * d - 0.06}
+
+
+def _resize_bilinear(a, out_h, out_w):
+    """Bilinear resize of an HxW or HxWx3 float array (pure numpy, so
+    placement needs no OpenCV)."""
+    h, w = a.shape[:2]
+    if (h, w) == (out_h, out_w):
+        return a
+    ys = np.clip((np.arange(out_h) + 0.5) * h / out_h - 0.5, 0, h - 1)
+    xs = np.clip((np.arange(out_w) + 0.5) * w / out_w - 0.5, 0, w - 1)
+    y0, x0 = ys.astype(int), xs.astype(int)
+    y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
+    fy = (ys - y0).reshape(-1, 1).astype(np.float32)
+    fx = (xs - x0).reshape(1, -1).astype(np.float32)
+    if a.ndim == 3:
+        fy, fx = fy[:, :, None], fx[:, :, None]
+    top = a[y0][:, x0] * (1 - fx) + a[y0][:, x1] * fx
+    bot = a[y1][:, x0] * (1 - fx) + a[y1][:, x1] * fx
+    return (top * (1 - fy) + bot * fy).astype(np.float32)
+
+
+def place_character(character_rgb, alpha, plate_shape, scale=None,
+                    center_x=0.5, bottom_y=1.0, depth_value=None):
+    """Place a character onto a plate-sized canvas WITHOUT stretching:
+    aspect is preserved, the character's height is ``scale`` × plate
+    height (default: depth-aware via placement_for_depth when a depth
+    value is given, else 0.9), centred at ``center_x`` and standing
+    with its feet at ``bottom_y`` (fractions of the plate). Overflow
+    is clipped. Returns {rgb, alpha, placement} canvases ready for
+    composite(). Previously the CLI stretched the character to the
+    plate's exact shape, distorting any mismatched aspect."""
+    char = _as_rgb(character_rgb, "character")
+    a = _as_gray(alpha, char.shape[:2], "alpha")
+    if len(plate_shape) != 2 or min(plate_shape) < 1:
+        raise ValueError(f"plate_shape must be (h, w), got {plate_shape}")
+    ph, pw = int(plate_shape[0]), int(plate_shape[1])
+    y_offset = 0.0
+    if scale is None:
+        if depth_value is not None:
+            hint = placement_for_depth(depth_value)
+            scale, y_offset = hint["scale"], hint["y_offset_frac"]
+        else:
+            scale = 0.9
+    scale = _finite(scale, "scale", 0.05, 4.0)
+    cx = _finite(center_x, "center_x", -1.0, 2.0)
+    by = _finite(bottom_y, "bottom_y", -1.0, 2.0) + y_offset
+    out_h = max(1, int(round(ph * scale)))
+    out_w = max(1, int(round(out_h * char.shape[1] / char.shape[0])))
+    rgb = _resize_bilinear(char, out_h, out_w)
+    alp = _resize_bilinear(a, out_h, out_w)
+    x0 = int(round(cx * pw - out_w / 2))
+    y0 = int(round(by * ph - out_h))
+    canvas_rgb = np.zeros((ph, pw, 3), np.float32)
+    canvas_a = np.zeros((ph, pw), np.float32)
+    sx0, sy0 = max(0, -x0), max(0, -y0)
+    dx0, dy0 = max(0, x0), max(0, y0)
+    w = min(out_w - sx0, pw - dx0)
+    h = min(out_h - sy0, ph - dy0)
+    if w > 0 and h > 0:
+        canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = rgb[sy0:sy0 + h, sx0:sx0 + w]
+        canvas_a[dy0:dy0 + h, dx0:dx0 + w] = alp[sy0:sy0 + h, sx0:sx0 + w]
+    return {"rgb": canvas_rgb, "alpha": canvas_a,
+            "placement": {"scale": scale, "center_x": cx,
+                          "bottom_y": by, "box": [x0, y0, out_w, out_h]}}
+
+
+def composite(character_rgb, alpha, plate, depth=None,
+              shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8):
+    """Full Character Stage composite preview on the plate. Returns
+    {image, shadow, plate_sample}; the plate's sampled light drives
+    both the shadow direction and the rim colour/direction."""
+    plate_rgb = _as_rgb(plate, "plate")
+    char = _as_rgb(character_rgb, "character")
+    if char.shape != plate_rgb.shape:
+        raise ValueError(f"character shape {char.shape} does not match "
+                         f"plate shape {plate_rgb.shape} — resize/place "
+                         "the character on the plate first")
+    a = _as_gray(alpha, char.shape[:2], "alpha")
+    sample = sample_plate(plate_rgb)
+    shadow = contact_shadow(a, depth=depth, opacity=shadow_opacity,
+                            softness=shadow_softness,
+                            light_azimuth_deg=sample["azimuth_deg"])
+    lit = rim_light(char, a, sample["bright_color"],
+                    azimuth_deg=sample["azimuth_deg"],
+                    strength=rim_strength)
+    grounded = plate_rgb * (1.0 - shadow[:, :, None])
+    image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
+    return {"image": np.clip(image, 0.0, 1.0), "shadow": shadow,
+            "plate_sample": sample}

@@ -244,39 +244,75 @@ def install_models(target, full, dry):
     subprocess.run([py, "-c", code] + models, check=True)
 
 
+def _blender_version_of_dir(path):
+    """(major, minor) from a .../Blender/<ver>/... user dir, else None."""
+    for part in path.replace("\\", "/").split("/"):
+        bits = part.split(".")
+        if len(bits) >= 2 and all(b.isdigit() for b in bits[:2]):
+            return (int(bits[0]), int(bits[1]))
+    return None
+
+
+def blender_install_plan(addons_dirs):
+    """Where the add-on goes per detected Blender user folder.
+
+    Blender 4.2+/5.x (incl. 5.2.2 LTS) uses the Extensions system:
+    the package (with blender_manifest.toml) belongs in
+    <ver>/extensions/user_default/amvfx_blender_export and enables as
+    module 'bl_ext.user_default.amvfx_blender_export'. Dropping it in
+    the legacy scripts/addons folder is why it did not show in
+    Preferences > Add-ons on 5.2.2 (John, 2026-12-10). Older Blender
+    keeps the legacy scripts/addons layout.
+    Returns [(dest_dir, module_name), ...]."""
+    plan = []
+    for d in addons_dirs:
+        ver = _blender_version_of_dir(d)
+        # d is <base>/<ver>/scripts/addons (either separator style)
+        norm = d.replace("\\", "/").rstrip("/")
+        ver_dir = norm.rsplit("/", 2)[0]
+        if ver and ver >= (4, 2):
+            plan.append((os.path.join(ver_dir, "extensions",
+                                      "user_default",
+                                      "amvfx_blender_export"),
+                         "bl_ext.user_default.amvfx_blender_export"))
+        else:
+            plan.append((os.path.join(d, "amvfx_blender_export"),
+                         "amvfx_blender_export"))
+    return plan
+
+
 def install_blender_addon(target, dry):
     dirs = detect_blender_addons_dirs()
     src = os.path.join(PAYLOAD, "Blender Export", "amvfx_blender_export")
     if not dirs:
         log("Blender add-on: no Blender user folders detected - skipped. "
-            "Install later by copying 'Blender Export/amvfx_blender_export' "
-            "into Blender's scripts/addons folder.")
+            "In Blender 4.2+/5.x use Edit > Preferences > Add-ons > "
+            "Install from Disk with AMVFX_Blender_Extension.zip "
+            "(build it: python \"Blender Export/build_zip.py\").")
         return
-    for d in dirs:
-        dst = os.path.join(d, "amvfx_blender_export")
+    modules = []
+    for dst, module in blender_install_plan(dirs):
         log(f"Blender add-on -> {dst}")
+        modules.append(module)
         if dry:
             continue
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
         if os.path.exists(dst):
             shutil.rmtree(dst)
         shutil.copytree(src, dst, ignore=IGNORE)
     binary = detect_blender_binary()
     if binary and not dry:
         log("Blender add-on: enabling in Blender preferences...")
-        # NOTE: no --factory-startup here on purpose. Factory startup
-        # loads Blender's defaults instead of the user's preferences,
-        # so the save_userpref() below would overwrite the user's real
-        # preferences (keymap, theme, other enabled add-ons) with
-        # factory defaults. Loading the user's own preferences and
-        # enabling AMVFX on top of them preserves everything else.
+        # NOTE: no --factory-startup (would overwrite user prefs).
+        enables = "; ".join(
+            "bpy.ops.preferences.addon_enable(module=%r)" % m
+            for m in sorted(set(modules)))
         expr = ("import bpy; "
-                "bpy.ops.preferences.addon_enable("
-                "module='amvfx_blender_export'); "
+                "try:\n " + enables.replace("; ", "\nexcept Exception: pass\ntry:\n ")
+                + "\nexcept Exception: pass\n"
                 "bpy.ops.wm.save_userpref()")
         try:
-            subprocess.run([binary, "-b",
-                            "--python-expr", expr],
+            subprocess.run([binary, "-b", "--python-expr", expr],
                            capture_output=True, timeout=300)
             log("Blender add-on: enabled (restart Blender if it is open).")
         except Exception as exc:
@@ -284,7 +320,6 @@ def install_blender_addon(target, dry):
                 "Edit > Preferences > Add-ons.")
     elif binary:
         log("Blender add-on: (dry-run) would auto-enable via " + binary)
-
 
 def install_ae_panel(target, dry):
     dirs = detect_ae_panel_dirs()

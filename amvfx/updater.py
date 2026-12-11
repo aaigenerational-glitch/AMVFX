@@ -53,24 +53,57 @@ def _fetch(url):
 
 
 def parse_version(text):
+    # A prerelease/build suffix must not merge into the patch
+    # number: "0.94.0-rc1" used to parse as (0, 94, 1) — newer
+    # than the 0.94.0 release, a phantom update offered forever
+    # (same for "+build5"). Cut the suffix off first, then take
+    # each chunk's leading ASCII digits only: str.isdigit() also
+    # matches superscripts ("\u00b2"), which int() then crashed
+    # on, killing the update check outright.
+    core = str(text).strip().lstrip("vV")
+    core = core.split("-", 1)[0].split("+", 1)[0]
     parts = []
-    for chunk in str(text).strip().split("."):
-        digits = "".join(c for c in chunk if c.isdigit())
-        parts.append(int(digits) if digits else 0)
+    for chunk in core.split("."):
+        digits = ""
+        for c in chunk.strip():
+            if not ("0" <= c <= "9"):
+                break
+            digits += c
+        # Cap the digit run before int(): a version chunk with
+        # more than Python's 4300-digit int limit (a corrupt or
+        # hostile VERSION file) crashed the update check with a
+        # raw ValueError. 18 digits is beyond any real version,
+        # and capping keeps the leading digits, so ordering
+        # between huge chunks still reads correctly.
+        parts.append(int(digits[:18]) if digits else 0)
     return tuple(parts) or (0,)
 
 
 def is_newer(remote, local):
-    return parse_version(remote) > parse_version(local)
+    # Pad to equal length: "0.35" == "0.35.0", not older (tuple
+    # comparison alone would call (0, 35) < (0, 35, 0) and offer a
+    # phantom update forever).
+    r, l = parse_version(remote), parse_version(local)
+    n = max(len(r), len(l))
+    return r + (0,) * (n - len(r)) > l + (0,) * (n - len(l))
 
 
 def local_version(app_dir):
     vf = os.path.join(app_dir, "VERSION")
     if os.path.isfile(vf):
-        with open(vf) as f:
-            v = f.read().strip()
-            if v:
-                return v
+        # A corrupt/unreadable VERSION (binary bytes from a bad
+        # unzip, a locked file) used to raise UnicodeDecodeError
+        # / OSError here and kill the whole update check before
+        # it started; fall through to the packaged version.
+        try:
+            with open(vf, encoding="utf-8", errors="replace") as f:
+                v = f.read().strip()
+        except OSError:
+            v = ""
+        # Replacement characters mean the bytes were not a
+        # version at all — do not report them as one.
+        if v and "\ufffd" not in v:
+            return v
     try:
         from amvfx import __version__
         return __version__
@@ -105,12 +138,24 @@ def recent_commits(limit=5):
         for c in data:
             if not isinstance(c, dict):
                 continue
-            inner = c.get("commit") or {}
-            msg = inner.get("message") or ""
+            # Field types are not guaranteed either: a non-dict
+            # commit/committer or a non-string sha/message/date
+            # (a proxy, a mock, a changed API) used to crash here
+            # with AttributeError/TypeError, breaking the promise
+            # above that this never raises. Coerce defensively.
+            inner = c.get("commit")
+            inner = inner if isinstance(inner, dict) else {}
+            msg = inner.get("message")
+            msg = msg if isinstance(msg, str) else ""
+            sha = c.get("sha")
+            committer = inner.get("committer")
+            committer = (committer if isinstance(committer, dict)
+                         else {})
+            date = committer.get("date")
             commits.append({
-                "sha": (c.get("sha") or "")[:7],
+                "sha": sha[:7] if isinstance(sha, str) else "",
                 "message": msg.splitlines()[0].strip() if msg else "",
-                "date": (inner.get("committer") or {}).get("date", ""),
+                "date": date if isinstance(date, str) else "",
             })
     return commits
 
@@ -131,32 +176,61 @@ def model_changes(old_manifest, new_manifest):
     marks it replaced; each such change becomes a notice so the user
     is told before anything leaves their cache.
     """
-    old = (old_manifest or {}).get("models", {})
-    new = (new_manifest or {}).get("models", {})
+    # Manifest shapes are not guaranteed either: a hand-edited or
+    # corrupt models.json (local or remote) whose "models" or a
+    # model entry is a string/list used to crash here with
+    # AttributeError. Coerce non-dicts to empty so good entries
+    # still produce their notices.
+    def _models(manifest):
+        models = (manifest.get("models")
+                  if isinstance(manifest, dict) else None)
+        return models if isinstance(models, dict) else {}
+
+    def _repo(info):
+        return info.get("repo", "") if isinstance(info, dict) else ""
+
+    old = _models(old_manifest)
+    new = _models(new_manifest)
     notices = []
     for name, info in new.items():
         if name not in old:
             notices.append({"model": name, "change": "added",
-                            "detail": info.get("repo", "")})
-        elif old[name].get("repo") != info.get("repo"):
+                            "detail": _repo(info)})
+        elif _repo(old[name]) != _repo(info):
             notices.append({"model": name, "change": "replaced",
-                            "detail": f"{old[name].get('repo')} -> "
-                                      f"{info.get('repo')}; the old "
+                            "detail": f"{_repo(old[name])} -> "
+                                      f"{_repo(info)}; the old "
                                       "model will be removed"})
     for name, info in old.items():
         if name not in new:
+            # Same malformed-entry guard as above: this branch
+            # still called info.get() directly, so a removed
+            # model whose old entry was a string/list crashed
+            # the diff the v0.98.0 fix was meant to harden.
+            repo = _repo(info)
             notices.append({"model": name, "change": "removed",
-                            "detail": f"{info.get('repo', '')} is no "
-                                      "longer used and will be removed"})
+                            "detail": (f"{repo} is no longer used "
+                                       "and will be removed"
+                                       if repo else
+                                       "no longer used and will "
+                                       "be removed")})
     return notices
 
 
 def next_check_due(settings, now):
     """Auto-update schedule: (due: bool, seconds_until_due)."""
+    settings = settings if isinstance(settings, dict) else {}
     if not settings.get("auto_update", True):
         return False, None
-    interval = max(1, int(settings.get("update_interval_hours", 24))) * 3600
-    last = float(settings.get("last_update_check") or 0)
+    try:
+        hours = int(float(settings.get("update_interval_hours", 24)))
+    except (TypeError, ValueError):
+        hours = 24
+    interval = max(1, min(hours, 24 * 30)) * 3600
+    try:
+        last = float(settings.get("last_update_check") or 0)
+    except (TypeError, ValueError):
+        last = 0
     due_at = last + interval
     return now >= due_at, max(0, int(due_at - now))
 
@@ -203,37 +277,71 @@ def apply_update(app_dir, source=None, log=print):
     work = tempfile.mkdtemp(prefix="amvfx_update_")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            # Zip-slip guard: never extract a member that would land
+            # outside the staging dir (../, absolute, drive paths).
+            root = os.path.realpath(work)
+            for member in z.infolist():
+                dest = os.path.realpath(os.path.join(work, member.filename))
+                if dest != root and not dest.startswith(root + os.sep):
+                    raise RuntimeError(
+                        f"Unsafe path in update archive: {member.filename}")
             z.extractall(work)
         roots = [d for d in os.listdir(work)
                  if os.path.isdir(os.path.join(work, d))]
         if len(roots) != 1:
             raise RuntimeError("Unexpected update archive layout.")
         src_root = os.path.join(work, roots[0])
+        # Verify the archive really is AMVFX before touching the
+        # installed payload - a truncated/wrong zip must not delete
+        # the working app.
+        if not (os.path.isfile(os.path.join(src_root, "VERSION"))
+                and os.path.isdir(os.path.join(src_root, "amvfx"))):
+            raise RuntimeError("Update archive is missing VERSION/amvfx; "
+                               "installed app left untouched.")
         new_version = local_version(src_root)
         for notice in model_changes(load_model_manifest(app_dir),
                                     load_model_manifest(src_root)):
             log(f"Model {notice['change']}: {notice['model']} - "
                 f"{notice['detail']}")
-        # Remove payload files the new release no longer ships, so the
-        # old version is fully replaced - but NEVER preserved/user data.
-        for item in UPDATE_ITEMS:
-            if item in PRESERVE:
-                continue
-            src = os.path.join(src_root, item)
-            dst = os.path.join(app_dir, item)
-            if not os.path.exists(src) and os.path.isdir(dst):
-                shutil.rmtree(dst)
-            elif not os.path.exists(src) and os.path.isfile(dst):
-                os.remove(dst)
-        for item in UPDATE_ITEMS:
-            src = os.path.join(src_root, item)
-            dst = os.path.join(app_dir, item)
-            if os.path.isdir(src):
-                if os.path.exists(dst):
-                    shutil.rmtree(dst)
-                shutil.copytree(src, dst, ignore=IGNORE)
-            elif os.path.isfile(src):
-                shutil.copy2(src, dst)
+        # Swap payload items via a backup dir: each old item is moved
+        # aside (not deleted) and only dropped once every new item is
+        # in place, so a failure mid-update rolls back to the working
+        # version instead of leaving a half-replaced app. Preserved /
+        # user data is never in UPDATE_ITEMS, so it is never touched.
+        # Backup lives inside app_dir so os.replace stays on one
+        # filesystem (temp dir may be a different device).
+        backup = os.path.join(app_dir, ".amvfx-update-backup")
+        shutil.rmtree(backup, ignore_errors=True)
+        os.makedirs(backup, exist_ok=True)
+        swapped = []
+        try:
+            for item in UPDATE_ITEMS:
+                if item in PRESERVE:
+                    continue
+                src = os.path.join(src_root, item)
+                dst = os.path.join(app_dir, item)
+                if os.path.lexists(dst):
+                    os.replace(dst, os.path.join(backup, item))
+                swapped.append(item)
+                if os.path.isdir(src):
+                    shutil.copytree(src, dst, ignore=IGNORE)
+                elif os.path.isfile(src):
+                    shutil.copy2(src, dst)
+                # item absent from new release: stays removed (the
+                # backup is dropped below on success)
+        except BaseException:
+            for item in swapped:
+                dst = os.path.join(app_dir, item)
+                saved = os.path.join(backup, item)
+                if os.path.isdir(dst) and not os.path.islink(dst):
+                    shutil.rmtree(dst, ignore_errors=True)
+                elif os.path.lexists(dst):
+                    os.remove(dst)
+                if os.path.lexists(saved):
+                    os.replace(saved, dst)
+            shutil.rmtree(backup, ignore_errors=True)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
         log(f"Updated AMVFX in place -> v{new_version}. "
             "Restart the app to use it.")
         return new_version
@@ -246,6 +354,9 @@ def main(argv=None):
     app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if "--app-dir" in argv:
         i = argv.index("--app-dir")
+        if i + 1 >= len(argv):
+            print("--app-dir needs a path")
+            return 2
         app_dir = argv[i + 1]
     if "--apply" in argv:
         info = check_for_update(app_dir)

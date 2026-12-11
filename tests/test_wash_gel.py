@@ -196,3 +196,11 @@ def test_addon_defaults_match_pure_module():
     assert "light_data.color = GEL_RGB[props.lamp2_gel]" in src
     assert "(*GEL_RGB[props.lamp_gel], 1.0)" in src
     assert "(*GEL_RGB[props.lamp2_gel], 1.0)" in src
+
+
+def test_unhashable_gel_name_is_value_error():
+    from amvfx import wash_gel
+    with pytest.raises(ValueError):
+        wash_gel.gel_rgb(["blue"])
+    with pytest.raises(ValueError):
+        wash_gel.gel_label({"gel": "blue"})

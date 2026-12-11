@@ -20,6 +20,7 @@
       <button data-section="home" class="active"><span>◆</span>Home</button>
       <button data-section="generate"><span>✦</span>Generate Passes</button>
       <button data-section="relight"><span>☀</span>Anime Relight</button>
+      <button data-section="stage"><span>◐</span>Stage &amp; Looks</button>
       <button data-section="presets"><span>▦</span>Presets</button>
       <button data-section="models"><span>⬇</span>Models</button>
       <button data-section="extensions"><span>⧉</span>Extensions</button>
@@ -180,10 +181,12 @@
           <button id="rel-previews-btn">Preset previews on my clip</button></div>
 
         <div class="player" id="rel-player">
-          <div class="player-stage">
+          <div class="player-stage" id="rel-stage">
             <video id="rel-video" playsinline></video>
             <img id="rel-frame" alt="" hidden>
             <img id="rel-overlay" alt="" hidden>
+            <button type="button" id="rel-light-handle" class="light-handle"
+              aria-label="Key light position — drag, or focus and use arrow keys">☀</button>
             <div class="player-empty" id="rel-empty">Pick a clip to preview it here</div>
           </div>
           <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0">
@@ -203,7 +206,7 @@
           </div>
         </div>
         <label class="check"><input type="checkbox" id="rel-live" checked>
-          Live relight in player (updates while playing / dragging sliders)</label>
+          Live relight in player (updates while playing, dragging sliders, or dragging the ☀ light on the preview)</label>
         <div id="rel-previews" class="thumb-grid"></div>
         <div class="sliders">
           <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"></label>
@@ -216,6 +219,27 @@
           <label>Glow <input type="range" id="rel-glow" min="0" max="1" step="0.05" value="0.25"></label>
           <label>Style <select id="rel-style"><option value="anime">Anime</option>
             <option value="realistic">Realistic</option></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="rel-anim">
+          Animate key light over the clip (start = sliders above, end = below; scrub the player to preview)</label>
+        <div class="sliders">
+          <label>End azimuth <input type="range" id="rel-end-az" min="0" max="360" value="90"></label>
+          <label>End elevation <input type="range" id="rel-end-el" min="-60" max="90" value="20"></label>
+          <label>End intensity <input type="range" id="rel-end-int" min="0" max="3" step="0.05" value="1.4"></label>
+          <label>End colour <input type="color" id="rel-end-color" value="#ffd9a0"></label>
+          <label>Easing <select id="rel-easing"><option value="smooth">Smooth</option>
+            <option value="linear">Linear</option></select></label>
+          <label>Loop <select id="rel-loop"><option value="once">Once (end on last frame)</option>
+            <option value="pingpong">Ping-pong (out and back, seamless loop)</option></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="rel-mid">
+          Add a mid keyframe (light passes through these values part-way, then continues to the end values)</label>
+        <div class="sliders">
+          <label>Mid at (fraction) <input type="range" id="rel-mid-at" min="0.05" max="0.95" step="0.05" value="0.5"></label>
+          <label>Mid azimuth <input type="range" id="rel-mid-az" min="0" max="360" value="180"></label>
+          <label>Mid elevation <input type="range" id="rel-mid-el" min="-60" max="90" value="45"></label>
+          <label>Mid intensity <input type="range" id="rel-mid-int" min="0" max="3" step="0.05" value="2"></label>
+          <label>Mid colour <input type="color" id="rel-mid-color" value="#ffffff"></label>
         </div>
         <div class="row">
           <button class="primary big" id="rel-render">Render relit clip</button>
@@ -231,6 +255,63 @@
       </div>
     </section>
 
+    <!-- STAGE & LOOKS (WIP) -->
+    <section id="section-stage" class="section">
+      <h2>Character Stage &amp; AMV Looks <span class="pill">WIP</span></h2>
+      <div class="panel">
+        <h3>Character Stage</h3>
+        <p class="hint">Place an alpha-isolated character on your background
+          plate — auto shadow behind/under them, rim light matched to the
+          plate. Aspect is preserved; scale is character height vs plate.</p>
+        <label>Character (RGBA cut-out)</label>
+        <div class="row"><input id="stage-char" placeholder="/path/to/character.png">
+          <button id="stage-char-pick">Browse…</button></div>
+        <label>Background plate</label>
+        <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png">
+          <button id="stage-plate-pick">Browse…</button></div>
+        <div class="row">
+          <label>Scale <input type="number" id="stage-scale" min="0.05" max="4"
+            step="0.05" placeholder="auto"></label>
+          <label>Centre X <input type="number" id="stage-cx" min="-1" max="2"
+            step="0.05" value="0.5"></label>
+          <label>Feet Y <input type="number" id="stage-by" min="-1" max="2"
+            step="0.05" value="1"></label>
+          <label>Finish look <select id="stage-look">
+            <option value="">None</option></select></label>
+        </div>
+        <div class="row">
+          <label>Shadow opacity <input type="number" id="stage-shadow-opacity"
+            min="0" max="1" step="0.05" value="0.55"></label>
+          <label>Shadow softness <input type="number" id="stage-shadow-softness"
+            min="0" max="64" step="1" value="6"></label>
+          <label>Rim strength <input type="number" id="stage-rim"
+            min="0" max="4" step="0.1" value="0.8"></label>
+        </div>
+        <button class="primary" id="stage-run">Composite preview</button>
+        <p class="hint" id="stage-status"></p>
+        <img id="stage-img" class="result-img" alt="" hidden>
+      </div>
+      <div class="panel">
+        <h3>AMV Looks Pack</h3>
+        <p class="hint">Film-strip previews render every look on your own
+          image. Click one to apply it full-size and export a shareable
+          .cube LUT. Custom looks are saved forever, across updates.</p>
+        <label>Your image</label>
+        <div class="row"><input id="looks-image" placeholder="/path/to/frame.png">
+          <button id="looks-pick">Browse…</button>
+          <button class="primary" id="looks-previews">Preview looks</button></div>
+        <p class="hint" id="looks-status"></p>
+        <div id="looks-strip" class="thumb-grid"></div>
+        <h3>Make your own look</h3>
+        <div class="sliders" id="look-sliders"></div>
+        <div class="row"><input id="look-name" placeholder="My look name">
+          <button id="look-save">Save custom look</button>
+          <button id="look-export">Export look file</button>
+          <button id="look-import">Import look file…</button>
+          <input type="file" id="look-import-file" accept=".json,application/json" hidden></div>
+      </div>
+    </section>
+
     <!-- PRESETS -->
     <section id="section-presets" class="section">
       <h2>Presets</h2>
@@ -238,6 +319,9 @@
         Custom presets are yours forever — updates never remove them.</p>
       <div id="preset-list" class="cards"></div>
       <h3>Your custom presets</h3>
+      <div class="row"><button id="preset-import">Import preset file…</button>
+        <input type="file" id="preset-import-file" accept=".json,application/json" hidden>
+        <span class="hint" id="preset-status"></span></div>
       <div id="custom-preset-list" class="cards"></div>
     </section>
 
@@ -369,6 +453,14 @@
         <p class="hint">Bring your own edit as the home hero loop. Built-in
           artwork is original; your clips stay on your machine.</p>
         <button class="primary" id="set-save">Save customization</button>
+        <div class="row">
+          <button id="set-export">Export settings + presets</button>
+          <button id="set-import">Import…</button>
+          <input type="file" id="set-import-file" accept=".json,application/json" hidden>
+        </div>
+        <p class="hint">Export downloads one JSON with your settings and
+          custom presets — import it on another machine or after a reinstall.
+          Models and the venv are never part of it.</p>
         <p class="hint" id="set-status"></p>
       </div>
     </section>

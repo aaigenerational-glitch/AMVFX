@@ -6,15 +6,24 @@ sockets — the Blender counterpart of Beeble's PBR loader.
 
 ## Install
 
-`AMVFX_Blender_Export.zip` → in Blender: **Edit > Preferences > Add-ons >
-Install…**, pick the zip, enable **AMVFX Blender Export**. Blender 3.6+
-(developed defensively for 3.6–4.x APIs). No zip? Copy the
-`amvfx_blender_export/` folder into your Blender addons directory instead.
-Rebuilding the zip after an add-on change: `python3 build_zip.py` from
-this folder — it zips only the source files (no `__pycache__`, no
-`.pyc`). The zip itself is not in git (`*.zip` is ignored, and the
-snapshot push is text-only): the tracked source folder is the GitHub
-copy, the zip is the local installable.
+**Blender 4.2+ / 5.x (incl. 5.2.2 LTS) — extension build:**
+`AMVFX_Blender_Extension.zip` (contains `blender_manifest.toml` +
+`__init__.py` at the zip root) → **Edit > Preferences > Add-ons >
+Install from Disk…**, pick the zip, then tick **AMVFX Blender
+Export** to enable it. The legacy-layout zip does not show up
+reliably in 5.x Preferences — use the extension zip there.
+
+**Blender < 4.2 — legacy build:** `AMVFX_Blender_Export.zip` →
+Edit > Preferences > Add-ons > Install…, enable **AMVFX Blender
+Export**.
+
+The AMVFX installer does this automatically: it detects each Blender
+version folder and installs the extension layout into
+`<version>/extensions/user_default/` for 4.2+/5.x (legacy
+`scripts/addons/` before that), then enables it. Rebuild both zips
+after an add-on change: `python3 build_zip.py` from this folder.
+Zips are not in git (`*.zip` ignored, snapshot push is text-only);
+the tracked source folder is the GitHub copy.
 
 ## Use
 

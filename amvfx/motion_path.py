@@ -44,12 +44,22 @@ import math
 PATH_TYPES = ("dolly-in", "arc", "truck")
 
 
+def _finite(name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    return float(value)
+
+
 def _check(path_type, steps, start_distance, length, arc_degrees):
     if path_type not in PATH_TYPES:
         raise ValueError(
             f"path_type must be one of {PATH_TYPES}, got {path_type!r}")
-    if steps < 2:
-        raise ValueError(f"steps must be >= 2, got {steps}")
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 2:
+        raise ValueError(f"steps must be an integer >= 2, got {steps!r}")
+    start_distance = _finite("start_distance", start_distance)
+    length = _finite("length", length)
+    arc_degrees = _finite("arc_degrees", arc_degrees)
     if start_distance <= 0.0:
         raise ValueError(
             f"start_distance must be > 0, got {start_distance}")
@@ -62,6 +72,7 @@ def _check(path_type, steps, start_distance, length, arc_degrees):
     if not 1.0 <= arc_degrees <= 180.0:
         raise ValueError(
             f"arc_degrees must be in [1, 180], got {arc_degrees}")
+    return start_distance, length, arc_degrees
 
 
 def sample_path(path_type, steps=6, start_distance=3.0, length=1.5,
@@ -71,7 +82,8 @@ def sample_path(path_type, steps=6, start_distance=3.0, length=1.5,
     Returns a list of (x, y, z) tuples, ``steps`` long, endpoints
     included, in move order.
     """
-    _check(path_type, steps, start_distance, length, arc_degrees)
+    start_distance, length, arc_degrees = _check(
+        path_type, steps, start_distance, length, arc_degrees)
     pts = []
     for i in range(steps):
         t = i / (steps - 1)  # 0 at the start of the move, 1 at the end
@@ -95,10 +107,15 @@ def aim_direction(point, target=(0.0, 0.0, 0.0)):
     aims each path empty with ``Vector(aim).to_track_quat('-Z', 'Y')``,
     the same idiom as the key-light arrow.
     """
-    dx = target[0] - point[0]
-    dy = target[1] - point[1]
-    dz = target[2] - point[2]
+    try:
+        px, py, pz = (_finite("point", v) for v in point)
+        tx, ty, tz = (_finite("target", v) for v in target)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"point and target must be finite (x, y, z), got "
+            f"{point!r} -> {target!r}") from exc
+    dx, dy, dz = tx - px, ty - py, tz - pz
     n = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if n == 0.0:
+    if n == 0.0 or not math.isfinite(n):
         raise ValueError("path point is at the target — no aim direction")
     return (dx / n, dy / n, dz / n)

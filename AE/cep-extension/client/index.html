@@ -1,81 +1,250 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>AMVFX</title>
-<style>
-  body { font-family: "Segoe UI", sans-serif; background: #232323; color: #d7d7d7;
-         font-size: 12px; margin: 10px; }
-  h3 { margin: 2px 0 8px; font-size: 13px; color: #fff; }
-  label { display: block; margin-top: 8px; color: #a8a8a8; }
-  input[type=text], select { width: 100%; box-sizing: border-box; margin-top: 2px;
-    background: #2f2f2f; color: #eee; border: 1px solid #444; padding: 4px; }
-  .row { display: flex; gap: 6px; }
-  .row > * { flex: 1; }
-  button { width: 100%; margin-top: 10px; padding: 7px; background: #1473e6;
-    color: #fff; border: 0; border-radius: 3px; cursor: pointer; }
-  button.secondary { background: #3a3a3a; }
-  .passes label { display: inline-block; margin: 2px 6px 2px 0; color: #d7d7d7; }
-  #status { margin-top: 10px; color: #9ecbff; min-height: 16px; }
-</style>
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <h3>🎬 AMVFX — VFX Passes</h3>
-  <label>AMVFX install folder</label>
-  <input type="text" id="amvfxDir" value="~/AMVFX">
-  <div class="row">
-    <div><label>Python</label><input type="text" id="py" value="python3"></div>
-    <div><label>Profile</label>
-      <select id="profile"><option>lite</option><option>gpu</option></select></div>
-  </div>
-  <label>Source image / video (full path)</label>
-  <input type="text" id="src" placeholder="/path/to/shot.mp4">
-  <button id="sel" class="secondary">Use selected timeline clip</button>
-  <label>Passes</label>
-  <div class="passes" id="passes"></div>
-  <button id="gen">1) Generate Passes (local AMVFX)</button>
-  <button id="imp" class="secondary">2) Import Passes + Build Comp</button>
-  <h3 style="margin-top:14px">Anime Relight — all passes</h3>
-  <div style="color:#a8a8a8">Normal + basecolor + roughness + metallic +
-  specular + AO + alpha + depth (not depth alone).</div>
-  <label>Preset</label>
-  <select id="relPreset">
-    <option value="studio_anime">Studio Anime</option>
-    <option value="sunset">Sunset</option>
-    <option value="neon_night">Neon Night</option>
-    <option value="moonlight">Moonlight</option>
-    <option value="horror_red">Horror Red</option>
-    <option value="golden_hour">Golden Hour</option>
-  </select>
-  <div class="row">
-    <div><label>Key azimuth</label><input type="text" id="relAz" value="315"></div>
-    <div><label>Key elevation</label><input type="text" id="relEl" value="45"></div>
-  </div>
-  <div class="row">
-    <div><label>Key intensity</label><input type="text" id="relInt" value="1.6"></div>
-    <div><label>Key colour</label><input type="color" id="relCol" value="#ffd9a8"></div>
-  </div>
-  <div class="row">
-    <div><label>Cel steps (0 smooth)</label><input type="text" id="relCel" value="3"></div>
-    <div><label>Exposure</label><input type="text" id="relExp" value="1.0"></div>
-  </div>
-  <div class="row">
-    <div><label>Specular</label><input type="text" id="relSpec" value="1.0"></div>
-    <div><label>Cast shadows</label><input type="text" id="relShadow" value="0.45"></div>
-  </div>
-  <div class="row">
-    <div><label>Look: contrast</label><input type="text" id="relContrast" value="1.0"></div>
-    <div><label>Look: glow</label><input type="text" id="relGlow" value="0"></div>
-  </div>
-  <label>Style</label>
-  <select id="relStyle"><option value="anime">Anime (cel + line art)</option>
-  <option value="realistic">Realistic (smooth)</option></select>
-  <button id="relPreviews" class="secondary">Preview presets on my clip</button>
-  <div id="relThumbs" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:6px"></div>
-  <button id="relBuild" class="secondary">3) Build Relight Comp (passes + controls)</button>
-  <button id="relRender">4) Render Relight + Import</button>
-  <div id="status">Runs your local AMVFX install; AE pauses while generating.</div>
-  <script src="./CSInterface.js"></script>
-  <script src="./main.js"></script>
+<div id="bgMedia"></div>
+<div id="app">
+  <header>
+    <div class="brand"><span class="mark">A</span>
+      <div><div class="brandName">AMVFX</div>
+      <div class="brandSub">VFX passes · Anime Relight Studio</div></div>
+    </div>
+    <span id="enginePill" class="pill warn">engine…</span>
+  </header>
+
+  <nav id="tabs" role="tablist">
+    <button data-tab="generate" class="active">Generate</button>
+    <button data-tab="import">Import</button>
+    <button data-tab="library">Library</button>
+    <button data-tab="studio">Relight Studio</button>
+    <button data-tab="customize">Customize</button>
+  </nav>
+
+  <div id="status" class="status">Ready.</div>
+  <div id="progressWrap" class="hidden"><div id="progressBar"></div></div>
+  <pre id="log" class="hidden"></pre>
+
+  <!-- GENERATE -->
+  <section id="tab-generate" class="tab active">
+    <label>AMVFX install folder</label>
+    <div class="row"><input type="text" id="amvfxDir" spellcheck="false">
+      <button class="ghost slim" id="pickDir">Browse…</button></div>
+    <div class="row">
+      <div><label>Python (blank = auto: venv → py/python)</label>
+        <input type="text" id="py" placeholder="auto" spellcheck="false"></div>
+      <div><label>Profile</label>
+        <select id="profile"><option>lite</option><option>gpu</option></select></div>
+    </div>
+    <label>Source clip / image</label>
+    <div class="row"><input type="text" id="src" placeholder="Pick a clip…" spellcheck="false">
+      <button class="ghost slim" id="pickSrc">Browse…</button></div>
+    <button id="sel" class="ghost">Use selected timeline clip</button>
+    <div id="srcPreview" class="previewBox hidden"></div>
+    <label>Passes</label>
+    <div id="passes" class="chips"></div>
+    <label class="check"><input type="checkbox" id="autoImport" checked>
+      Import passes + build comp when done</label>
+    <button id="gen" class="primary big">Generate Passes</button>
+    <button id="openStudio1" class="ghost">Open Relight Studio preview</button>
+  </section>
+
+  <!-- IMPORT -->
+  <section id="tab-import" class="tab">
+    <p class="hint">Pick the folder that contains the generated passes
+      (source/ alpha/ depth/ normal/ … or per-pass .mp4 files).</p>
+    <label>Passes folder</label>
+    <div class="row"><input type="text" id="jobDir" placeholder="…_amvfx folder" spellcheck="false">
+      <button class="ghost slim" id="pickJob">Browse…</button></div>
+    <div id="passList" class="passList"></div>
+    <button id="imp" class="primary big">Import Passes + Build Comp</button>
+    <button id="impRelight" class="ghost">Import + Build Relight Comp (controls)</button>
+    <button id="openStudio2" class="ghost">Open in Relight Studio</button>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="tab-library" class="tab">
+    <div class="row"><p class="hint grow">Generated pass jobs from your AMVFX history.</p>
+      <button class="ghost slim" id="refreshLib">Refresh</button></div>
+    <div id="libraryGrid" class="libraryGrid"></div>
+  </section>
+
+  <!-- RELIGHT STUDIO -->
+  <section id="tab-studio" class="tab">
+    <div id="stage" class="stage">
+      <img id="stageImg" alt="Relight preview">
+      <div id="stageEmpty">Generate or import passes, then preview here.<br>
+        Drag the light handles on the preview.</div>
+      <div id="handles"></div>
+    </div>
+    <div class="row center">
+      <button class="ghost slim" id="framePrev">‹</button>
+      <input type="range" id="frameScrub" min="0" max="0" value="0" class="grow">
+      <button class="ghost slim" id="frameNext">›</button>
+      <span id="frameLabel" class="pill">frame –</span>
+    </div>
+    <div class="row">
+      <div><label>Preset (previews on your clip)</label>
+        <select id="relPreset">
+          <option value="studio_anime">Studio Anime</option>
+          <option value="sunset">Sunset</option>
+          <option value="neon_night">Neon Night</option>
+          <option value="moonlight">Moonlight</option>
+          <option value="horror_red">Horror Red</option>
+          <option value="golden_hour">Golden Hour</option>
+        </select></div>
+      <div><label>Style</label>
+        <select id="relStyle"><option value="anime">Anime</option>
+        <option value="realistic">Realistic</option></select></div>
+    </div>
+    <div id="relThumbs" class="thumbs"></div>
+    <button id="relPreviews" class="ghost">Preview presets on my clip</button>
+
+    <div class="row center"><h4 class="grow">Lights</h4>
+      <button class="ghost slim" id="addLight">+ Add light</button></div>
+    <div id="lightList"></div>
+
+    <h4>Look</h4>
+    <div class="sliders" id="lookSliders"></div>
+    <h4>Third-party plugins <span class="pill warn">WIP</span></h4>
+    <p class="hint">Detect Optical Flares, Saber, Deep Glow, Magic Bullet
+      Looks, Red Giant, Sapphire, BCC, Twixtor, RSMB, Lenscare, Neat Video,
+      Element 3D, Trapcode Particular, Red Giant Universe, Mocha Pro,
+      Flicker Free, Trapcode Shine, Trapcode Form, Trapcode Starglow, Plexus, Bad TV, Trapcode 3D Stroke, Twitch, Trapcode Mir, Trapcode Echospace, Trapcode Tao, Trapcode Lux, Trapcode Sound Keys, Trapcode Horizon, Heat Distortion, Stardust, Orb, VFX Supercomp, Primatte Keyer, Lockdown, Newton, Duik, RubberHose, Overlord, Limber, Joysticks 'n Sliders, Animation Composer, Shadow Studio, Displacer Pro, GEOlayers, Data Glitch, FilmConvert, Dehancer, BeatEdit, Unmult, Flow, Ray Dynamic Color, Text Anarchy, Beauty Box and Color Vibrance installed
+      in After Effects.
+      Detected plugins unlock extra presets; locked ones name the plugin
+      needed. Applying adds the effect to the selected layer — tune it
+      in Effect Controls.</p>
+    <button id="detectPlugins" class="ghost">Detect plugins in After Effects</button>
+    <div id="pluginResults" class="passList"></div>
+
+    <h4>Character Stage <span class="pill warn">WIP</span></h4>
+    <p class="hint">Place an alpha-isolated character (RGBA cut-out) on a
+      background plate — auto contact/cast shadow behind and under them,
+      rim light auto-matched to the plate. The composite is imported
+      into After Effects.</p>
+    <label>Character cut-out (RGBA)</label>
+    <div class="row"><input type="text" id="stageChar" placeholder="Pick a character…" spellcheck="false">
+      <button class="ghost slim" id="pickStageChar">Browse…</button></div>
+    <label>Background plate</label>
+    <div class="row"><input type="text" id="stagePlate" placeholder="Pick a plate…" spellcheck="false">
+      <button class="ghost slim" id="pickStagePlate">Browse…</button></div>
+    <div class="sliders">
+      <label>Scale % of plate height (0 = auto) <span id="stageScaleVal">0</span>
+        <input type="range" id="stageScale" min="0" max="150" value="0"></label>
+      <label>Centre X % <span id="stageCenterVal">50</span>
+        <input type="range" id="stageCenter" min="0" max="100" value="50"></label>
+      <label>Feet Y % <span id="stageBottomVal">100</span>
+        <input type="range" id="stageBottom" min="30" max="100" value="100"></label>
+      <label>Shadow opacity % <span id="stageShadowVal">55</span>
+        <input type="range" id="stageShadow" min="0" max="100" value="55"></label>
+      <label>Shadow softness <span id="stageSoftVal">6</span>
+        <input type="range" id="stageSoft" min="0" max="32" value="6"></label>
+      <label>Rim strength % <span id="stageRimVal">80</span>
+        <input type="range" id="stageRim" min="0" max="200" value="80"></label>
+    </div>
+    <label>Finishing look</label>
+    <select id="stageLook">
+      <option value="">None</option>
+      <option>Neutral</option><option>Anime Pop</option>
+      <option>Soft Sakura</option><option>Neon Night</option>
+      <option>Golden Hour</option><option>Cold Steel</option>
+      <option>Mono Ink</option><option>Faded Film</option>
+      <option>Dream Glow</option><option>Spotlight Stage</option>
+      <option>God Rays</option><option>Vintage Grain</option>
+      <option>Retro Halation</option><option>Prism Edge</option>
+      <option>Crisp Lines</option>
+      <option>Soft Diffusion</option>
+      <option>Miniature Diorama</option>
+      <option>Anamorphic Streak</option>
+      <option>Manga Halftone</option>
+      <option>Toon Outline</option>
+      <option>Pixel Mosaic</option>
+      <option>CRT Scanlines</option>
+      <option>Fisheye Pop</option>
+      <option>Speed Lines</option>
+      <option>Glitch Cut</option>
+      <option>Ripple Wave</option>
+      <option>Vortex Swirl</option>
+      <option>Kaleidoscope</option>
+      <option>Zoom Rush</option>
+      <option>Spin Streak</option>
+      <option>Motion Rush</option>
+      <option>Ghost Echo</option>
+      <option>Film Light Leak</option>
+      <option>Cinema Bars</option>
+      <option>Mirror Floor</option>
+      <option>Shoujo Sparkle</option>
+      <option>Sakura Petals</option>
+      <option>Winter Snow</option>
+      <option>Rainy Day</option>
+      <option>Autumn Leaves</option>
+      <option>Firefly Night</option>
+      <option>Dream Bubbles</option>
+      <option>Party Confetti</option>
+      <option>Sweet Hearts</option>
+      <option>Golden Stars</option>
+      <option>Butterfly Garden</option>
+      <option>Floating Feathers</option>
+      <option>Rising Embers</option>
+      <option>Dust Motes</option>
+      <option>Spring Pollen</option>
+      <option>Morning Mist</option>
+      <option>Northern Lights</option>
+      <option>Sky Lanterns</option>
+      <option>Comet Shower</option>
+      <option>Fireworks Night</option>
+      <option>Balloon Party</option>
+      <option>Kite Festival</option>
+      <option>Pinwheel Garden</option>
+      <option>Paper Plane Flight</option>
+      <option>Dragonfly Meadow</option>
+      <option>Honeybee Drift</option>
+      <option>Ladybug Meadow</option>
+      <option>Acorn Drop</option>
+      <option>Toadstool Grove</option>
+      <option>Pinecone Hollow</option>
+      <option>Seashell Shore</option>
+      <option>Snowflake Waltz</option>
+      <option>Icicle Cathedral</option>
+      <option>Frostbite Frame</option>
+      <option>Dewdrop Dawn</option>
+      <option>Cobweb Corner</option>
+      <option>Mothlight</option>
+    </select>
+    <div id="stagePreview" class="previewBox hidden"></div>
+    <button id="stageRun" class="primary big">Stage Character + Import to AE</button>
+
+    <button id="relRender" class="primary big">Render Relight + Import to AE</button>
+    <button id="relBuild" class="ghost">Build Relight Comp (passes + controls)</button>
+  </section>
+
+  <!-- CUSTOMIZE -->
+  <section id="tab-customize" class="tab">
+    <label>Accent</label>
+    <div id="accents" class="swatches"></div>
+    <div class="row">
+      <div><label>Theme</label>
+        <select id="theme"><option value="midnight">Midnight</option>
+        <option value="sakura">Sakura</option><option value="neon">Neon City</option>
+        <option value="mono">Mono Ink</option></select></div>
+      <div><label>Density</label>
+        <select id="density"><option value="cozy">Cozy</option>
+        <option value="compact">Compact</option></select></div>
+    </div>
+    <label>Panel background (loopable clip or image)</label>
+    <div class="row"><input type="text" id="bgPath" placeholder="None" spellcheck="false">
+      <button class="ghost slim" id="pickBg">Browse…</button>
+      <button class="ghost slim" id="clearBg">Clear</button></div>
+    <label class="check"><input type="checkbox" id="animations" checked>
+      Animations</label>
+    <p class="hint">Customization is saved on this machine and survives updates.</p>
+  </section>
+</div>
+<script src="./CSInterface.js"></script>
+<script src="./main.js"></script>
 </body>
 </html>

@@ -39,10 +39,16 @@ def format_job_note(manifest, out_dir):
         # naming in the summary so a user can tell at a glance why the
         # alpha looks different from a BiRefNet job.
         note += "Alpha: chroma key (green/blue screen, no model). "
+    exports = manifest.get("exports") or {}
+    # New manifests say video_per_pass (+ container); older ones and
+    # the legacy alias say mp4_per_pass. Read either, never KeyError.
+    has_video = exports.get("video_per_pass",
+                            exports.get("mp4_per_pass", False))
+    container = str(exports.get("video_container") or "mp4").upper()
     note += ("ZIP contains PNG sequences"
-             + (", per-pass MP4s" if manifest["exports"]["mp4_per_pass"] else "")
+             + (f", per-pass {container}s" if has_video else "")
              + (" and multi-layer EXRs (Beeble-style layer names)."
-                if manifest["exports"]["multilayer_exr"] else "."))
+                if exports.get("multilayer_exr") else "."))
     return note + f" Output folder: {out_dir}"
 
 

@@ -1,0 +1,25 @@
+# AMVFX Blender Export — Blender 4.2+ extension manifest.
+# Schema verified against the official Blender manual
+# (docs.blender.org, "How to Create Extensions"): required fields are
+# schema_version, id, version, name, tagline, maintainer, type,
+# blender_version_min and license. The extension .zip must contain
+# this file and __init__.py at its root (build_zip.py does that).
+schema_version = "1.0.0"
+id = "amvfx_blender_export"
+version = "0.114.0"
+name = "AMVFX Blender Export"
+tagline = "Relightable PBR plate from AMVFX VFX passes"
+maintainer = "AMVFX <everreplyautomation@gmail.com>"
+type = "add-on"
+website = "https://github.com/aaigenerational-glitch/AMVFX"
+blender_version_min = "4.2.0"
+license = [
+  "SPDX:MIT",
+]
+copyright = [
+  "2026 AMVFX Contributors",
+]
+tags = ["Material", "Import-Export", "Lighting"]
+
+[permissions]
+files = "Read AMVFX job folders (pass sequences) chosen in the panel"

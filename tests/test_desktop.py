@@ -71,6 +71,8 @@ def test_update_preserves_user_data_and_removes_stale(tmp_path):
     src = tmp_path / "AMVFX-main"
     (src / "desktop").mkdir(parents=True)
     (src / "desktop" / "main.js").write_text("new")
+    (src / "amvfx").mkdir()
+    (src / "amvfx" / "__init__.py").write_text("")
     (src / "VERSION").write_text("0.30.0\n")
     (src / "models.json").write_text(json.dumps(
         {"models": {"depth": {"repo": "new/depth"}}}))
@@ -333,3 +335,143 @@ def test_player_shortcuts_wired():
     assert "genInputTimer" in js  # typed-path preview is debounced
     html = open(os.path.join(root, "desktop/renderer/index.html")).read()
     assert 'id="models-filter"' in html
+
+
+def test_settings_validation_and_atomic_write(user_dir):
+    # Corrupt/hand-edited values fall back or clamp, never crash.
+    saved = user_settings.save_settings({
+        "theme": "bogus", "accent": "red;evil", "video_crf": 999,
+        "export_fps": -5, "animations": "yes", "profile": "gpu",
+        "extensions_enabled": ["not", "a", "dict"],
+        "update_interval_hours": "abc"})
+    assert saved["theme"] == "midnight"
+    assert saved["accent"] == "#ff2e63"
+    assert saved["video_crf"] == 51 and saved["export_fps"] == 0
+    assert saved["animations"] is True and saved["profile"] == "gpu"
+    assert saved["extensions_enabled"] == {}
+    assert saved["update_interval_hours"] == 24
+    # atomic write leaves no temp litter and round-trips
+    assert [p.name for p in user_dir.iterdir()] == ["settings.json"]
+    assert user_settings.load_settings()["profile"] == "gpu"
+    # preset guards
+    with pytest.raises(ValueError):
+        user_settings.save_custom_preset("x" * 81, {})
+    with pytest.raises(ValueError):
+        user_settings.save_custom_preset("ok", "not-a-dict")
+    # non-dict preset entries on disk are dropped, not crashed on
+    (user_dir / "custom_presets.json").write_text(
+        json.dumps({"good": {"a": 1}, "bad": 42}))
+    assert user_settings.load_custom_presets() == {"good": {"a": 1}}
+
+
+def test_updater_hardening(tmp_path):
+    assert not updater.is_newer("0.35", "0.35.0")
+    assert updater.is_newer("0.35.1", "0.35")
+    assert updater.next_check_due(
+        {"update_interval_hours": "abc", "last_update_check": "x"},
+        10 ** 10)[0] is True
+    assert updater.main(["--app-dir"]) == 2
+    app = tmp_path / "AMVFX"
+    (app / "amvfx").mkdir(parents=True)
+    (app / "VERSION").write_text("0.1.0\n")
+    (app / "app.py").write_text("# old\n")
+    # zip-slip archive is rejected and the app is untouched
+    evil = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil, "w") as z:
+        z.writestr("AMVFX-main/VERSION", "9.9.9\n")
+        z.writestr("AMVFX-main/../escape.txt", "pwned")
+    with pytest.raises(RuntimeError):
+        updater.apply_update(str(app), source=str(evil),
+                             log=lambda m: None)
+    assert not (tmp_path / "escape.txt").exists()
+    assert (app / "VERSION").read_text() == "0.1.0\n"
+    # archive without VERSION/amvfx is rejected before any deletion
+    wrong = tmp_path / "wrong.zip"
+    with zipfile.ZipFile(wrong, "w") as z:
+        z.writestr("AMVFX-main/readme.txt", "hi")
+    with pytest.raises(RuntimeError):
+        updater.apply_update(str(app), source=str(wrong),
+                             log=lambda m: None)
+    assert (app / "app.py").read_text() == "# old\n"
+    assert not (app / ".amvfx-update-backup").exists()
+
+
+def test_settings_partial_update_and_export_import(user_dir):
+    user_settings.save_settings({"theme": "neon", "density": "compact"})
+    code, payload = desktop_api.handle(
+        "POST", "/api/settings", {"theme": "sakura"})
+    assert code == 200
+    # partial POST must not reset density to the default
+    assert payload["settings"]["theme"] == "sakura"
+    assert payload["settings"]["density"] == "compact"
+    user_settings.save_custom_preset("Mine", {"cel_steps": 3})
+    code, exported = desktop_api.handle("GET", "/api/settings/export")
+    assert exported["settings"]["theme"] == "sakura"
+    assert exported["custom_presets"] == {"Mine": {"cel_steps": 3}}
+    user_settings.save_settings({"theme": "mono"})
+    user_settings.delete_custom_preset("Mine")
+    code, imported = desktop_api.handle(
+        "POST", "/api/settings/import",
+        {**exported, "custom_presets": {"Mine": {"cel_steps": 3},
+                                        "bad": 42, "x" * 81: {}}})
+    assert imported["settings"]["theme"] == "sakura"
+    assert imported["custom_presets"] == ["Mine"]
+    assert user_settings.load_custom_presets() == {"Mine": {"cel_steps": 3}}
+
+
+def test_renderer_escaping_and_robustness():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js = open(os.path.join(root, "desktop/renderer/app.js")).read()
+    assert "const esc =" in js
+    # untrusted text must never reach innerHTML raw
+    for raw in ("${name}", "${m.repo}", "${e.description}", "${n}",
+                "${entry.version}", "${i}"):
+        assert raw not in js, raw
+    assert "pollFails" in js            # job polling is bounded
+    assert 'api("POST", "/api/settings", patch)' in js  # no clobber
+    assert "if (picked)" in js          # cancelled picker keeps value
+    main = open(os.path.join(root, "desktop/main.js")).read()
+    assert "requestSingleInstanceLock" in main
+    assert "second-instance" in main
+    assert "await startApi();  // window-all-closed" in main
+
+
+def test_api_non_dict_body_and_progress_clamp(user_dir):
+    code, payload = desktop_api.handle("POST", "/api/settings", ["x"])
+    assert code == 400 and "JSON object" in payload["error"]
+    code, _ = desktop_api.handle("POST", "/api/settings", "theme")
+    assert code == 400
+    # progress fractions outside [0,1] clamp instead of >100%
+    desktop_api.JOBS.clear()
+    jid = desktop_api.start_job("bogus-kind", {})
+    import time
+    for _ in range(100):
+        if desktop_api.JOBS[jid]["status"] == "error":
+            break
+        time.sleep(0.01)
+    assert desktop_api.JOBS[jid]["percent"] <= 100
+    desktop_api.JOBS.clear()
+    import inspect
+    assert "def do_HEAD" in inspect.getsource(desktop_api.Handler)
+
+
+def test_drag_light_and_electron33_drop():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    def read(*parts):
+        return open(os.path.join(root, *parts)).read()
+    html = read("desktop", "renderer", "index.html")
+    assert 'id="rel-light-handle"' in html and 'id="rel-stage"' in html
+    js = read("desktop", "renderer", "app.js")
+    # handle drives the same sliders live relight reads
+    assert "syncLightHandle" in js and "setLightFromPointer" in js
+    assert 'dispatchEvent(new Event("input"))' in js
+    # Electron >=32 removed File.path: drop must go through webUtils
+    preload = read("desktop", "preload.js")
+    assert "webUtils.getPathForFile" in preload
+    assert "pathForFile" in js
+    # stale live overlay + duplicate-job + escaped discovery error
+    assert "relPlayer.overlay.hidden = true" in js
+    assert "runningBars" in js
+    assert "Discovery failed: ${esc(r.error)}" in js
+    css = read("desktop", "renderer", "styles.css")
+    assert ".light-handle" in css and "touch-action:none" in css

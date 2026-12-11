@@ -55,13 +55,22 @@ import math
 SUBJECT_PATH_TYPES = ("walk", "rise", "circle")
 
 
+def _finite(name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    return float(value)
+
+
 def _check(path_type, steps, span, depth):
     if path_type not in SUBJECT_PATH_TYPES:
         raise ValueError(
             f"path_type must be one of {SUBJECT_PATH_TYPES}, "
             f"got {path_type!r}")
-    if steps < 2:
-        raise ValueError(f"steps must be >= 2, got {steps}")
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 2:
+        raise ValueError(f"steps must be an integer >= 2, got {steps!r}")
+    span = _finite("span", span)
+    depth = _finite("depth", depth)
     if path_type == "circle" and steps < 3:
         raise ValueError(
             "a circle needs steps >= 3 (two points cannot turn), "
@@ -70,6 +79,7 @@ def _check(path_type, steps, span, depth):
         raise ValueError(f"span must be > 0, got {span}")
     if depth < 0.0:
         raise ValueError(f"depth must be >= 0, got {depth}")
+    return span, depth
 
 
 def sample_subject_path(path_type, steps=6, span=1.6, depth=0.25):
@@ -78,7 +88,7 @@ def sample_subject_path(path_type, steps=6, span=1.6, depth=0.25):
     Returns a list of (x, y, z) tuples, ``steps`` long, in move order,
     all at z = ``depth`` in front of the plate.
     """
-    _check(path_type, steps, span, depth)
+    span, depth = _check(path_type, steps, span, depth)
     pts = []
     if path_type == "walk":
         for i in range(steps):
@@ -104,19 +114,29 @@ def travel_direction(points, i, closed=False):
     is reused; on a closed loop (``closed=True``, the circle) the last
     step wraps around to points[0].
     """
-    n = len(points)
+    try:
+        n = len(points)
+    except TypeError:
+        raise ValueError("points must be a sequence of (x, y, z)") from None
     if n < 2:
         raise ValueError("need at least 2 points for a travel direction")
-    if not 0 <= i < n:
-        raise ValueError(f"step {i} out of range for {n} points")
+    if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < n:
+        raise ValueError(f"step {i!r} out of range for {n} points")
     if i + 1 < n:
         cur, nxt = points[i], points[i + 1]
     elif closed:
         cur, nxt = points[i], points[0]
     else:
         cur, nxt = points[i - 1], points[i]
-    dx, dy, dz = nxt[0] - cur[0], nxt[1] - cur[1], nxt[2] - cur[2]
+    try:
+        cx, cy, cz = (_finite("point", v) for v in cur)
+        nx, ny, nz = (_finite("point", v) for v in nxt)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"points must be finite (x, y, z), got {cur!r} -> "
+            f"{nxt!r}") from exc
+    dx, dy, dz = nx - cx, ny - cy, nz - cz
     length = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if length == 0.0:
+    if length == 0.0 or not math.isfinite(length):
         raise ValueError("zero-length travel segment — no direction")
     return (dx / length, dy / length, dz / length)

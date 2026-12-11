@@ -8,7 +8,9 @@ Provenance is tracked per pass in manifest.json: which open model produced
 it, or that it was deterministically derived from other passes.
 """
 import json
+import math
 import os
+import tempfile
 
 import numpy as np
 
@@ -20,6 +22,71 @@ ALL_PASSES = ["source", "alpha", "depth", "normal", "basecolor",
 # Which profile can produce which pass (before derivation rules apply)
 LITE_PASSES = ["source", "alpha", "depth", "normal", "ao"]
 GPU_PASSES = ALL_PASSES
+PROFILES = ("lite", "gpu")
+GPU_ONLY_PASSES = [p for p in ALL_PASSES if p not in LITE_PASSES]
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_request(profile="lite", passes=None, marigold_steps=4,
+                     normal_format="opengl", alpha_backend="birefnet",
+                     key_color="green", key_similarity=0.25,
+                     key_smoothness=0.15):
+    """Validate a generate/run request before any model or file work.
+
+    Returns the normalised pass list. Historically an empty list meant
+    "all profile passes", an unknown pass/profile was silently dropped,
+    and GPU-only passes requested on lite simply never appeared in the
+    output — all three now fail loudly with the fix named, before the
+    expensive model passes run.
+    """
+    if profile not in PROFILES:
+        raise ValueError(f"profile must be one of {PROFILES}, "
+                         f"got {profile!r}")
+    if passes is None:
+        chosen = list(LITE_PASSES if profile == "lite" else GPU_PASSES)
+    else:
+        if isinstance(passes, str) or not isinstance(passes, (list, tuple)):
+            raise ValueError("passes must be a list of pass names, "
+                             f"got {passes!r}")
+        if not passes:
+            raise ValueError("passes is empty — name at least one pass "
+                             f"from {ALL_PASSES}, or omit it for the "
+                             "profile defaults")
+        unknown = [p for p in passes if p not in ALL_PASSES]
+        if unknown:
+            raise ValueError(f"unknown pass(es) {unknown!r} — choose "
+                             f"from {ALL_PASSES}")
+        chosen = list(dict.fromkeys(passes))  # dedupe, keep order
+    if profile == "lite":
+        blocked = [p for p in chosen if p in GPU_ONLY_PASSES]
+        if blocked:
+            raise ValueError(
+                f"pass(es) {blocked} need the gpu profile (Marigold "
+                "intrinsics); the lite profile produces "
+                f"{LITE_PASSES}")
+    if not _is_int(marigold_steps) or marigold_steps < 1:
+        raise ValueError("marigold_steps must be a positive integer, "
+                         f"got {marigold_steps!r}")
+    if str(normal_format).lower() not in ("opengl", "directx"):
+        raise ValueError("normal_format must be 'opengl' or 'directx', "
+                         f"got {normal_format!r}")
+    if alpha_backend not in ("birefnet", "chroma"):
+        raise ValueError("alpha_backend must be 'birefnet' or 'chroma', "
+                         f"got {alpha_backend!r}")
+    if key_color not in ("green", "blue"):
+        raise ValueError(f"key_color must be 'green' or 'blue', "
+                         f"got {key_color!r}")
+    for name, value in (("key_similarity", key_similarity),
+                        ("key_smoothness", key_smoothness)):
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not 0.0 <= value <= 1.0):
+            raise ValueError(f"{name} must be a number in [0, 1], "
+                             f"got {value!r}")
+    return chosen
 
 
 def _smooth_alpha(alphas, weight_prev: float = 0.35):
@@ -49,7 +116,21 @@ def generate(frames, profile: str = "lite", passes=None,
     Returns (per_frame_passes, provenance) where per_frame_passes is a list
     of dicts pass_name -> float array.
     """
-    passes = passes or (LITE_PASSES if profile == "lite" else GPU_PASSES)
+    passes = validate_request(profile, passes, marigold_steps,
+                              normal_format, alpha_backend, key_color,
+                              key_similarity, key_smoothness)
+    normal_format = str(normal_format).lower()
+    if not frames:
+        raise ValueError("no frames to generate passes from")
+    shape = np.asarray(frames[0]).shape
+    if len(shape) != 3 or shape[2] != 3 or 0 in shape:
+        raise ValueError("frames must be HxWx3 RGB arrays, "
+                         f"got shape {shape}")
+    for i, frame in enumerate(frames[1:], 1):
+        if np.asarray(frame).shape != shape:
+            raise ValueError(
+                f"frame {i} shape {np.asarray(frame).shape} does not "
+                f"match frame 0 shape {shape} — passes would not line up")
     provenance = {}
     n = len(frames)
 
@@ -186,8 +267,58 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     start_frame / end_frame trim a video by frame index (end exclusive);
     the manifest records the range so a trimmed job is reproducible.
     """
-    ext = os.path.splitext(input_path)[1].lower()
+    # Fail fast: validate everything checkable before decoding frames or
+    # running models (a bad NormalCrafter request used to surface only
+    # after the full generate had already burned minutes).
+    chosen = validate_request(profile, passes, marigold_steps,
+                              normal_format, alpha_backend, key_color,
+                              key_similarity, key_smoothness)
+    normal_format = str(normal_format).lower()
+    image_format = str(image_format).lower()
+    video_container = str(video_container).lower()
+    video_codec = str(video_codec).lower()
+    if image_format not in io_utils.IMAGE_FORMATS:
+        raise ValueError("image_format must be one of "
+                         f"{list(io_utils.IMAGE_FORMATS)}, "
+                         f"got {image_format!r}")
+    if video_container not in io_utils.VIDEO_CONTAINERS:
+        raise ValueError("video_container must be one of "
+                         f"{io_utils.VIDEO_CONTAINERS}, "
+                         f"got {video_container!r}")
+    if video_codec not in io_utils.VIDEO_CODECS:
+        raise ValueError("video_codec must be one of "
+                         f"{list(io_utils.VIDEO_CODECS)}, "
+                         f"got {video_codec!r}")
+    if not _is_int(video_crf) or not 0 <= video_crf <= 51:
+        raise ValueError(f"video_crf must be an integer in [0, 51], "
+                         f"got {video_crf!r}")
+    for name, value in (("max_frames", max_frames),
+                        ("max_width", max_width),
+                        ("start_frame", start_frame),
+                        ("end_frame", end_frame)):
+        if not _is_int(value) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer "
+                             f"(0 = no limit), got {value!r}")
+    if end_frame and end_frame <= start_frame:
+        raise ValueError("end_frame must be greater than start_frame")
+    if (isinstance(export_fps, bool)
+            or not isinstance(export_fps, (int, float))
+            or not math.isfinite(export_fps) or export_fps < 0):
+        raise ValueError("export_fps must be a non-negative number "
+                         f"(0 = source fps), got {export_fps!r}")
+    if normal_backend not in ("auto", "normalcrafter"):
+        raise ValueError("normal_backend must be 'auto' or "
+                         f"'normalcrafter', got {normal_backend!r}")
+    ext = os.path.splitext(str(input_path))[1].lower()
     is_video = ext in (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
+    if normal_backend == "normalcrafter":
+        if not is_video:
+            raise ValueError("NormalCrafter backend works on video "
+                             "input only")
+        if "normal" not in chosen:
+            raise ValueError("NormalCrafter replaces the normal pass — "
+                             "include 'normal' in passes or use "
+                             "normal_backend='auto'")
     if is_video:
         frames, fps = io_utils.extract_frames(input_path, max_frames,
                                               max_width, start_frame,
@@ -196,7 +327,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         frames, fps = [io_utils.load_image(input_path, max_width)], 24.0
     if not frames:
         raise RuntimeError("No frames decoded from input")
-    per_frame, provenance = generate(frames, profile=profile, passes=passes,
+    per_frame, provenance = generate(frames, profile=profile, passes=chosen,
                                      alpha_quality=alpha_quality,
                                      marigold_steps=marigold_steps,
                                      normal_format=normal_format,
@@ -208,8 +339,6 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Optional: replace normals with NormalCrafter's temporally consistent
     # video normals (GPU machines only; upstream repo clone required).
     if normal_backend == "normalcrafter":
-        if not is_video:
-            raise RuntimeError("NormalCrafter backend works on video input")
         from .backends import NormalCrafterBackend
         backend = NormalCrafterBackend()
         if progress:
@@ -228,10 +357,22 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                         img = geometry.convert_normal_format(img, normal_format)
                     d["normal"] = img
                     replaced += 1
-        if replaced:
+        if replaced == len(per_frame):
             provenance["normal"] = ("model: NormalCrafter (ICCV 2025, MIT code / "
                                     "Apache-2.0-tagged weights), temporally consistent "
                                     "video normals")
+        elif replaced:
+            # Partial replacement must not claim the whole sequence.
+            provenance["normal"] = (
+                f"model: NormalCrafter on {replaced}/{len(per_frame)} "
+                "frames, remaining frames: "
+                + provenance.get("normal", "depth-derived"))
+            if progress:
+                progress(f"Warning: NormalCrafter produced normals for "
+                         f"only {replaced}/{len(per_frame)} frames")
+        elif progress:
+            progress("Warning: NormalCrafter produced no readable "
+                     "normals; keeping the generated normal pass")
     os.makedirs(out_dir, exist_ok=True)
     produced = [p for p in per_frame[0].keys()]
     seq_ext = io_utils.IMAGE_FORMATS.get(str(image_format).lower(), ".png")
@@ -247,16 +388,32 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 if seq_ext != ".png":
                     io_utils.save_png(
                         os.path.join(pdir, f"frame_{i:04d}.png"), d[pname])
+    # Per-pass video: encode from the exported PNG sequence when there
+    # is one, otherwise from a throwaway sequence — asking for video
+    # without PNG sequences used to silently produce no video at all
+    # while the manifest claimed otherwise. Only encodes that actually
+    # succeed are recorded.
+    video_files = []
     if export_mp4 and is_video:
-        for pname in produced:
-            pdir = os.path.join(out_dir, pname)
-            if os.path.isdir(pdir):
-                io_utils.encode_video(
-                    pdir,
-                    os.path.join(out_dir,
-                                 f"{pname}.{video_container}"),
+        with tempfile.TemporaryDirectory(prefix="amvfx_seq_") as tmp:
+            for pname in produced:
+                pdir = os.path.join(out_dir, pname)
+                if not (export_png and os.path.isdir(pdir)):
+                    pdir = os.path.join(tmp, pname)
+                    for i, d in enumerate(per_frame):
+                        io_utils.save_png(
+                            os.path.join(pdir, f"frame_{i:04d}.png"),
+                            d[pname])
+                out_name = f"{pname}.{video_container}"
+                ok = io_utils.encode_video(
+                    pdir, os.path.join(out_dir, out_name),
                     export_fps or fps, video_container, video_codec,
                     video_crf)
+                if ok:
+                    video_files.append(out_name)
+                elif progress:
+                    progress(f"Warning: could not encode {out_name} "
+                             "(is ffmpeg installed?)")
     exr_written = False
     if export_exr and io_utils.has_exr():
         exr_dir = os.path.join(out_dir, "exr")
@@ -277,9 +434,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "normal_space": "object (plate frame; see amvfx/geometry.py note)",
         "passes": produced,
         "provenance": {k: provenance.get(k, "") for k in produced},
-        "exports": {"png_sequences": export_png,
+        "exports": {"png_sequences": bool(export_png),
                     "image_format": image_format,
-                    "video_per_pass": bool(export_mp4 and is_video),
+                    "video_per_pass": bool(video_files),
+                    # Legacy alias: the Gradio app and older manifests
+                    # read mp4_per_pass; keep both keys truthful.
+                    "mp4_per_pass": bool(video_files),
+                    "video_files": video_files,
                     "video_container": video_container,
                     "video_codec": video_codec, "video_crf": video_crf,
                     "multilayer_exr": exr_written},
@@ -288,6 +449,16 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         manifest["frame_range"] = [start_frame,
                                    end_frame if end_frame
                                    else start_frame + len(frames)]
-    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
-        json.dump(manifest, f, indent=2)
+    # Atomic manifest: readers (AE Library, preset previews) must never
+    # see a half-written manifest.json from a crashed/interrupted job.
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".manifest_",
+                                    suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(manifest, f, indent=2)
+        os.replace(tmp_path, os.path.join(out_dir, "manifest.json"))
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
     return manifest

@@ -35,6 +35,17 @@ def test_note_shows_output_folder():
     print("PASS test_note_shows_output_folder")
 
 
+def test_note_reads_new_video_per_pass_key():
+    # Regression: pipeline renamed mp4_per_pass -> video_per_pass and
+    # format_job_note KeyError'd on every real job manifest.
+    m = _manifest(exports={"video_per_pass": True,
+                           "video_container": "mov",
+                           "multilayer_exr": False})
+    note = app_module.format_job_note(m, "/tmp/out")
+    assert "per-pass MOVs" in note, note
+    print("PASS test_note_reads_new_video_per_pass_key")
+
+
 def test_note_exr_and_no_mp4():
     m = _manifest(exports={"mp4_per_pass": False, "multilayer_exr": True})
     note = app_module.format_job_note(m, "/tmp/out")

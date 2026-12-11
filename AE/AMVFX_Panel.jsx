@@ -146,9 +146,15 @@
             pal.update();
             system.callSystem(cmd);
             var manifest = new File(out.fsName + "/manifest.json");
-            status.text = manifest.exists
-                ? "Done: " + out.fsName
-                : "Finished - check output (manifest.json not found).";
+            if (manifest.exists) status.text = "Done: " + out.fsName;
+            else {
+                status.text = "Generation failed - no manifest.json.";
+                alert("AMVFX generation failed: no manifest.json in " +
+                      out.fsName + ". Check the AMVFX install folder (" +
+                      amvfxDir.text + ") and Python (" + pyCmd.text +
+                      "), or use Window > Extensions > AMVFX, which " +
+                      "shows the engine's actual error output.");
+            }
         };
 
         btnImp.onClick = function () {
@@ -162,7 +168,8 @@
                 var mp4 = new File(out.fsName + "/" + name + ".mp4");
                 var dir = new Folder(out.fsName + "/" + name);
                 if (dir.exists) {
-                    var files = dir.getFiles("*.png");
+                    var files = dir.getFiles("*.png") || [];
+                    files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
                     if (files.length) { f = files[0]; seq = files.length > 1; }
                 }
                 if (!f && mp4.exists) f = mp4;
@@ -182,7 +189,8 @@
             // multi-layer EXR sequence, if present
             var exrDir = new Folder(out.fsName + "/exr");
             if (exrDir.exists) {
-                var exrs = exrDir.getFiles("*.exr");
+                var exrs = exrDir.getFiles("*.exr") || [];
+                    exrs.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
                 if (exrs.length) {
                     var ioE = new ImportOptions(exrs[0]);
                     if (exrs.length > 1) ioE.sequence = true;
@@ -419,7 +427,8 @@
             var dir = new Folder(out.fsName + "/relit");
             if (!dir.exists) { status.text = "Relight failed - check output."; return; }
             app.beginUndoGroup("AMVFX: import relit");
-            var files = dir.getFiles("*.png");
+            var files = dir.getFiles("*.png") || [];
+                    files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
             var io = new ImportOptions(files[0]);
             if (files.length > 1) io.sequence = true;
             var item = app.project.importFile(io);

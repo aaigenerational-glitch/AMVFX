@@ -29,22 +29,29 @@ function pythonCmd() {
 }
 
 function startApi() {
+  if (apiPort) return Promise.resolve(apiPort);
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn, v) => { if (!settled) { settled = true;
+      clearTimeout(timer); fn(v); } };
     apiProc = spawn(pythonCmd(),
       ["-m", "amvfx.desktop_api", "--port", "0"],
       { cwd: APP_DIR });
     let buf = "";
     apiProc.stdout.on("data", (chunk) => {
       buf += chunk.toString();
+      if (buf.length > 65536) buf = buf.slice(-4096);
       const m = buf.match(/AMVFX_API_PORT=(\d+)/);
-      if (m) { apiPort = Number(m[1]); resolve(apiPort); }
+      if (m) { apiPort = Number(m[1]); settle(resolve, apiPort); }
     });
     apiProc.stderr.on("data", (c) => console.error("[amvfx-api]", c.toString()));
     apiProc.on("exit", (code) => {
-      if (!apiPort) reject(new Error("AMVFX engine exited: " + code));
+      const wasUp = !!apiPort;
+      apiPort = null; apiProc = null;
+      if (!wasUp) settle(reject, new Error("AMVFX engine exited: " + code));
     });
-    setTimeout(() => { if (!apiPort) reject(new Error("engine timeout")); },
-               30000);
+    const timer = setTimeout(() =>
+      settle(reject, new Error("engine timeout")), 30000);
   });
 }
 
@@ -63,6 +70,8 @@ function api(method, route, body) {
           catch (e) { reject(e); }
         });
       });
+    req.setTimeout(120000, () => req.destroy(
+      new Error("AMVFX engine timed out")));
     req.on("error", reject);
     if (data) req.write(data);
     req.end();
@@ -75,7 +84,7 @@ async function scheduleAutoUpdate() {
   let settings;
   try { settings = (await api("GET", "/api/status")).settings; }
   catch (e) { return; }
-  if (!settings.auto_update) return;
+  if (!settings || !settings.auto_update) return;
   const intervalMs = Math.max(1, settings.update_interval_hours) * 3600e3;
   const last = (settings.last_update_check || 0) * 1000;
   const wait = Math.max(60e3, last + intervalMs - Date.now());
@@ -120,6 +129,7 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false,
     },
   });
+  mainWindow.on("closed", () => { mainWindow = null; });
   mainWindow.loadFile(path.join(__dirname, "renderer",
     INSTALLER_MODE ? "installer.html" : "index.html"));
 }
@@ -164,14 +174,28 @@ ipcMain.handle("relaunch", () => {
 ipcMain.handle("user-data-dir", () =>
   path.join(os.homedir(), ".amvfx"));
 
-app.whenReady().then(async () => {
-  await startApi();
-  createWindow();
-  scheduleAutoUpdate();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
   });
-});
+  app.whenReady().then(async () => {
+    await startApi();
+    createWindow();
+    scheduleAutoUpdate();
+    app.on("activate", async () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        await startApi();  // window-all-closed killed it (macOS)
+        createWindow();
+        scheduleAutoUpdate();
+      }
+    });
+  });
+}
 app.on("window-all-closed", () => {
   if (apiProc) apiProc.kill();
   if (process.platform !== "darwin") app.quit();

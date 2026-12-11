@@ -169,7 +169,7 @@ def gel_rgb(name):
     """
     try:
         return GELS[name][0]
-    except KeyError:
+    except (KeyError, TypeError):
         raise ValueError(
             f"unknown gel {name!r}; known gels: {', '.join(GELS)}")
 
@@ -179,7 +179,7 @@ def gel_label(name):
     ``gel_rgb``)."""
     try:
         return GELS[name][1]
-    except KeyError:
+    except (KeyError, TypeError):
         raise ValueError(
             f"unknown gel {name!r}; known gels: {', '.join(GELS)}")
 

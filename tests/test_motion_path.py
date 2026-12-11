@@ -73,3 +73,16 @@ def test_invalid_inputs_raise():
         motion_path.sample_path("arc", arc_degrees=270.0)
     with pytest.raises(ValueError):
         motion_path.sample_path("truck", start_distance=0.0)
+
+
+def test_non_finite_and_wrong_type_inputs_raise():
+    for kwargs in ({"start_distance": float("nan")},
+                   {"length": float("inf")},
+                   {"arc_degrees": float("nan")},
+                   {"steps": 2.5}, {"steps": True},
+                   {"start_distance": "3"}):
+        with pytest.raises(ValueError):
+            motion_path.sample_path("arc", **kwargs)
+    for point in ((float("nan"), 0, 0), (1, 2), "abc", None):
+        with pytest.raises(ValueError):
+            motion_path.aim_direction(point)

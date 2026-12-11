@@ -18,6 +18,8 @@ docs/ROADMAP.md research 2026-11-20):
   by (1 - alpha) so fully opaque interior pixels are untouched and
   only edge / semi-transparent pixels lose the cast.
 """
+import math
+
 import numpy as np
 
 KEY_COLORS = {
@@ -35,8 +37,14 @@ def resolve_key_color(key):
             raise ValueError(
                 f"unknown key colour {key!r}; use 'green', 'blue' or an "
                 "(R, G, B) tuple in [0, 1]") from None
-    rgb = np.asarray(key, dtype=np.float32)
-    if rgb.shape != (3,) or np.any(rgb < 0.0) or np.any(rgb > 1.0):
+    try:
+        rgb = np.asarray(key, dtype=np.float32)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "key colour must be 'green', 'blue' or an "
+            "(R, G, B) tuple in [0, 1]") from None
+    if rgb.shape != (3,) or not np.all(np.isfinite(rgb)) \
+            or np.any(rgb < 0.0) or np.any(rgb > 1.0):
         raise ValueError("key colour must be 'green', 'blue' or an "
                          "(R, G, B) tuple in [0, 1]")
     return rgb
@@ -58,14 +66,21 @@ def chroma_key(frame, key="green", similarity=0.25, smoothness=0.15,
     [0, 1] (0 = screen, 1 = subject); despilled_frame is the input
     with the screen cast removed from edge pixels.
     """
-    if frame.ndim != 3 or frame.shape[2] != 3:
+    try:
+        frame = np.asarray(frame, dtype=np.float32)
+    except (TypeError, ValueError):
+        raise ValueError("frame must be (H, W, 3) RGB") from None
+    if frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0:
         raise ValueError("frame must be (H, W, 3) RGB")
-    if not 0.0 <= similarity <= 1.0:
-        raise ValueError("similarity must be in [0, 1]")
-    if not 0.0 <= smoothness <= 1.0:
-        raise ValueError("smoothness must be in [0, 1]")
-    if not 0.0 <= despill_strength <= 1.0:
-        raise ValueError("despill_strength must be in [0, 1]")
+    if not np.all(np.isfinite(frame)):
+        raise ValueError("frame contains NaN/inf pixels")
+    for name, value in (("similarity", similarity),
+                        ("smoothness", smoothness),
+                        ("despill_strength", despill_strength)):
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"{name} must be in [0, 1]")
     key_rgb = resolve_key_color(key)
     f = frame.astype(np.float32)
     # Normalised RGB distance to the key colour: 0 = exact screen colour.
@@ -87,8 +102,25 @@ def despill(frame, key="green", alpha=None, strength=1.0):
     (1 - alpha) * strength, so opaque subject pixels keep their
     colour. With alpha=None the clamp applies to the whole frame.
     """
+    if isinstance(strength, bool) \
+            or not isinstance(strength, (int, float)) \
+            or not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
+        raise ValueError("despill strength must be in [0, 1]")
     key_rgb = resolve_key_color(key)
-    f = np.asarray(frame, dtype=np.float32)
+    try:
+        f = np.asarray(frame, dtype=np.float32)
+    except (TypeError, ValueError):
+        raise ValueError("frame must be (H, W, 3) RGB") from None
+    if f.ndim != 3 or f.shape[2] != 3 or f.size == 0:
+        raise ValueError("frame must be (H, W, 3) RGB")
+    if not np.all(np.isfinite(f)):
+        raise ValueError("frame contains NaN/inf pixels")
+    if alpha is not None:
+        a = np.asarray(alpha, dtype=np.float32)
+        if a.shape != f.shape[:2] or not np.all(np.isfinite(a)):
+            raise ValueError(
+                "alpha must be finite and match the frame's (H, W)")
+        alpha = np.clip(a, 0.0, 1.0)
     # The key channel is whichever channel the key colour is pure in.
     ch = int(np.argmax(key_rgb))
     others = [i for i in range(3) if i != ch]

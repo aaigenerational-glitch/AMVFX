@@ -91,3 +91,35 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"{len(fns)} tests passed")
+
+
+def test_geometry_rejects_nonfinite_and_mismatched_inputs():
+    import pytest
+    with pytest.raises(ValueError):
+        geometry.depth_to_normal(
+            np.full((4, 4), np.nan, dtype=np.float32))
+    with pytest.raises(ValueError):
+        geometry.depth_to_normal(np.zeros((4,), dtype=np.float32))
+    with pytest.raises(ValueError):
+        geometry.ao_from_depth(np.full((4, 4), 0.5, np.float32),
+                               power=2.0)
+    with pytest.raises(ValueError):
+        geometry.ao_from_depth(np.full((4, 4), 0.5, np.float32),
+                               radius=0)
+    with pytest.raises(ValueError):
+        geometry.specular_f0(np.zeros((4, 4, 3), np.float32),
+                             np.zeros((2, 2), np.float32))
+    with pytest.raises(ValueError):
+        geometry.percentile_range([])
+    with pytest.raises(ValueError):
+        geometry.normalize_depth(np.zeros((2, 2), np.float32),
+                                 0.0, float("nan"))
+    # AO stays inside [0, 1] even on a hard depth step.
+    d = np.zeros((16, 16), dtype=np.float32); d[:, 8:] = 1.0
+    ao = geometry.ao_from_depth(d)
+    assert ao.min() >= 0.0 and ao.max() <= 1.0
+    # OpenGL conversion returns a copy, never aliases the caller's map.
+    n = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    out = geometry.convert_normal_format(n, " OpenGL ")
+    out[0, 0, 0] = 0.0
+    assert n[0, 0, 0] == 0.5

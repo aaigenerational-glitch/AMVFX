@@ -1,11 +1,35 @@
 # AMVFX for After Effects
 
+**Window > Extensions > AMVFX** is the CEP panel (the .zxp extension):
+tabbed Generate / Import / Library / Relight Studio / Customize, a
+preview pane that is a full relight studio (drag lights on the
+preview, add/remove lights, colour/intensity/kind per light,
+exposure, rays/glow, presets previewed on your clip), a passes-folder
+picker plus a Library of generated jobs with clip previews, and
+customization (accent/theme/density, loopable clip or image panel
+background). It runs your local AMVFX engine via Node with streamed
+progress and real error output.
+
+Install (unsigned, until a signed .zxp is built on Windows/macOS):
+run the AMVFX installer with the CEP option — it copies
+`cep-extension/` to the CEP extensions folder as `com.amvfx.panel`
+and sets `PlayerDebugMode=1` — then restart AE and open
+**Window > Extensions > AMVFX**. Manual: copy the folder to
+`%APPDATA%\Adobe\CEP\extensions\com.amvfx.panel` (Windows) or
+`~/Library/Application Support/Adobe/CEP/extensions/com.amvfx.panel`
+(macOS), set `PlayerDebugMode=1` under `HKCU\Software\Adobe\CSXS.11`
+(Windows registry) / `defaults write com.adobe.CSXS.11
+PlayerDebugMode 1` (macOS). Package/rebuild: `python3 AE/build_cep.py`;
+signed .zxp commands are in that script (ZXPSignCmd is Win/Mac-only).
+
+The ScriptUI panel below remains as a lightweight alternative.
+
 Two ways to run AMVFX from inside After Effects. Both drive your **local**
 AMVFX install (`python -m amvfx ...`) and then import the generated passes
 into your project as a stacked comp — source plate at the bottom, one layer
 per pass above it, plus the multi-layer EXR sequence when present.
 
-## Option 1 — ScriptUI panel (recommended, no installer)
+## Option 2 — ScriptUI panel (lightweight, no installer)
 
 `AMVFX_Panel.jsx` is a dockable After Effects panel — the standard
 "script plugin" form for AE.

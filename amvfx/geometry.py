@@ -8,7 +8,41 @@ the Beeble-style pass set from the AI-estimated passes:
 - specular F0            (standard PBR dielectric F0 = 0.04 blended to the
                           base colour by metallic: F0 = mix(0.04, albedo, metallic))
 """
+import math
+
 import numpy as np
+
+def _finite_array(arr, name, ndim=None, channels=None):
+    """Coerce to float32, rejecting wrong shape / non-finite pixels.
+
+    Model outputs with NaN/inf used to flow straight into normals/AO
+    and poison whole passes silently; fail loudly at the boundary.
+    """
+    try:
+        a = np.asarray(arr, dtype=np.float32)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a numeric array") from exc
+    if ndim is not None and a.ndim != ndim:
+        raise ValueError(f"{name} must be {ndim}D, got shape {a.shape}")
+    if channels is not None and (a.ndim != 3 or a.shape[2] != channels):
+        raise ValueError(
+            f"{name} must be (H, W, {channels}), got shape {a.shape}")
+    if a.size == 0:
+        raise ValueError(f"{name} must not be empty")
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} contains NaN/inf pixels")
+    return a
+
+
+def _finite_scalar(value, name, lo=None, hi=None):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if lo is not None and value < lo:
+        raise ValueError(f"{name} must be >= {lo}, got {value}")
+    if hi is not None and value > hi:
+        raise ValueError(f"{name} must be <= {hi}, got {value}")
+    return float(value)
 
 
 def depth_to_normal(depth: np.ndarray, strength: float = 1.0) -> np.ndarray:
@@ -17,7 +51,8 @@ def depth_to_normal(depth: np.ndarray, strength: float = 1.0) -> np.ndarray:
     Returns float array (H,W,3) in [0,1], where the stored vector is
     n*0.5+0.5 and +Y is up (OpenGL convention, matching Beeble's spec).
     """
-    d = depth.astype(np.float32)
+    d = _finite_array(depth, "depth", ndim=2)
+    strength = _finite_scalar(strength, "strength", lo=0.0)
     gy, gx = np.gradient(d)  # one-sided at borders, central inside
     nx = -gx * strength
     ny = gy * strength  # image Y is down; OpenGL normal green is up
@@ -35,7 +70,11 @@ def ao_from_depth(depth: np.ndarray, radius: int = 9, power: float = 1.0) -> np.
     approximation for preview/comp use, not a ray-traced AO.
     Returns (H,W) float in [0,1] where 1 = unoccluded.
     """
-    d = depth.astype(np.float32)
+    d = _finite_array(depth, "depth", ndim=2)
+    if isinstance(radius, bool) or not isinstance(radius, int) \
+            or radius < 1:
+        raise ValueError(f"radius must be an integer >= 1, got {radius!r}")
+    power = _finite_scalar(power, "power", lo=0.0, hi=1.0)
     k = max(3, radius if radius % 2 == 1 else radius + 1)
     # box blur via cumulative sums (fast, no scipy dependency)
     padded = np.pad(d, ((k // 2, k // 2), (k // 2, k // 2)), mode="edge")
@@ -46,7 +85,7 @@ def ao_from_depth(depth: np.ndarray, radius: int = 9, power: float = 1.0) -> np.
     local_mean = total / float(k * k)
     # depth here is disparity-like (1 = near). Recessed = local mean nearer than pixel.
     occ = np.clip((local_mean - d) * 4.0, 0.0, 1.0)
-    ao = 1.0 - occ * power
+    ao = np.clip(1.0 - occ * power, 0.0, 1.0)
     return ao.astype(np.float32)
 
 
@@ -58,9 +97,16 @@ def specular_f0(basecolor: np.ndarray, metallic: np.ndarray) -> np.ndarray:
     Returns (H,W,3) float [0,1]: 0.04 grey for dielectrics, tinted by the
     base colour for metals.
     """
-    m = metallic.astype(np.float32)[..., None]
-    dielectric = np.full_like(basecolor, 0.04, dtype=np.float32)
-    return (dielectric * (1.0 - m) + basecolor.astype(np.float32) * m).astype(np.float32)
+    base = _finite_array(basecolor, "basecolor", channels=3)
+    metal = _finite_array(metallic, "metallic", ndim=2)
+    if metal.shape != base.shape[:2]:
+        raise ValueError(
+            f"metallic shape {metal.shape} does not match basecolor "
+            f"{base.shape[:2]}")
+    m = np.clip(metal, 0.0, 1.0)[..., None]
+    dielectric = np.full_like(base, 0.04, dtype=np.float32)
+    return (dielectric * (1.0 - m)
+            + np.clip(base, 0.0, 1.0) * m).astype(np.float32)
 
 
 def convert_normal_format(normal: np.ndarray, fmt: str = "opengl") -> np.ndarray:
@@ -70,10 +116,13 @@ def convert_normal_format(normal: np.ndarray, fmt: str = "opengl") -> np.ndarray
     export spec. Unreal and some tools expect DirectX (green = -Y down):
     that conversion is exactly a flip of the green channel's direction.
     """
+    n = _finite_array(normal, "normal", channels=3)
+    if isinstance(fmt, str):
+        fmt = fmt.strip().lower()
     if fmt == "opengl":
-        return normal
+        return n.copy()
     if fmt == "directx":
-        out = normal.astype(np.float32).copy()
+        out = n.copy()
         out[..., 1] = 1.0 - out[..., 1]
         return out
     raise ValueError(f"unknown normal format: {fmt}")
@@ -93,13 +142,24 @@ def convert_normal_format(normal: np.ndarray, fmt: str = "opengl") -> np.ndarray
 def normalize_depth(raw: np.ndarray, lo: float, hi: float) -> np.ndarray:
     """Normalize a raw depth/disparity field to [0,1] with fixed lo/hi so a
     whole clip shares one scale (temporal stability)."""
+    lo = _finite_scalar(lo, "lo")
+    hi = _finite_scalar(hi, "hi")
+    field = _finite_array(raw, "raw depth", ndim=2)
     if hi - lo < 1e-8:
-        return np.zeros_like(raw, dtype=np.float32)
-    return np.clip((raw.astype(np.float32) - lo) / (hi - lo), 0.0, 1.0).astype(np.float32)
+        return np.zeros_like(field, dtype=np.float32)
+    return np.clip((field - lo) / (hi - lo), 0.0, 1.0).astype(np.float32)
 
 
 def percentile_range(frames_raw, lo_pct: float = 2.0, hi_pct: float = 98.0):
     """Global percentile range across a list of raw depth frames."""
-    allv = np.concatenate([f.astype(np.float32).ravel()[::17] for f in frames_raw])
+    lo_pct = _finite_scalar(lo_pct, "lo_pct", lo=0.0, hi=100.0)
+    hi_pct = _finite_scalar(hi_pct, "hi_pct", lo=0.0, hi=100.0)
+    if hi_pct < lo_pct:
+        raise ValueError("hi_pct must be >= lo_pct")
+    frames = [_finite_array(f, "depth frame", ndim=2)
+              for f in frames_raw]
+    if not frames:
+        raise ValueError("percentile_range needs at least one frame")
+    allv = np.concatenate([f.ravel()[::17] for f in frames])
     lo, hi = np.percentile(allv, [lo_pct, hi_pct])
     return float(lo), float(hi)

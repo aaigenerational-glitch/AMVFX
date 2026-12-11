@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("amvfx", {
   api: (method, route, body) => ipcRenderer.invoke("api", method, route, body),
@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld("amvfx", {
   openInstaller: () => ipcRenderer.invoke("open-installer"),
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),
   relaunch: () => ipcRenderer.invoke("relaunch"),
+  // Electron >=32 removed File.path; dropped-file paths come from here.
+  pathForFile: (file) => {
+    try { return webUtils.getPathForFile(file); } catch (e) { return ""; }
+  },
   onUpdateCountdown: (fn) =>
     ipcRenderer.on("update-countdown", (_e, data) => fn(data)),
 });

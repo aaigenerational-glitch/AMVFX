@@ -1,105 +1,818 @@
-/* AMVFX CEP panel logic: collects the form, calls the ExtendScript host. */
+/* AMVFX CEP panel (Window > Extensions > AMVFX) — the .zxp panel.
+ *
+ * Architecture fix (John's errors, 2026-12-10): the old panel built
+ * ExtendScript calls by string-concatenating Windows paths into a JS
+ * string literal (backslashes corrupted), defaulted to "~/AMVFX" +
+ * "python3" (both wrong on Windows), and discarded engine output, so
+ * generate/import/relight failed silently. Now:
+ *  - engine work runs via Node (child_process) with streamed progress
+ *    and the real stderr surfaced in the panel;
+ *  - ExtendScript is only used for AE itself (pickers, selected clip,
+ *    import/build comp) and always receives JSON.stringify'd args;
+ *  - install folder + python auto-detect (venv first).
+ */
 (function () {
-    var cs = new CSInterface();
-    var PASSES = ["source", "alpha", "depth", "normal", "basecolor",
-                  "roughness", "metallic", "specular", "ao"];
-    var box = document.getElementById("passes");
-    PASSES.forEach(function (p) {
-        var lab = document.createElement("label");
-        var cb = document.createElement("input");
-        cb.type = "checkbox"; cb.value = p; cb.checked = true;
-        lab.appendChild(cb);
-        lab.appendChild(document.createTextNode(" " + p));
-        box.appendChild(lab);
-    });
-    function val(id) { return document.getElementById(id).value.trim(); }
-    function status(t) { document.getElementById("status").textContent = t; }
-    function chosenPasses() {
-        return Array.prototype.slice.call(box.querySelectorAll("input:checked"))
-            .map(function (cb) { return cb.value; }).join(",");
+"use strict";
+var cs = new CSInterface();
+var node = null;
+try { node = { fs: require("fs"), path: require("path"), os: require("os"),
+               cp: require("child_process") }; } catch (e) { node = null; }
+var $ = function (id) { return document.getElementById(id); };
+var PASSES = ["source","alpha","depth","normal","basecolor","roughness",
+              "metallic","specular","ao"];
+var PRESETS = ["studio_anime","sunset","neon_night","moonlight",
+               "horror_red","golden_hour"];
+var isWin = navigator.platform.indexOf("Win") !== -1;
+var state = { jobDir: "", frame: 0, frameCount: 0, selStart: -1, selEnd: -1,
+              lights: defaultLights(), busy: false };
+
+function defaultLights() {
+  return [
+    {name:"key", enabled:true, azimuth:315, elevation:45, intensity:1.6,
+     color:"#ffd9a8", kind:"point", x:0, y:0},
+    {name:"fill", enabled:true, azimuth:45, elevation:20, intensity:0.55,
+     color:"#a8c8ff", kind:"point", x:0, y:0},
+    {name:"rim", enabled:true, azimuth:180, elevation:35, intensity:1.1,
+     color:"#ffffff", kind:"rim", x:0, y:0},
+    {name:"back", enabled:false, azimuth:180, elevation:10, intensity:0.8,
+     color:"#ff88cc", kind:"point", x:0, y:0}
+  ];
+}
+var LOOK = [
+  ["exposure","Exposure",0.2,2.5,0.01,1], ["cel_steps","Cel steps",0,6,1,3],
+  ["contrast","Contrast",0.5,1.8,0.01,1],
+  ["glow_strength","Rays / glow",0,1.5,0.01,0.25],
+  ["specular_strength","Specular",0,2,0.01,1],
+  ["shadow_strength","Cast shadows",0,1,0.01,0.45],
+  ["rim_strength","Rim glow",0,1,0.01,0.35],
+  ["ambient_intensity","Ambient",0,1,0.01,0.22]
+];
+var look = {}; LOOK.forEach(function (l) { look[l[0]] = l[5]; });
+
+/* ---------- status / progress / log ---------- */
+function status(msg, kind) {
+  var el = $("status"); el.textContent = msg;
+  el.className = "status" + (kind ? " " + kind : "");
+}
+function progress(pct) {
+  $("progressWrap").classList.toggle("hidden", pct === null);
+  if (pct !== null) $("progressBar").style.width =
+    Math.max(0, Math.min(100, pct)) + "%";
+}
+function logLine(t) {
+  var el = $("log"); el.classList.remove("hidden");
+  el.textContent = (el.textContent + t).slice(-6000);
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ---------- host bridge (JSON args only) ---------- */
+function host(fn, argObj, cb) {
+  var script = fn + "(" + JSON.stringify(JSON.stringify(argObj || {})) + ")";
+  cs.evalScript(script, function (res) {
+    if (!res || res === "EvalScript error.") {
+      cb("ERROR:ExtendScript host did not respond (" + fn + "). " +
+         "Restart After Effects; if it persists, reinstall the extension.");
+      return;
     }
-    // Frame range from the selected layer's in/out points (-1/-1 =
-    // whole file). Set by "Use Selected Clip", cleared when the user
-    // types or picks a file by hand.
-    var selStart = -1, selEnd = -1;
-    document.getElementById("src").addEventListener("change", function () {
-        selStart = -1; selEnd = -1;
+    cb(res);
+  });
+}
+function hostResult(res) {  // "OK:..." / "ERROR:..."
+  if (res.indexOf("OK:") === 0) return res.slice(3);
+  status(res.replace(/^ERROR:/, ""), "err"); return null;
+}
+
+/* ---------- engine discovery ---------- */
+function expandHome(p) {
+  if (!p) return p;
+  if (p === "~" || p.indexOf("~/") === 0 || p.indexOf("~\\") === 0) {
+    var home = node ? node.os.homedir() : "";
+    return home + p.slice(1);
+  }
+  return p;
+}
+function exists(p) { try { return !!(node && p && node.fs.existsSync(p)); }
+                      catch (e) { return false; } }
+function detectInstallDir() {
+  var saved = localStorage.getItem("amvfxDir");
+  var cands = [saved];
+  if (node) {
+    var home = node.os.homedir();
+    cands = cands.concat([home + "/AMVFX", home + "/amvfx",
+      isWin ? "C:\\AMVFX" : "/opt/AMVFX", home + "/Documents/AMVFX"]);
+  }
+  for (var i = 0; i < cands.length; i++) {
+    var c = expandHome(cands[i] || "");
+    if (c && exists(c + "/amvfx/__init__.py")) return c;
+  }
+  return expandHome(saved || (node ? node.os.homedir() + "/AMVFX" : ""));
+}
+function pythonCmd() {
+  var manual = $("py").value.trim();
+  if (manual) return manual;
+  var dir = expandHome($("amvfxDir").value.trim());
+  var venv = dir + (isWin ? "\\.venv\\Scripts\\python.exe"
+                          : "/.venv/bin/python");
+  if (exists(venv)) return venv;
+  return isWin ? "py" : "python3";
+}
+function engineCheck() {
+  var dir = expandHome($("amvfxDir").value.trim());
+  var pill = $("enginePill");
+  if (!node) { pill.textContent = "no Node in panel"; pill.className = "pill err";
+    status("This CEP build has Node disabled, so the engine cannot run " +
+           "from the panel. Reinstall the AMVFX extension (manifest " +
+           "enables Node).", "err"); return; }
+  if (!exists(dir + "/amvfx/__init__.py")) {
+    pill.textContent = "engine not found"; pill.className = "pill err";
+    status("AMVFX engine not found in “" + dir + "”. Browse to your AMVFX " +
+           "install folder (the one containing the amvfx folder).", "err");
+    return;
+  }
+  pill.textContent = "engine ready"; pill.className = "pill ok";
+  localStorage.setItem("amvfxDir", dir);
+}
+
+/* Run the local engine, streaming output; cb(err, tail). */
+function runEngine(args, label, cb) {
+  if (state.busy) { status("Another AMVFX job is already running.", "err"); return; }
+  if (!node) { status("Node unavailable in panel — cannot run engine.", "err"); return; }
+  var dir = expandHome($("amvfxDir").value.trim());
+  if (!exists(dir + "/amvfx/__init__.py")) { engineCheck(); return; }
+  state.busy = true; progress(2); $("log").textContent = "";
+  status(label + "…");
+  var child;
+  try {
+    child = node.cp.spawn(pythonCmd(), args,
+      { cwd: dir, windowsHide: true });
+  } catch (e) {
+    state.busy = false; progress(null);
+    status("Could not start Python (“" + pythonCmd() + "”): " + e.message +
+           ". Set the Python field to your AMVFX venv python.", "err");
+    return;
+  }
+  var tail = "";
+  function onData(d) {
+    var t = String(d); tail = (tail + t).slice(-4000); logLine(t);
+    var m = t.match(/(\d{1,3})\s*%/g);
+    if (m) progress(parseInt(m[m.length - 1], 10));
+    var f = t.match(/frame\s+(\d+)\s*\/\s*(\d+)/i);
+    if (f) progress(100 * (+f[1]) / Math.max(1, +f[2]));
+  }
+  child.stdout.on("data", onData);
+  child.stderr.on("data", onData);
+  var finished = false;  // Node fires 'error' AND 'close' on spawn
+  function finish(err, code) {  // failure: settle exactly once
+    if (finished) return; finished = true;
+    state.busy = false;
+    if (err) { progress(null); cb(err, tail); return; }
+    if (code === 0) { progress(100);
+      setTimeout(function(){progress(null);}, 600); cb(null, tail); }
+    else { progress(null);
+      status(label + " failed (exit " + code + "). Last output:\n" +
+             tail.split("\n").slice(-6).join("\n"), "err");
+      cb(new Error("exit " + code), tail); }
+  }
+  child.on("error", function (e) {
+    status(label + " failed to start: " + e.message, "err"); finish(e);
+  });
+  child.on("close", function (code) { finish(null, code); });
+}
+
+/* ---------- tabs ---------- */
+Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
+  function (b) {
+    b.addEventListener("click", function () { showTab(b.dataset.tab); });
+  });
+function showTab(name) {
+  Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
+    function (b) { b.classList.toggle("active", b.dataset.tab === name); });
+  Array.prototype.forEach.call(document.querySelectorAll(".tab"),
+    function (s) { s.classList.toggle("active", s.id === "tab-" + name); });
+  if (name === "library") loadLibrary();
+  if (name === "studio") refreshStage();
+}
+
+/* ---------- pickers ---------- */
+function pick(kind, inputId, after) {
+  host(kind === "folder" ? "amvfxPickFolder" : "amvfxPickFile", {},
+    function (res) {
+      var p = hostResult(res); if (p === null) return;
+      if (!p) return;  // cancelled
+      $(inputId).value = p; if (after) after(p);
     });
-    document.getElementById("sel").addEventListener("click", function () {
-        status("Resolving the selected timeline clip...");
-        cs.evalScript("amvfxSelectedSource()", function (res) {
-            if (res.indexOf("OK:") === 0) {
-                var parts = res.slice(3).split("|");
-                document.getElementById("src").value = parts[0];
-                selStart = parseInt(parts[1] || "-1", 10);
-                selEnd = parseInt(parts[2] || "-1", 10);
-                status("Source set from the timeline selection." +
-                    (selStart >= 0
-                        ? " Frames " + selStart + "-" + (selEnd - 1) + "."
-                        : ""));
-            } else {
-                status(res.replace(/^ERROR:/, ""));
-            }
-        });
-    });
-    document.getElementById("gen").addEventListener("click", function () {
-        if (!val("src")) { status("Pick a source file first."); return; }
-        var args = [val("amvfxDir"), val("py"), val("src"),
-                    val("profile"), chosenPasses(), selStart, selEnd].join("|");
-        status("Generating... (AE is paused)");
-        cs.evalScript('amvfxGenerate("' + args.replace(/"/g, '') + '")',
-            function (res) { status(res); });
-    });
-    document.getElementById("imp").addEventListener("click", function () {
-        if (!val("src")) { status("Pick a source file first."); return; }
-        status("Importing...");
-        cs.evalScript('amvfxImport("' + val("src").replace(/"/g, '') + '")',
-            function (res) { status(res); });
-    });
-    function relightArgs() {
-        return [val("amvfxDir"), val("py"), val("src"), val("relPreset"),
-                val("relAz"), val("relEl"), val("relInt"), val("relCol"),
-                val("relCel"), val("relExp"), val("relSpec"),
-                val("relShadow"), val("relContrast"), val("relGlow"),
-                val("relStyle")].join("|").replace(/"/g, '');
+}
+$("pickDir").addEventListener("click", function () {
+  pick("folder", "amvfxDir", engineCheck); });
+$("pickSrc").addEventListener("click", function () {
+  pick("file", "src", function (p) {
+    state.selStart = state.selEnd = -1; previewSource(p); }); });
+$("pickJob").addEventListener("click", function () {
+  pick("folder", "jobDir", function (p) { setJobDir(p); }); });
+$("pickBg").addEventListener("click", function () {
+  pick("file", "bgPath", function (p) { setBackground(p); }); });
+$("clearBg").addEventListener("click", function () {
+  $("bgPath").value = ""; setBackground(""); });
+$("amvfxDir").addEventListener("change", engineCheck);
+$("src").addEventListener("change", function () {
+  state.selStart = state.selEnd = -1; previewSource($("src").value.trim()); });
+$("jobDir").addEventListener("change", function () {
+  setJobDir($("jobDir").value.trim()); });
+
+function fileUrl(p) {
+  return "file:///" + String(p).replace(/\\/g, "/").replace(/^\//, "")
+    .split("/").map(encodeURIComponent).join("/");
+}
+function previewSource(p) {
+  var box = $("srcPreview"); box.innerHTML = "";
+  if (!p) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  if (/\.(mp4|mov|webm|m4v)$/i.test(p)) {
+    box.innerHTML = '<video controls loop muted src="' + fileUrl(p) + '"></video>';
+  } else if (/\.(png|jpe?g|gif|webp)$/i.test(p)) {
+    box.innerHTML = '<img src="' + fileUrl(p) + '">';
+  } else box.classList.add("hidden");
+}
+
+/* ---------- generate ---------- */
+var chosen = {};
+PASSES.forEach(function (p) {
+  chosen[p] = true;
+  var chip = document.createElement("button");
+  chip.className = "chip on"; chip.textContent = p; chip.type = "button";
+  chip.addEventListener("click", function () {
+    chosen[p] = !chosen[p]; chip.classList.toggle("on", chosen[p]); });
+  $("passes").appendChild(chip);
+});
+$("sel").addEventListener("click", function () {
+  status("Resolving the selected timeline clip…");
+  host("amvfxSelectedSourceJson", {}, function (res) {
+    var raw = hostResult(res); if (raw === null) return;
+    try {
+      var info = JSON.parse(raw);
+      $("src").value = info.path;
+      state.selStart = info.start; state.selEnd = info.end;
+      previewSource(info.path);
+      status("Source set from timeline selection" +
+        (info.start >= 0 ? " (frames " + info.start + "–" +
+         (info.end - 1) + ")." : "."), "ok");
+    } catch (e) { status("Selected-clip reply unreadable: " + raw, "err"); }
+  });
+});
+function outFolderFor(src) {
+  var norm = src.replace(/\\/g, "/");
+  var dir = norm.slice(0, norm.lastIndexOf("/"));
+  var base = norm.slice(norm.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
+  return dir + "/" + base + "_amvfx";
+}
+$("gen").addEventListener("click", function () {
+  var src = $("src").value.trim();
+  if (!src) { status("Pick a source clip first (Browse or selected clip).", "err"); return; }
+  var passes = PASSES.filter(function (p) { return chosen[p]; });
+  if (!passes.length) { status("Choose at least one pass.", "err"); return; }
+  var out = outFolderFor(src);
+  var args = ["-m", "amvfx", src, "--out", out,
+              "--profile", $("profile").value,
+              "--passes", passes.join(",")];
+  if (state.selStart >= 0 && state.selEnd > state.selStart)
+    args = args.concat(["--start-frame", String(state.selStart),
+                        "--end-frame", String(state.selEnd)]);
+  runEngine(args, "Generating passes", function (err, tail) {
+    if (err) return;
+    if (!exists(out + "/manifest.json")) {
+      status("Generation finished without manifest.json in " + out +
+             " — NOT done. Engine output:\n" +
+             String(tail || "").split("\n").slice(-6).join("\n"), "err");
+      return;
     }
-    document.getElementById("relBuild").addEventListener("click", function () {
-        if (!val("src")) { status("Pick a source file first."); return; }
-        status("Building relight comp...");
-        cs.evalScript('amvfxRelightBuild("' + relightArgs() + '")',
-            function (res) { status(res); });
+    setJobDir(out);
+    status("Passes generated in " + out, "ok");
+    if ($("autoImport").checked) importJob(out, false);
+    showTab("studio");
+  });
+});
+
+/* ---------- import / library ---------- */
+function scanPasses(jobDir) {
+  var found = [];
+  if (!node || !jobDir) return found;
+  PASSES.concat(["relit"]).forEach(function (name) {
+    try {
+      var d = jobDir + "/" + name;
+      if (node.fs.existsSync(d) &&
+          node.fs.readdirSync(d).some(function (f) { return /\.png$/i.test(f); }))
+        found.push(name);
+      else if (node.fs.existsSync(jobDir + "/" + name + ".mp4"))
+        found.push(name);
+    } catch (e) {}
+  });
+  return found;
+}
+function setJobDir(p) {
+  state.jobDir = p || "";
+  if (p) localStorage.setItem("amvfxJobDir", p);
+  if (p) $("jobDir").value = p;
+  var found = scanPasses(p);
+  $("passList").innerHTML = PASSES.map(function (name) {
+    return '<span class="passTag' + (found.indexOf(name) >= 0 ? " found" : "") +
+           '">' + name + "</span>";
+  }).join("");
+  state.frameCount = 0;
+  if (node && p) {
+    try {
+      state.frameCount = node.fs.readdirSync(p + "/source")
+        .filter(function (f) { return /\.png$/i.test(f); }).length;
+    } catch (e) {}
+  }
+  $("frameScrub").max = Math.max(0, state.frameCount - 1);
+  state.frame = Math.min(state.frame, Math.max(0, state.frameCount - 1));
+  updateFrameLabel();
+  return found;
+}
+function ensureJobDir(cb) {
+  var dir = state.jobDir || $("jobDir").value.trim() ||
+            localStorage.getItem("amvfxJobDir") || "";
+  if (dir && scanPasses(dir).length) { setJobDir(dir); cb(dir); return; }
+  status("No generated job yet — pick the passes folder (…_amvfx).");
+  host("amvfxPickFolder", {}, function (res) {
+    var p = hostResult(res); if (p === null || !p) return;
+    setJobDir(p); cb(p);
+  });
+}
+function importJob(jobDir, relightComp) {
+  if (!jobDir) { ensureJobDir(function (d) { importJob(d, relightComp); }); return; }
+  var found = scanPasses(jobDir);
+  if (!found.length) {
+    status("No passes found in “" + jobDir + "”. Expected subfolders like " +
+           "source/ alpha/ depth/ (or per-pass .mp4 files). Generate " +
+           "passes first, or pick the …_amvfx folder.", "err"); return;
+  }
+  status("Importing " + found.join(", ") + "…");
+  host(relightComp ? "amvfxImportRelightJson" : "amvfxImportFolderJson",
+       { jobDir: jobDir, settings: relightSettings() }, function (res) {
+    var name = hostResult(res); if (name === null) return;
+    status("Imported into comp “" + name + "”.", "ok");
+  });
+}
+$("imp").addEventListener("click", function () {
+  importJob($("jobDir").value.trim(), false); });
+$("impRelight").addEventListener("click", function () {
+  importJob($("jobDir").value.trim(), true); });
+$("openStudio1").addEventListener("click", function () { showTab("studio"); });
+$("openStudio2").addEventListener("click", function () {
+  setJobDir($("jobDir").value.trim()); showTab("studio"); });
+
+function loadLibrary() {
+  var grid = $("libraryGrid"); grid.innerHTML = "";
+  if (!node) { grid.innerHTML = '<p class="hint">Node unavailable.</p>'; return; }
+  var histPath = node.os.homedir() + "/.amvfx/history.json";
+  var entries = [];
+  try { entries = JSON.parse(node.fs.readFileSync(histPath, "utf8")); }
+  catch (e) {}
+  if (!Array.isArray(entries) || !entries.length) {
+    grid.innerHTML = '<p class="hint">No generated jobs yet. Generate ' +
+      'passes and they will appear here with previews.</p>'; return;
+  }
+  entries.slice().reverse().forEach(function (en) {
+    if (!en || !en.output) return;
+    var card = document.createElement("div"); card.className = "libCard";
+    var thumb = en.output + "/relit/frame_0001.png";
+    if (!exists(thumb)) thumb = en.output + "/source/frame_0001.png";
+    var vid = en.output + "/source.mp4";
+    var media = exists(vid)
+      ? '<video muted loop preload="metadata" src="' + fileUrl(vid) + '"></video>'
+      : '<img src="' + fileUrl(thumb) + '">';
+    card.innerHTML = media + '<div class="libMeta"><b></b><span></span></div>';
+    card.querySelector("b").textContent = en.input || en.output;
+    card.querySelector("span").textContent =
+      (en.frames || "?") + " frames · " + (en.resolution || "") + " · " +
+      String(en.time || "").slice(0, 10);
+    var v = card.querySelector("video");
+    if (v) { card.addEventListener("mouseenter", function () { v.play(); });
+             card.addEventListener("mouseleave", function () { v.pause(); }); }
+    card.addEventListener("click", function () {
+      setJobDir(en.output); showTab("studio");
+      status("Loaded job " + en.output, "ok");
     });
-    document.getElementById("relRender").addEventListener("click", function () {
-        if (!val("src")) { status("Pick a source file first."); return; }
-        status("Relighting with all passes... (AE is paused)");
-        cs.evalScript('amvfxRelightRender("' + relightArgs() + '")',
-            function (res) { status(res); });
+    grid.appendChild(card);
+  });
+}
+$("refreshLib").addEventListener("click", loadLibrary);
+
+/* ---------- relight studio ---------- */
+function relightSettings() {
+  var s = { style: $("relStyle").value, lights: state.lights };
+  LOOK.forEach(function (l) { s[l[0]] = look[l[0]]; });
+  return s;
+}
+function updateFrameLabel() {
+  $("frameLabel").textContent = state.frameCount
+    ? "frame " + (state.frame + 1) + " / " + state.frameCount : "frame –";
+  $("frameScrub").value = state.frame;
+}
+var previewTimer = null, previewSeq = 0;
+function refreshStage() {
+  renderHandles();
+  if (!state.jobDir || !state.frameCount) {
+    $("stageEmpty").classList.remove("hidden");
+    $("stageImg").removeAttribute("src"); return;
+  }
+  $("stageEmpty").classList.add("hidden");
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(renderPreview, 180);
+}
+function renderPreview() {
+  if (!node || !state.jobDir) return;
+  var seq = ++previewSeq;
+  var dir = expandHome($("amvfxDir").value.trim());
+  var code = "import json,sys; sys.path.insert(0, sys.argv[1]);" +
+    "from amvfx.desktop_api import relight_frame_preview;" +
+    "print(json.dumps(relight_frame_preview(json.loads(sys.argv[2]))))";
+  var payload = JSON.stringify({ job_dir: state.jobDir,
+    frame: state.frame, settings: relightSettings() });
+  var child;
+  try { child = node.cp.spawn(pythonCmd(), ["-c", code, dir, payload],
+                              { cwd: dir, windowsHide: true }); }
+  catch (e) { status("Preview failed to start: " + e.message, "err"); return; }
+  var out = "", err = "";
+  child.stdout.on("data", function (d) { out += d; });
+  child.stderr.on("data", function (d) { err += d; });
+  child.on("close", function (code2) {
+    if (seq !== previewSeq) return;  // a newer drag superseded this
+    if (code2 !== 0) {
+      status("Live preview failed: " +
+        (err.split("\n").filter(Boolean).pop() || "engine error") +
+        " (showing source frame)", "err");
+      $("stageImg").src = fileUrl(state.jobDir + "/source/frame_" +
+        String(state.frame + 1).padStart(4, "0") + ".png");
+      return;
+    }
+    try {
+      var info = JSON.parse(out.trim().split("\n").pop());
+      $("stageImg").src = fileUrl(info.path) + "?t=" + Date.now();
+    } catch (e) { status("Preview reply unreadable.", "err"); }
+  });
+}
+$("frameScrub").addEventListener("input", function () {
+  state.frame = +$("frameScrub").value; updateFrameLabel(); refreshStage(); });
+$("framePrev").addEventListener("click", function () {
+  state.frame = Math.max(0, state.frame - 1); updateFrameLabel(); refreshStage(); });
+$("frameNext").addEventListener("click", function () {
+  state.frame = Math.min(Math.max(0, state.frameCount - 1), state.frame + 1);
+  updateFrameLabel(); refreshStage(); });
+
+/* light handles: x -> azimuth, y -> elevation */
+function handlePos(light) {
+  return { x: 50 + 42 * Math.sin(light.azimuth * Math.PI / 180),
+           y: 50 - 42 * Math.sin(light.elevation * Math.PI / 180) };
+}
+function renderHandles() {
+  var box = $("handles"); box.innerHTML = "";
+  state.lights.forEach(function (light, i) {
+    var h = document.createElement("div");
+    h.className = "handle" + (light.enabled ? "" : " off");
+    h.textContent = light.name.slice(0, 1).toUpperCase();
+    h.title = light.name + " — drag to move";
+    h.style.background = light.color;
+    var pos = handlePos(light);
+    h.style.left = pos.x + "%"; h.style.top = pos.y + "%";
+    h.addEventListener("pointerdown", function (ev) {
+      ev.preventDefault(); h.setPointerCapture(ev.pointerId);
+      function move(e2) {
+        var r = $("stage").getBoundingClientRect();
+        var nx = Math.max(-1, Math.min(1, ((e2.clientX - r.left) / r.width) * 2 - 1));
+        var ny = Math.max(-1, Math.min(1, 1 - ((e2.clientY - r.top) / r.height) * 2));
+        light.azimuth = Math.round(Math.asin(Math.max(-1, Math.min(1, nx / 0.84))) * 180 / Math.PI);
+        if (light.azimuth < 0) light.azimuth += 360;
+        light.elevation = Math.round(Math.asin(Math.max(-1, Math.min(1, ny / 0.84))) * 180 / Math.PI);
+        var p2 = handlePos(light);
+        h.style.left = p2.x + "%"; h.style.top = p2.y + "%";
+        syncLightCard(i); refreshStage();
+      }
+      function up() {
+        h.removeEventListener("pointermove", move);
+        h.removeEventListener("pointerup", up);
+      }
+      h.addEventListener("pointermove", move);
+      h.addEventListener("pointerup", up);
     });
-    document.getElementById("relPreviews").addEventListener("click", function () {
-        if (!val("src")) { status("Pick a source file first."); return; }
-        status("Rendering preset previews on your clip...");
-        var args = [val("amvfxDir"), val("py"), val("src")].join("|")
-            .replace(/"/g, '');
-        cs.evalScript('amvfxPresetPreviews("' + args + '")', function (res) {
-            if (res.indexOf("OK:") !== 0) { status(res); return; }
-            var folder = res.slice(3).replace(/\\/g, "/");
-            var presets = ["studio_anime", "sunset", "neon_night",
-                           "moonlight", "horror_red", "golden_hour"];
-            var box = document.getElementById("relThumbs");
-            box.innerHTML = "";
-            presets.forEach(function (name) {
-                var img = document.createElement("img");
-                img.src = "file:///" + folder + "/" + name + ".png";
-                img.title = name;
-                img.style.width = "100%";
-                img.style.cursor = "pointer";
-                img.addEventListener("click", function () {
-                    document.getElementById("relPreset").value = name;
-                    status("Preset applied: " + name);
-                });
-                box.appendChild(img);
-            });
-            status("Preset previews on your clip - click one to apply.");
+    box.appendChild(h);
+  });
+}
+function sliderRow(label, min, max, step, value, oninput) {
+  var row = document.createElement("div"); row.className = "sliderRow";
+  row.innerHTML = "<span></span><input type='range'><output></output>";
+  row.querySelector("span").textContent = label;
+  var input = row.querySelector("input"), out = row.querySelector("output");
+  input.min = min; input.max = max; input.step = step; input.value = value;
+  out.textContent = value;
+  input.addEventListener("input", function () {
+    out.textContent = input.value; oninput(parseFloat(input.value)); });
+  row._sync = function (v) { input.value = v; out.textContent = v; };
+  return row;
+}
+var lightCards = [];
+function renderLights() {
+  var box = $("lightList"); box.innerHTML = ""; lightCards = [];
+  state.lights.forEach(function (light, i) {
+    var card = document.createElement("div"); card.className = "lightCard";
+    var head = document.createElement("div"); head.className = "lightHead";
+    head.innerHTML = '<input type="checkbox"><b></b>' +
+      '<select style="width:auto"><option>point</option>' +
+      '<option>spot</option><option>rim</option></select>' +
+      '<input type="color"><button class="ghost del">✕</button>';
+    head.querySelector("b").textContent = light.name;
+    var on = head.querySelector("input[type=checkbox]");
+    on.checked = light.enabled;
+    on.addEventListener("change", function () {
+      light.enabled = on.checked; refreshStage(); });
+    var kind = head.querySelector("select"); kind.value = light.kind;
+    kind.addEventListener("change", function () {
+      light.kind = kind.value; refreshStage(); });
+    var col = head.querySelector("input[type=color]"); col.value = light.color;
+    col.addEventListener("input", function () {
+      light.color = col.value; refreshStage(); });
+    head.querySelector(".del").addEventListener("click", function () {
+      if (state.lights.length <= 1) {
+        status("Keep at least one light.", "err"); return; }
+      state.lights.splice(i, 1); renderLights(); refreshStage();
+    });
+    card.appendChild(head);
+    var rows = {};
+    [["azimuth","Azimuth",0,360,1],["elevation","Elevation",-60,90,1],
+     ["intensity","Intensity",0,3,0.01]].forEach(function (spec) {
+      var row = sliderRow(spec[1], spec[2], spec[3], spec[4],
+        light[spec[0]], function (v) { light[spec[0]] = v; refreshStage(); });
+      rows[spec[0]] = row; card.appendChild(row);
+    });
+    lightCards.push(rows);
+    box.appendChild(card);
+  });
+}
+function syncLightCard(i) {
+  var rows = lightCards[i]; if (!rows) return;
+  rows.azimuth._sync(state.lights[i].azimuth);
+  rows.elevation._sync(state.lights[i].elevation);
+}
+$("addLight").addEventListener("click", function () {
+  var n = state.lights.length + 1;
+  state.lights.push({ name: "light" + n, enabled: true, azimuth: 270,
+    elevation: 30, intensity: 0.9, color: "#37e0ff", kind: "point",
+    x: 0, y: 0 });
+  renderLights(); refreshStage();
+  status("Light added — drag its handle on the preview.", "ok");
+});
+LOOK.forEach(function (spec) {
+  $("lookSliders").appendChild(sliderRow(spec[1], spec[2], spec[3],
+    spec[4], spec[5], function (v) { look[spec[0]] = v; refreshStage(); }));
+});
+$("relStyle").addEventListener("change", refreshStage);
+$("relPreset").addEventListener("change", function () {
+  status("Preset “" + $("relPreset").value + "” will apply on render; " +
+         "use Preview presets to see it on your clip."); });
+$("relPreviews").addEventListener("click", function () {
+  if (!state.jobDir) { ensureJobDir(function () { $("relPreviews").click(); }); return; }
+  runEngine(["-m", "amvfx", "relight", state.jobDir, "--preset-previews"],
+    "Rendering preset previews on your clip", function (err) {
+      if (err) return;
+      var box = $("relThumbs"); box.innerHTML = "";
+      PRESETS.forEach(function (name) {
+        var img = document.createElement("img");
+        img.src = fileUrl(state.jobDir + "/preset_previews/" + name + ".png") +
+                  "?t=" + Date.now();
+        img.title = name;
+        img.addEventListener("click", function () {
+          $("relPreset").value = name;
+          status("Preset applied: " + name, "ok"); });
+        box.appendChild(img);
+      });
+      status("Preset previews on your clip — click one to apply.", "ok");
+    });
+});
+$("relRender").addEventListener("click", function () {
+  if (!state.jobDir) { ensureJobDir(function () { $("relRender").click(); }); return; }
+  var settingsPath = state.jobDir + "/cep_relight_settings.json";
+  try {
+    node.fs.writeFileSync(settingsPath,
+      JSON.stringify(relightSettings(), null, 2));
+  } catch (e) { status("Could not write settings: " + e.message, "err"); return; }
+  runEngine(["-m", "amvfx", "relight", state.jobDir,
+             "--settings", settingsPath],
+    "Rendering relight (all passes)", function (err) {
+      if (err) return;
+      setJobDir(state.jobDir);
+      host("amvfxImportRelitJson",
+           { jobDir: state.jobDir, settings: relightSettings() },
+           function (res) {
+             var name = hostResult(res); if (name === null) return;
+             status("Relit frames imported into comp “" + name + "”.", "ok");
+           });
+    });
+});
+$("relBuild").addEventListener("click", function () {
+  importJob(state.jobDir || $("jobDir").value.trim() ||
+            localStorage.getItem("amvfxJobDir") || "", true); });
+
+/* ---------- third-party plugins (WIP) ---------- */
+function renderPluginReport(report) {
+  var box = $("pluginResults"); box.innerHTML = "";
+  if (!report || !report.plugins) return;
+  Object.keys(report.plugins).forEach(function (pid) {
+    var pl = report.plugins[pid], row = document.createElement("div");
+    row.textContent = (pl.detected ? "✓ " : "— ") + pl.name +
+      " (" + pl.vendor + ")" +
+      (pl.detected ? "" : " — not detected");
+    box.appendChild(row);
+  });
+  Object.keys(report.presets || {}).forEach(function (presetId) {
+    var pr = report.presets[presetId], row = document.createElement("div");
+    var label = document.createElement("span");
+    label.textContent = pr.available
+      ? pr.name + " — unlocked" + ((pr.steps && pr.steps.length > 1)
+          ? " (stack: " + pr.steps.map(function (s) {
+              return s.display_name; }).join(" + ") + ")" : "")
+      : pr.name + " — locked. " + pr.needs_message;
+    row.appendChild(label);
+    if (pr.available && pr.apply && pr.apply.match_name) {
+      // The engine picks the effect that fits this preset (a suite's
+      // first reported effect may be the wrong tool entirely).
+      var via = { name: pr.apply.plugin_name };
+      var eff = { matchName: pr.apply.match_name };
+      if (eff.matchName) {
+        var btn = document.createElement("button");
+        btn.className = "ghost slim"; btn.textContent = "Apply to selected layer";
+        btn.addEventListener("click", function () {
+          host("amvfxApplyEffectJson",
+               { matchName: eff.matchName, pluginName: via.name,
+                 presetName: pr.name,
+                 steps: (pr.steps || []).map(function (s) {
+                   return { matchName: s.match_name,
+                            pluginName: s.plugin_name,
+                            displayName: s.display_name }; }) },
+               function (res) {
+                 var msg = hostResult(res); if (msg === null) return;
+                 status(msg, "ok");
+               });
         });
+        row.appendChild(btn);
+      }
+    }
+    box.appendChild(row);
+  });
+}
+$("detectPlugins").addEventListener("click", function () {
+  if (!node) { status("Node unavailable in panel — cannot run detection.", "err"); return; }
+  host("amvfxProbeEffectsJson", {}, function (res) {
+    var payload = hostResult(res); if (payload === null) return;
+    var effects;
+    try { effects = JSON.parse(payload); }
+    catch (e) { status("Plugin probe returned unreadable data: " +
+                        e.message, "err"); return; }
+    var tmp = node.os.tmpdir();
+    var effectsPath = tmp + "/amvfx_ae_effects.json";
+    var reportPath = tmp + "/amvfx_ae_plugins.json";
+    try { node.fs.writeFileSync(effectsPath, JSON.stringify(effects)); }
+    catch (e2) { status("Could not write probe file: " + e2.message, "err"); return; }
+    runEngine(["-m", "amvfx", "plugins", effectsPath, "--out", reportPath],
+      "Detecting After Effects plugins", function (err) {
+        if (err) return;
+        var report;
+        try { report = JSON.parse(node.fs.readFileSync(reportPath, "utf8")); }
+        catch (e3) { status("Plugin report unreadable: " + e3.message, "err"); return; }
+        try { localStorage.setItem("amvfxPluginReport",
+                                   JSON.stringify(report)); } catch (e4) {}
+        renderPluginReport(report);
+        var n = (report.summary && report.summary.detected || []).length;
+        status("Plugin detection done — " + n + " plugin(s) detected, " +
+               (report.summary.presets_available || []).length +
+               " extra preset(s) unlocked.", "ok");
+      });
+  });
+});
+try { renderPluginReport(JSON.parse(
+        localStorage.getItem("amvfxPluginReport") || "null")); }
+catch (e) {}
+
+/* ---------- character stage (WIP) ---------- */
+[["pickStageChar", "stageChar"], ["pickStagePlate", "stagePlate"]]
+  .forEach(function (pair) {
+    $(pair[0]).addEventListener("click", function () {
+      pick("file", pair[1], function (p) {
+        try { localStorage.setItem("amvfx_" + pair[1], p); } catch (e) {}
+      });
     });
+    try { $(pair[1]).value =
+            localStorage.getItem("amvfx_" + pair[1]) || ""; } catch (e) {}
+  });
+[["stageScale", "stageScaleVal"], ["stageCenter", "stageCenterVal"],
+ ["stageBottom", "stageBottomVal"], ["stageShadow", "stageShadowVal"],
+ ["stageSoft", "stageSoftVal"], ["stageRim", "stageRimVal"]]
+ .forEach(function (pair) {
+  $(pair[0]).addEventListener("input", function () {
+    $(pair[1]).textContent = $(pair[0]).value; });
+});
+$("stageRun").addEventListener("click", function () {
+  var charPath = expandHome($("stageChar").value.trim());
+  var platePath = expandHome($("stagePlate").value.trim());
+  if (!charPath || !platePath) {
+    status("Pick a character cut-out and a background plate first.", "err");
+    return;
+  }
+  if (!exists(charPath)) {
+    status("Character file not found: " + charPath, "err"); return; }
+  if (!exists(platePath)) {
+    status("Plate file not found: " + platePath, "err"); return; }
+  var outDir = state.jobDir || node.path.dirname(platePath);
+  var out = outDir + "/amvfx_staged.png";
+  var args = ["-m", "amvfx", "stage", charPath, platePath, "-o", out,
+    "--scale", String(+$("stageScale").value / 100),
+    "--center-x", String(+$("stageCenter").value / 100),
+    "--bottom-y", String(+$("stageBottom").value / 100),
+    "--shadow-opacity", String(+$("stageShadow").value / 100),
+    "--shadow-softness", String(+$("stageSoft").value),
+    "--rim-strength", String(+$("stageRim").value / 100)];
+  if ($("stageLook").value) args.push("--look", $("stageLook").value);
+  runEngine(args, "Staging character on plate", function (err) {
+    if (err) return;
+    var box = $("stagePreview");
+    box.classList.remove("hidden");
+    box.innerHTML = '<img src="' + fileUrl(out) + "?t=" + Date.now() + '">';
+    host("amvfxImportStagedJson", { path: out }, function (res) {
+      var msg = hostResult(res); if (msg === null) return;
+      status(msg, "ok");
+    });
+  });
+});
+
+/* ---------- customize ---------- */
+var ACCENTS = [["#ff4d8d","#37e0ff"],["#37e0ff","#b6ff4d"],
+               ["#ffb84d","#ff4d8d"],["#9d6bff","#37e0ff"],
+               ["#3ddc97","#37e0ff"],["#f2f2fa","#9a9a9a"]];
+function applyCustomize(c) {
+  document.body.dataset.theme = c.theme || "midnight";
+  document.body.dataset.density = c.density || "cozy";
+  document.body.classList.toggle("no-anim", c.animations === false);
+  if (c.accent) {
+    document.documentElement.style.setProperty("--accent", c.accent[0]);
+    document.documentElement.style.setProperty("--accent2", c.accent[1]);
+  }
+  $("theme").value = c.theme || "midnight";
+  $("density").value = c.density || "cozy";
+  $("animations").checked = c.animations !== false;
+  $("bgPath").value = c.bg || "";
+  setBackground(c.bg || "", true);
+  Array.prototype.forEach.call(document.querySelectorAll(".swatch"),
+    function (s, i) {
+      s.classList.toggle("on", !!c.accent &&
+        ACCENTS[i][0] === c.accent[0]); });
+}
+function loadCustomize() {
+  try { return JSON.parse(localStorage.getItem("amvfxCustomize") || "{}"); }
+  catch (e) { return {}; }
+}
+function saveCustomize(patch) {
+  var c = loadCustomize();
+  Object.keys(patch).forEach(function (k) { c[k] = patch[k]; });
+  localStorage.setItem("amvfxCustomize", JSON.stringify(c));
+  applyCustomize(c);
+}
+ACCENTS.forEach(function (pair) {
+  var s = document.createElement("div"); s.className = "swatch";
+  s.style.background = "linear-gradient(135deg," + pair[0] + "," + pair[1] + ")";
+  s.addEventListener("click", function () { saveCustomize({accent: pair}); });
+  $("accents").appendChild(s);
+});
+$("theme").addEventListener("change", function () {
+  saveCustomize({theme: $("theme").value}); });
+$("density").addEventListener("change", function () {
+  saveCustomize({density: $("density").value}); });
+$("animations").addEventListener("change", function () {
+  saveCustomize({animations: $("animations").checked}); });
+function setBackground(p, silent) {
+  var box = $("bgMedia"); box.innerHTML = "";
+  if (p) {
+    if (/\.(mp4|mov|webm|m4v)$/i.test(p))
+      box.innerHTML = '<video autoplay loop muted src="' + fileUrl(p) + '"></video>';
+    else box.innerHTML = '<img src="' + fileUrl(p) + '">';
+  }
+  if (!silent) saveCustomize({bg: p});
+}
+
+/* ---------- init ---------- */
+$("amvfxDir").value = detectInstallDir();
+renderLights();
+applyCustomize(loadCustomize());
+engineCheck();
+var savedJob = localStorage.getItem("amvfxJobDir");
+if (savedJob && exists(savedJob)) setJobDir(savedJob);
+if (node && !state.jobDir) {
+  try {
+    var last = JSON.parse(node.fs.readFileSync(
+      node.os.homedir() + "/.amvfx/settings.json", "utf8"));
+    if (last && last.last_job_dir && exists(last.last_job_dir))
+      setJobDir(last.last_job_dir);
+  } catch (e) {}
+}
+status(state.jobDir ? "Ready — last job loaded. Open Relight Studio."
+                    : "Ready. Pick a clip and Generate, or Import a passes folder.");
 })();

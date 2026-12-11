@@ -20,12 +20,11 @@ def select_preview(previews, index):
     input returns ``(None, "No preview selected")`` instead of raising,
     so a stray click can never break the app.
     """
-    if not previews:
+    if not previews or isinstance(previews, (str, bytes, dict)):
         return None, "No preview selected"
-    try:
-        i = int(index)
-    except (TypeError, ValueError):
+    if isinstance(index, bool) or not isinstance(index, int):
         return None, "No preview selected"
+    i = index
     if i < 0 or i >= len(previews):
         return None, "No preview selected"
     item = previews[i]
@@ -34,7 +33,8 @@ def select_preview(previews, index):
         caption = item[1] if len(item) > 1 else None
     else:
         path, caption = item, None
-    if not path:
+    if not isinstance(path, str) or not path:
         return None, "No preview selected"
-    label = caption or "Pass preview"
+    label = caption if isinstance(caption, str) and caption \
+        else "Pass preview"
     return path, label

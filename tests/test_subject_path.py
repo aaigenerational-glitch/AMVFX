@@ -96,3 +96,18 @@ def test_invalid_inputs_raise():
         subject_path.sample_subject_path("walk", span=0.0)
     with pytest.raises(ValueError):
         subject_path.sample_subject_path("walk", depth=-0.1)
+
+
+def test_non_finite_and_wrong_type_inputs_raise():
+    for kwargs in ({"span": float("nan")}, {"depth": float("inf")},
+                   {"steps": 2.5}, {"steps": True}):
+        with pytest.raises(ValueError):
+            subject_path.sample_subject_path("walk", **kwargs)
+    pts = subject_path.sample_subject_path("walk", steps=3)
+    for bad_i in (1.5, True, "1"):
+        with pytest.raises(ValueError):
+            subject_path.travel_direction(pts, bad_i)
+    with pytest.raises(ValueError):
+        subject_path.travel_direction([(0, 0, float("nan"))] * 2, 0)
+    with pytest.raises(ValueError):
+        subject_path.travel_direction(None, 0)

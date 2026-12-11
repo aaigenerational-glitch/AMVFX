@@ -184,3 +184,192 @@ def test_preset_previews_render_on_users_clip(tmp_path):
     import cv2
     imgs = [cv2.imread(p["path"]).astype(float) for p in previews]
     assert abs(imgs[0].mean() - imgs[2].mean()) > 1.0
+
+
+def test_keyframed_light_animation():
+    s = relight.RelightSettings()
+    s.light("key").azimuth = 350
+    s.light("key").intensity = 1.0
+    s.light("key").color = "#000000"
+    s.animation = {"easing": "linear", "end": {
+        "key": {"azimuth": 10, "intensity": 2.0, "color": "#ffffff"},
+        "exposure": 0.5}}
+    start = relight.interpolated_settings(s, 0)
+    mid = relight.interpolated_settings(s, 0.5)
+    end = relight.interpolated_settings(s, 1)
+    assert start.light("key").azimuth == 350
+    assert mid.light("key").azimuth == 0  # shortest arc across 360/0
+    assert mid.light("key").intensity == 1.5
+    assert mid.light("key").color == "#808080"
+    assert end.light("key").azimuth == 10 and end.exposure == 0.5
+    assert s.light("key").azimuth == 350  # original untouched
+    # smooth easing is slower than linear in the first quarter
+    s.animation["easing"] = "smooth"
+    assert relight.interpolated_settings(s, 0.25).light("key").intensity < 1.25
+    # junk animation from imported settings is dropped, never crashes
+    bad = relight.RelightSettings.from_dict(
+        {"animation": {"end": {"key": {"azimuth": "x"}, "nope": {}}},
+         "lights": ["junk", {"name": "key", "azimuth": 100}]})
+    assert bad.animation == {} and bad.light("key").azimuth == 100
+    assert relight.interpolated_settings(bad, 0.5) is bad
+
+
+def test_animated_relight_job_and_cli(tmp_path, capsys):
+    from amvfx import cli, io_utils
+    src, passes = sphere_passes(48)
+    job = tmp_path / "job"
+    for i in range(3):
+        io_utils.save_png(str(job / "source" / f"frame_{i:04d}.png"), src)
+        for name, arr in passes.items():
+            io_utils.save_png(str(job / name / f"frame_{i:04d}.png"), arr)
+    # CLI path also covers the progress-callback arity bug fix
+    rc = cli.relight_main([str(job), "--end-set", "key.azimuth=90",
+                           "--end-set", "key.intensity=2.5",
+                           "--easing", "smooth"])
+    assert rc == 0
+    saved = json.loads((job / "relight_settings.json").read_text())
+    assert saved["animated"] is True
+    assert saved["settings"]["animation"]["end"]["key"]["azimuth"] == 90
+    import cv2
+    first = cv2.imread(str(job / "relit" / "frame_0000.png")).astype(float)
+    last = cv2.imread(str(job / "relit" / "frame_0002.png")).astype(float)
+    assert abs(first.mean() - last.mean()) > 0.5  # light actually moved
+
+
+def test_mid_keyframe_animation():
+    s = relight.RelightSettings()
+    s.light("key").azimuth = 350
+    s.light("key").intensity = 1.0
+    s.animation = {"easing": "linear", "mid_at": 0.5,
+                   "mid": {"key": {"azimuth": 10, "intensity": 3.0}},
+                   "end": {"key": {"azimuth": 90, "intensity": 2.0},
+                           "exposure": 0.5}}
+    at = lambda t: relight.interpolated_settings(s, t)
+    assert at(0).light("key").azimuth == 350
+    assert at(0.25).light("key").azimuth == 0  # shortest arc, segment 1
+    assert at(0.5).light("key").azimuth == 10
+    assert at(0.5).light("key").intensity == 3.0  # mid peak reached
+    assert at(0.75).light("key").azimuth == 50
+    assert at(0.75).light("key").intensity == 2.5
+    assert at(1).light("key").azimuth == 90
+    # exposure set only at end animates the whole clip, not just segment 2
+    assert at(0.5).exposure == 0.75
+    # mid with no end: values hold after mid_at
+    s.animation = {"mid_at": 0.25, "mid": {"key": {"intensity": 3.0}}}
+    assert at(0.125).light("key").intensity == 2.0
+    assert at(0.25).light("key").intensity == 3.0
+    assert at(1).light("key").intensity == 3.0
+    # mid_at is clamped into the clip; junk/non-finite values dropped
+    cleaned = relight.clean_animation(
+        {"mid_at": 7, "mid": {"key": {"azimuth": float("inf"),
+                                      "intensity": 2}},
+         "end": {"exposure": float("nan")}})
+    assert cleaned["mid_at"] == 0.95
+    assert cleaned["mid"] == {"key": {"intensity": 2.0}}
+    assert cleaned["end"] == {}
+
+
+def test_mid_keyframe_cli(tmp_path, capsys):
+    from amvfx import cli, io_utils
+    src, passes = sphere_passes(32)
+    job = tmp_path / "job"
+    for i in range(3):
+        io_utils.save_png(str(job / "source" / f"frame_{i:04d}.png"), src)
+        for name, arr in passes.items():
+            io_utils.save_png(str(job / name / f"frame_{i:04d}.png"), arr)
+    rc = cli.relight_main([str(job), "--mid-set", "key.intensity=3",
+                           "--mid-at", "0.5",
+                           "--end-set", "key.intensity=0.5"])
+    assert rc == 0
+    saved = json.loads((job / "relight_settings.json").read_text())
+    anim = saved["settings"]["animation"]
+    assert anim["mid"]["key"]["intensity"] == 3
+    assert anim["mid_at"] == 0.5 and anim["end"]["key"]["intensity"] == 0.5
+    with pytest.raises(SystemExit):
+        cli.relight_main([str(job), "--mid-set", "key.intensity=3",
+                          "--mid-at", "1.5"])
+
+
+def test_imported_settings_are_sanitised():
+    s = relight.RelightSettings.from_dict({
+        "exposure": "abc", "ambient_intensity": float("nan"),
+        "cel_steps": 99, "style": "watercolour",
+        "ambient_color": "not-a-colour", "composite_alpha": "yes",
+        "lights": [{"name": "key", "azimuth": "x", "kind": "laser",
+                    "color": "#zzz", "enabled": "maybe"}],
+        "fill": {"intensity": float("inf")}})
+    d = relight.RelightSettings()
+    assert s.exposure == d.exposure
+    assert s.ambient_intensity == d.ambient_intensity
+    assert s.cel_steps == 6 and s.style == "anime"
+    assert s.ambient_color == d.ambient_color
+    assert s.composite_alpha is True
+    key = s.light("key")
+    assert key.azimuth == relight.Light().azimuth
+    assert key.kind == "point" and key.enabled is True
+    # canonical lights restored even when the import lists only one,
+    # so an animation naming another light cannot KeyError
+    assert {l.name for l in s.lights} >= {"key", "fill", "rim", "back"}
+    assert s.light("fill").intensity == d.light("fill").intensity
+    src, passes = sphere_passes(32)
+    out = relight.relight_frame(src, passes, s)
+    assert np.isfinite(out).all()
+
+
+def test_pass_shape_mismatch_is_a_clear_error():
+    src, passes = sphere_passes(32)
+    bad = dict(passes, depth=np.zeros((16, 16), np.float32))
+    with pytest.raises(ValueError, match="depth pass shape"):
+        relight.relight_frame(src, bad)
+    bad = dict(passes, normal=np.zeros((32, 32, 2), np.float32))
+    with pytest.raises(ValueError, match="normal pass needs"):
+        relight.relight_frame(src, bad)
+    with pytest.raises(ValueError, match="finite"):
+        relight.hex_to_rgb((float("nan"), 0, 0))
+    with pytest.raises(ValueError, match="finite"):
+        relight.rgb_to_hex((float("inf"), 0, 0))
+
+
+def test_pingpong_loop_returns_to_start():
+    s = relight.RelightSettings()
+    start_az = s.light("key").azimuth
+    s.animation = {"easing": "linear", "loop": "pingpong",
+                   "end": {"key": {"azimuth": start_az + 90.0,
+                                   "intensity": 3.0},
+                           "exposure": 2.0}}
+    at = lambda t: relight.interpolated_settings(s, t)
+    assert at(0.0).light("key").azimuth == pytest.approx(start_az)
+    # end values at the midpoint, back to start on the last frame
+    assert at(0.5).light("key").intensity == pytest.approx(3.0)
+    assert at(0.5).exposure == pytest.approx(2.0)
+    assert at(1.0).light("key").azimuth == pytest.approx(start_az)
+    assert at(1.0).exposure == pytest.approx(s.exposure)
+    # symmetric around the midpoint
+    assert at(0.25).light("key").intensity == pytest.approx(
+        at(0.75).light("key").intensity)
+    # junk loop values are dropped, plain animation unchanged
+    cleaned = relight.clean_animation(
+        {"loop": "sideways", "end": {"exposure": 2.0}})
+    assert "loop" not in cleaned
+    assert relight.clean_animation(
+        {"loop": "pingpong", "end": {"exposure": 2.0}})["loop"] == "pingpong"
+
+
+def test_pingpong_and_global_keyframe_cli(tmp_path, capsys):
+    from amvfx import cli, io_utils
+    src, passes = sphere_passes(32)
+    job = tmp_path / "job"
+    for i in range(3):
+        io_utils.save_png(str(job / "source" / f"frame_{i:04d}.png"), src)
+        for name, arr in passes.items():
+            io_utils.save_png(str(job / name / f"frame_{i:04d}.png"), arr)
+    rc = cli.relight_main([str(job), "--loop", "pingpong",
+                           "--end-set", "key.intensity=3",
+                           "--end-set", "exposure=1.8"])
+    assert rc == 0
+    saved = json.loads((job / "relight_settings.json").read_text())
+    anim = saved["settings"]["animation"]
+    assert anim["loop"] == "pingpong"
+    assert anim["end"]["exposure"] == 1.8
+    with pytest.raises(SystemExit):
+        cli.relight_main([str(job), "--loop", "pingpong"])

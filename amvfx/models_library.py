@@ -9,7 +9,9 @@ the GPU profile is picked on a lite install), so "GPU" never just
 fails because only requirements-lite was installed.
 """
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -103,15 +105,56 @@ def hf_cache_dir():
                             "hub"))
 
 
+_REPO_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
+_REPO_RE = re.compile(rf"^{_REPO_SEGMENT}(/{_REPO_SEGMENT})?$")
+
+
+def validate_repo_id(repo):
+    """A Hugging Face repo id: ``owner/name`` (or a legacy bare name).
+
+    Anything else - spaces, ``..``, extra slashes, a URL - is rejected
+    before it can reach a filesystem path or an API URL.
+    """
+    repo = str(repo or "").strip()
+    if not _REPO_RE.match(repo) or ".." in repo:
+        raise ValueError(
+            f"bad model repo {repo!r} - expected a Hugging Face "
+            "repo id like 'owner/model-name'")
+    return repo
+
+
+def _count(value):
+    """A non-negative finite count from an API payload, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return int(value)
+
+
 def is_installed(repo):
+    try:
+        repo = validate_repo_id(repo)
+    except ValueError:
+        return False
     folder = os.path.join(hf_cache_dir(),
                           "models--" + repo.replace("/", "--"))
     snapshots = os.path.join(folder, "snapshots")
     if not os.path.isdir(snapshots):
         return False
-    for _root, _dirs, files in os.walk(snapshots):
-        if files:
-            return True
+    for root, _dirs, files in os.walk(snapshots):
+        for name in files:
+            if name.endswith((".incomplete", ".lock")):
+                continue  # a partial download is not an install
+            path = os.path.join(root, name)
+            try:
+                # isfile follows symlinks: a snapshot link whose blob
+                # was deleted (or a zero-byte placeholder) is broken,
+                # not installed - generating would fail on it.
+                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                    return True
+            except OSError:
+                continue
     return False
 
 
@@ -126,6 +169,7 @@ def library():
 
 def verify_repo(repo, timeout=20):
     """Check the HF repo exists and is downloadable before installing."""
+    repo = validate_repo_id(repo)
     url = "https://huggingface.co/api/models/" + urllib.parse.quote(
         repo, safe="/")
     req = urllib.request.Request(url, headers={"User-Agent": "AMVFX"})
@@ -134,19 +178,28 @@ def verify_repo(repo, timeout=20):
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as exc:
         raise RuntimeError(f"model repo {repo} not reachable: {exc}")
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"model repo {repo}: unexpected Hugging Face response")
     if data.get("gated"):
         raise RuntimeError(
             f"{repo} is gated on Hugging Face - accept its licence "
             "there and sign in (huggingface-cli login) first.")
-    siblings = [s.get("rfilename", "") for s in data.get("siblings", [])]
+    raw_siblings = data.get("siblings")
+    siblings = [item["rfilename"] for item in raw_siblings
+                if isinstance(item, dict)
+                and isinstance(item.get("rfilename"), str)] \
+        if isinstance(raw_siblings, list) else []
+    card = data.get("cardData")
     return {"repo": repo, "files": siblings,
-            "downloads": data.get("downloads"),
-            "license": (data.get("cardData") or {}).get("license")}
+            "downloads": _count(data.get("downloads")),
+            "license": card.get("license")
+            if isinstance(card, dict) else None}
 
 
 def install_model(model_id_or_repo, progress=None):
     entry = catalog_entry(model_id_or_repo)
-    repo = entry["repo"] if entry else model_id_or_repo
+    repo = entry["repo"] if entry else validate_repo_id(model_id_or_repo)
     if progress:
         progress(f"Verifying {repo} on Hugging Face…", 0.05)
     info = verify_repo(repo)
@@ -164,7 +217,11 @@ def install_model(model_id_or_repo, progress=None):
 
 
 def missing_for_profile(profile):
-    return [catalog_entry(mid) for mid in PROFILE_MODELS.get(profile, [])
+    if profile not in PROFILE_MODELS:
+        raise ValueError(
+            f"unknown profile {profile!r} - expected one of "
+            + ", ".join(sorted(PROFILE_MODELS)))
+    return [catalog_entry(mid) for mid in PROFILE_MODELS[profile]
             if not is_installed(catalog_entry(mid)["repo"])]
 
 
@@ -210,7 +267,11 @@ def ensure_profile_ready(profile, progress=None):
         if progress:
             progress(f"Installing model {i + 1}/{total}: "
                      f"{entry['name']}…", 0.05 + 0.2 * i / total)
-        install_model(entry["id"])
+        base = 0.05 + 0.2 * i / total
+        install_model(
+            entry["id"],
+            progress=(lambda msg, frac, base=base: progress(
+                msg, base + 0.2 * frac / total)) if progress else None)
     return {"profile": profile,
             "installed_now": [e["id"] for e in missing]}
 
@@ -223,27 +284,46 @@ def discover(query, limit=20, timeout=20):
         "roughness": "marigold iid", "alpha": "birefnet ben2",
         "specular": "marigold iid", "metallic": "marigold iid",
     }
-    search = terms.get(str(query).lower(), str(query))
+    if isinstance(limit, bool):
+        raise ValueError(f"bad discovery limit {limit!r}")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise ValueError(f"bad discovery limit {limit!r}") from None
+    limit = max(1, min(limit, 100))
+    query = str(query or "").strip() or "depth"
+    search = terms.get(query.lower(), query)
     url = ("https://huggingface.co/api/models?search="
            + urllib.parse.quote(search)
-           + f"&limit={int(limit)}&sort=downloads&direction=-1")
+           + f"&limit={limit}&sort=downloads&direction=-1")
     req = urllib.request.Request(url, headers={"User-Agent": "AMVFX"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8", "replace"))
-    data.sort(key=lambda item: item.get("downloads") or 0, reverse=True)
+    if not isinstance(data, list):
+        raise RuntimeError("unexpected Hugging Face discovery response")
     known = {e["repo"] for e in CATALOG}
     out = []
     for item in data:
-        repo = item.get("id", "")
+        if not isinstance(item, dict):
+            continue
+        try:
+            repo = validate_repo_id(item.get("id", ""))
+        except ValueError:
+            continue  # not an installable repo id; never offer it
+        tags = item.get("tags")
         out.append({
             "repo": repo,
-            "downloads": item.get("downloads"),
-            "likes": item.get("likes"),
-            "pipeline_tag": item.get("pipeline_tag"),
-            "license": next((t.split(":", 1)[1] for t in item.get("tags", [])
-                             if t.startswith("license:")), None),
+            "downloads": _count(item.get("downloads")),
+            "likes": _count(item.get("likes")),
+            "pipeline_tag": item.get("pipeline_tag")
+            if isinstance(item.get("pipeline_tag"), str) else None,
+            "license": next((t.split(":", 1)[1] for t in tags
+                             if isinstance(t, str)
+                             and t.startswith("license:")), None)
+            if isinstance(tags, list) else None,
             "gated": bool(item.get("gated")),
-            "installed": is_installed(repo) if repo else False,
+            "installed": is_installed(repo),
             "in_library": repo in known,
         })
+    out.sort(key=lambda item: item["downloads"] or 0, reverse=True)
     return out

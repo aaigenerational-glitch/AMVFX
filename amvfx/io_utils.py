@@ -22,19 +22,40 @@ def has_exr() -> bool:
 
 
 def to_uint8(arr: np.ndarray) -> np.ndarray:
-    a = np.clip(arr, 0.0, 1.0)
+    # NaN/inf from a model must not become undefined pixel values:
+    # NaN -> 0, +inf -> 1, -inf -> 0 before clipping.
+    a = np.nan_to_num(np.asarray(arr, dtype=np.float64),
+                      nan=0.0, posinf=1.0, neginf=0.0)
+    a = np.clip(a, 0.0, 1.0)
     return (a * 255.0 + 0.5).astype(np.uint8)
+
+
+def _ensure_parent(path: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+
+
+def _write_image(path: str, img, params=None) -> None:
+    """cv2.imwrite that fails loudly instead of silently writing nothing
+    (bad extension / unwritable folder used to look like success)."""
+    import cv2
+    _ensure_parent(path)
+    try:
+        ok = (cv2.imwrite(path, img, params) if params
+              else cv2.imwrite(path, img))
+    except cv2.error:
+        ok = False
+    if not ok:
+        raise OSError(f"Could not write image: {path}")
 
 
 def save_png(path: str, arr: np.ndarray) -> None:
     """Save float [0,1] array (H,W) or (H,W,3) as 8-bit PNG (RGB order)."""
     import cv2
     u8 = to_uint8(arr)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     if u8.ndim == 3:
-        cv2.imwrite(path, cv2.cvtColor(u8, cv2.COLOR_RGB2BGR))
-    else:
-        cv2.imwrite(path, u8)
+        u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
+    _write_image(path, u8)
 
 
 def write_multilayer_exr(path: str, passes: dict) -> None:
@@ -52,6 +73,8 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
         "basecolor": "Basecolor", "depth": "Depth", "roughness": "Roughness",
         "metallic": "Metallic", "specular": "Specular", "ao": "AO",
     }
+    if not passes:
+        raise ValueError("write_multilayer_exr needs at least one pass")
     channels = {}
     data = {}
     height = width = None
@@ -60,7 +83,15 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
         a = np.asarray(arr, dtype=np.float32)
         if a.ndim == 2:
             a = a[..., None]
-        height, width = a.shape[0], a.shape[1]
+        if a.ndim != 3 or a.shape[2] not in (1, 3):
+            raise ValueError(
+                f"pass {key!r} must be (H,W) or (H,W,3), got {a.shape}")
+        if height is None:
+            height, width = a.shape[0], a.shape[1]
+        elif (a.shape[0], a.shape[1]) != (height, width):
+            raise ValueError(
+                f"pass {key!r} is {a.shape[1]}x{a.shape[0]}, "
+                f"expected {width}x{height} like the other passes")
         chan_names = ["red", "green", "blue"][: a.shape[2]]
         for i, cn in enumerate(chan_names):
             name = f"{layer}.{cn}"
@@ -69,7 +100,7 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
     header = OpenEXR.Header(width, height)
     header["channels"] = channels
     header["compression"] = Imath.Compression(Imath.Compression.ZIP_COMPRESSION)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _ensure_parent(path)
     out = OpenEXR.OutputFile(path, header)
     out.writePixels(data)
     out.close()
@@ -110,26 +141,31 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    if not np.isfinite(fps) or fps <= 0:
+        fps = 24.0
     frames = []
     idx = 0
-    while True:
-        ok, bgr = cap.read()
-        if not ok:
-            break
-        if idx < start_frame:
+    try:
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            if idx < start_frame:
+                idx += 1
+                continue
+            if end_frame and idx >= end_frame:
+                break
+            if max_width and bgr.shape[1] > max_width:
+                scale = max_width / bgr.shape[1]
+                bgr = cv2.resize(
+                    bgr, (max_width, max(1, int(bgr.shape[0] * scale))),
+                    interpolation=cv2.INTER_AREA)
+            frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0)
             idx += 1
-            continue
-        if end_frame and idx >= end_frame:
-            break
-        if max_width and bgr.shape[1] > max_width:
-            scale = max_width / bgr.shape[1]
-            bgr = cv2.resize(bgr, (max_width, int(bgr.shape[0] * scale)),
-                             interpolation=cv2.INTER_AREA)
-        frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0)
-        idx += 1
-        if max_frames and len(frames) >= max_frames:
-            break
-    cap.release()
+            if max_frames and len(frames) >= max_frames:
+                break
+    finally:
+        cap.release()
     return frames, float(fps)
 
 
@@ -140,14 +176,40 @@ def load_image(path: str, max_width: int = 0) -> np.ndarray:
         raise RuntimeError(f"Could not read image: {path}")
     if max_width and bgr.shape[1] > max_width:
         scale = max_width / bgr.shape[1]
-        bgr = cv2.resize(bgr, (max_width, int(bgr.shape[0] * scale)),
-                         interpolation=cv2.INTER_AREA)
+        bgr = cv2.resize(
+            bgr, (max_width, max(1, int(bgr.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA)
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+
+
+def load_image_rgba(path: str):
+    """Load an image keeping its alpha channel: returns (rgb, alpha)
+    float32 in [0, 1]. An image with no alpha channel (JPEG, plain
+    RGB PNG) gets a fully opaque alpha instead of an error, so
+    Character Stage can accept either an RGBA cut-out or a plain
+    character image plus a separate alpha pass."""
+    import cv2
+    bgra = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if bgra is None:
+        raise RuntimeError(f"Could not read image: {path}")
+    scale = 65535.0 if bgra.dtype == np.uint16 else 255.0
+    if bgra.ndim == 2:  # grayscale
+        gray = bgra.astype(np.float32) / scale
+        return np.repeat(gray[:, :, None], 3, axis=2), np.ones_like(gray)
+    if bgra.shape[2] == 4:
+        rgb = cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB)
+        alpha = bgra[:, :, 3].astype(np.float32) / scale
+    else:
+        rgb = cv2.cvtColor(bgra[:, :, :3], cv2.COLOR_BGR2RGB)
+        alpha = np.ones(bgra.shape[:2], np.float32)
+    return rgb.astype(np.float32) / scale, alpha
 
 
 def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
     """Encode a frame_%04d.png sequence to an H.264 MP4 via ffmpeg."""
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    if not np.isfinite(fps) or fps <= 0:
+        raise ValueError(f"fps must be positive, got {fps!r}")
+    _ensure_parent(out_path)
     cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
            os.path.join(png_dir, "frame_%04d.png"),
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", out_path]
@@ -170,20 +232,22 @@ def save_image(path: str, arr, fmt: str = "png", quality: int = 95) -> str:
     fmt = str(fmt).lower()
     if fmt not in IMAGE_FORMATS:
         raise ValueError(f"image format must be one of {list(IMAGE_FORMATS)}")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     if fmt == "tiff":
-        u16 = (np.clip(arr, 0, 1) * 65535).astype(np.uint16)
+        a = np.nan_to_num(np.asarray(arr, dtype=np.float64),
+                          nan=0.0, posinf=1.0, neginf=0.0)
+        u16 = (np.clip(a, 0, 1) * 65535).astype(np.uint16)
         if u16.ndim == 3:
             u16 = cv2.cvtColor(u16, cv2.COLOR_RGB2BGR)
-        cv2.imwrite(path, u16)
+        _write_image(path, u16)
         return path
     u8 = to_uint8(arr)
     if u8.ndim == 3:
         u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
-    params = ([cv2.IMWRITE_JPEG_QUALITY, int(quality)]
+    params = ([cv2.IMWRITE_JPEG_QUALITY,
+               max(1, min(100, int(quality)))]
               if fmt == "jpeg" else
               [cv2.IMWRITE_PNG_COMPRESSION, 3])
-    cv2.imwrite(path, u8, params)
+    _write_image(path, u8, params)
     return path
 
 
@@ -201,7 +265,9 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
         raise ValueError(f"container must be one of {VIDEO_CONTAINERS}")
     if codec not in VIDEO_CODECS:
         raise ValueError(f"codec must be one of {list(VIDEO_CODECS)}")
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    if not np.isfinite(fps) or fps <= 0:
+        raise ValueError(f"fps must be positive, got {fps!r}")
+    _ensure_parent(out_path)
     cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
            os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
            "-c:v", VIDEO_CODECS[codec]]

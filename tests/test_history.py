@@ -92,3 +92,17 @@ if __name__ == "__main__":
     test_format_and_clear()
     test_record_never_raises()
     print("all history tests passed")
+
+
+def test_format_history_escapes_and_tolerates_corrupt():
+    md = history.format_history([
+        {"time": 123, "input": "a|b\nc.mp4", "profile": "lite",
+         "passes": "alpha", "frames": 3, "output": "/tmp/x|y"},
+        "junk-entry",
+        {"time": "2026-12-10T22:00:00", "input": "ok.mp4",
+         "passes": ["alpha", 2], "frames": 1, "output": "/tmp/o"},
+    ])
+    assert "a\\|b c.mp4" in md
+    assert "/tmp/x\\|y" in md
+    assert md.count("\n| ") == 2  # no injected/broken rows
+    assert "alpha, 2" in md

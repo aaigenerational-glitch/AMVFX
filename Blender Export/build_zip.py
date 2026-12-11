@@ -1,35 +1,57 @@
-"""Rebuild AMVFX_Blender_Export.zip from amvfx_blender_export/.
+"""Build both AMVFX Blender packages from amvfx_blender_export/.
 
-The zip is the installable add-on (Blender: Edit > Preferences >
-Add-ons > Install...). It is gitignored by design (*.zip) — the
-snapshot push flow is text-only, so the zip is a local distribution
-artifact: rebuild it here after any add-on change, and ship the
-tracked source folder for the GitHub copy.
+1. AMVFX_Blender_Extension.zip — Blender 4.2+ / 5.x (incl. 5.2.2 LTS)
+   extension format: blender_manifest.toml + __init__.py at the ZIP
+   ROOT (official extension layout). Install: Edit > Preferences >
+   Add-ons > Install from Disk..., then enable "AMVFX Blender Export".
+   A legacy-layout zip (folder at root, no manifest) does not show up
+   reliably in 5.x Preferences — that was John's 2026-12-10 bug.
+2. AMVFX_Blender_Export.zip — legacy add-on layout (folder at root)
+   for Blender < 4.2.
 
-Run:  python3 "Blender Export/build_zip.py"
-
-Skips __pycache__ and *.pyc — a stale bytecode file rode along in
-the zip until 2026-11-25.
+Zips are gitignored (*.zip, snapshot push is text-only): rebuild here
+after any add-on change. Run: python3 "Blender Export/build_zip.py"
 """
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "amvfx_blender_export"
-OUT = HERE / "AMVFX_Blender_Export.zip"
+EXT_OUT = HERE / "AMVFX_Blender_Extension.zip"
+LEGACY_OUT = HERE / "AMVFX_Blender_Export.zip"
 
 
-def main():
-    files = sorted(
+def _files():
+    return sorted(
         p for p in SRC.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
         and p.suffix != ".pyc")
-    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
+
+
+def build_extension(out=EXT_OUT):
+    files = _files()
+    names = [p.relative_to(SRC).as_posix() for p in files]
+    assert "blender_manifest.toml" in names and "__init__.py" in names
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            z.write(p, p.relative_to(SRC))
+    return out, names
+
+
+def build_legacy(out=LEGACY_OUT):
+    files = _files()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
             z.write(p, p.relative_to(HERE))
-    print(f"{OUT.name}: {len(files)} file(s)")
-    for p in files:
-        print(" ", p.relative_to(HERE))
+    return out, [p.relative_to(HERE).as_posix() for p in files]
+
+
+def main():
+    for build in (build_extension, build_legacy):
+        out, names = build()
+        print(f"{out.name}: {len(names)} file(s)")
+        for n in names:
+            print(" ", n)
 
 
 if __name__ == "__main__":

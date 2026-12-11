@@ -50,3 +50,12 @@ if __name__ == "__main__":
     test_out_of_range_and_empty_never_raise()
     test_bare_path_without_caption_tuple()
     print("test_preview: all PASS")
+
+
+def test_junk_index_and_items_degrade_gracefully():
+    assert preview.select_preview(PREVIEWS, 1.9)[0] is None
+    assert preview.select_preview(PREVIEWS, True)[0] is None
+    assert preview.select_preview("ab", 0)[0] is None
+    assert preview.select_preview([(123, "x")], 0)[0] is None
+    assert preview.select_preview([("/tmp/a.png", 42)], 0) == (
+        "/tmp/a.png", "Pass preview")
