@@ -80,14 +80,26 @@ def start_job(kind, body):
 def _run_job(kind, body, progress):
     from . import relight, settings as user_settings, updater
     if kind == "generate":
+        from . import models_library
         from .pipeline import run
+        progress("Checking models for this profile…", 0.02)
+        models_library.ensure_profile_ready(
+            body.get("profile", "lite"), progress=progress)
         src = body["input"]
         out = body.get("out") or os.path.join(
             os.path.dirname(os.path.abspath(src)),
             os.path.splitext(os.path.basename(src))[0] + "_amvfx")
         manifest = run(src, out, profile=body.get("profile", "lite"),
                        passes=body.get("passes") or None,
-                       max_frames=48, max_width=1024,
+                       max_frames=int(body.get("max_frames") or 0),
+                       max_width=int(body.get("max_width") or 0),
+                       start_frame=int(body.get("start_frame") or 0),
+                       end_frame=int(body.get("end_frame") or 0),
+                       image_format=body.get("image_format", "png"),
+                       video_container=body.get("video_container", "mp4"),
+                       video_codec=body.get("video_codec", "h264"),
+                       video_crf=int(body.get("video_crf") or 18),
+                       export_fps=float(body.get("export_fps") or 0),
                        progress=progress)
         settings = user_settings.load_settings()
         settings["last_job_dir"] = out
@@ -122,11 +134,20 @@ def _run_job(kind, body, progress):
             APP_DIR, log=lambda m: progress(m, 0.8))
         return {"updated": True, "version": new,
                 "model_changes": info.get("model_changes", [])}
+    if kind == "install-model":
+        from . import models_library
+        return models_library.install_model(body["model"],
+                                            progress=progress)
+    if kind == "install-profile":
+        from . import models_library
+        return models_library.ensure_profile_ready(body["profile"],
+                                                   progress=progress)
     raise ValueError(f"unknown job kind {kind!r}")
 
 
 def status_payload():
-    from . import __version__, relight, settings as user_settings
+    from . import __version__, models_library, relight
+    from . import settings as user_settings
     return {
         "version": __version__,
         "app_dir": APP_DIR,
@@ -135,7 +156,59 @@ def status_payload():
                     for n in relight.preset_names()],
         "custom_presets": list(user_settings.load_custom_presets()),
         "extensions": user_settings.list_extensions(APP_DIR),
+        "models": models_library.library(),
+        "gpu_deps_missing": models_library.gpu_deps_missing(),
     }
+
+
+def job_frames(job_dir, pass_name="source"):
+    import glob
+    frames = sorted(glob.glob(os.path.join(
+        job_dir, pass_name, "frame_*.png")))
+    fps = 24.0
+    try:
+        with open(os.path.join(job_dir, "manifest.json")) as f:
+            fps = float(json.load(f).get("fps") or 24.0)
+    except Exception:
+        pass
+    return {"job_dir": job_dir, "pass": pass_name, "fps": fps,
+            "frames": frames, "count": len(frames)}
+
+
+def relight_frame_preview(body):
+    """Relight ONE frame fast for the live player overlay."""
+    from . import io_utils, relight
+    job_dir = body["job_dir"]
+    index = int(body.get("frame") or 0)
+    settings = None
+    if body.get("settings"):
+        settings = relight.RelightSettings.from_dict(body["settings"])
+    elif body.get("preset"):
+        settings = relight.preset_settings(body["preset"])
+    settings = settings or relight.RelightSettings()
+    source = relight._read_pass_frames(job_dir, "source")
+    if not source:
+        raise RuntimeError("no source frames - generate passes first")
+    index = max(0, min(index, len(source) - 1))
+    passes = {}
+    for name in relight.PASS_NAMES:
+        if name == "source":
+            continue
+        frames = relight._read_pass_frames(job_dir, name)
+        if frames:
+            arr = frames[min(index, len(frames) - 1)]
+            if arr.shape[:2] != source[index].shape[:2]:
+                import cv2
+                arr = cv2.resize(arr, (source[index].shape[1],
+                                       source[index].shape[0]))
+            passes[name] = arr
+    img, comp = relight.relight_frame(source[index], passes, settings,
+                                      return_components=True)
+    out = os.path.join(job_dir, "relit_preview.png")
+    io_utils.save_png(out, img)
+    return {"frame": index, "path": out,
+            "used_passes": comp["used_passes"],
+            "derived": comp["derived"]}
 
 
 def handle(method, path, body=None):
@@ -197,6 +270,20 @@ def handle(method, path, body=None):
             user_settings.save_custom_preset(
                 body["save_custom_preset"], record["settings"])
         return 200, record
+    if method == "GET" and path == "/api/models":
+        from . import models_library
+        return 200, {"models": models_library.library(),
+                     "gpu_deps_missing":
+                         models_library.gpu_deps_missing()}
+    if method == "GET" and path == "/api/models/discover":
+        from . import models_library
+        return 200, {"results": models_library.discover(
+            body.get("q", "depth"), int(body.get("limit") or 20))}
+    if method == "POST" and path == "/api/relight-frame":
+        return 200, relight_frame_preview(body)
+    if method == "GET" and path == "/api/job-frames":
+        return 200, job_frames(body.get("job_dir", ""),
+                               body.get("pass", "source"))
     if method == "GET" and path == "/api/update/check":
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":

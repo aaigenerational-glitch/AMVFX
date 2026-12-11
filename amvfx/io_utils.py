@@ -153,3 +153,67 @@ def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", out_path]
     r = subprocess.run(cmd, capture_output=True, text=True)
     return r.returncode == 0 and os.path.exists(out_path)
+
+
+# ---------------------------------------------------------- export formats
+# Host-readable everywhere: AE / Blender / DaVinci Resolve / Fusion /
+# Nuke all read PNG/JPEG/TIFF sequences and MP4/MOV/MKV video.
+VIDEO_CONTAINERS = ("mp4", "mov", "mkv", "webm")
+VIDEO_CODECS = {"h264": "libx264", "h265": "libx265",
+                "prores": "prores_ks", "vp9": "libvpx-vp9"}
+IMAGE_FORMATS = {"png": ".png", "jpeg": ".jpg", "tiff": ".tif"}
+
+
+def save_image(path: str, arr, fmt: str = "png", quality: int = 95) -> str:
+    """Save float [0,1] frame as PNG/JPEG/TIFF (16-bit TIFF)."""
+    import cv2
+    fmt = str(fmt).lower()
+    if fmt not in IMAGE_FORMATS:
+        raise ValueError(f"image format must be one of {list(IMAGE_FORMATS)}")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if fmt == "tiff":
+        u16 = (np.clip(arr, 0, 1) * 65535).astype(np.uint16)
+        if u16.ndim == 3:
+            u16 = cv2.cvtColor(u16, cv2.COLOR_RGB2BGR)
+        cv2.imwrite(path, u16)
+        return path
+    u8 = to_uint8(arr)
+    if u8.ndim == 3:
+        u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
+    params = ([cv2.IMWRITE_JPEG_QUALITY, int(quality)]
+              if fmt == "jpeg" else
+              [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    cv2.imwrite(path, u8, params)
+    return path
+
+
+def encode_video(seq_dir: str, out_path: str, fps: float,
+                 container: str = "mp4", codec: str = "h264",
+                 crf: int = 18, seq_ext: str = ".png") -> bool:
+    """Encode a frame_%04d sequence to MP4/MOV/MKV/WebM via ffmpeg.
+
+    ProRes (MOV) is the editing-friendly intermediate AE/Resolve love;
+    H.264/H.265 CRF controls quality/size; VP9 for WebM.
+    """
+    container = str(container).lower()
+    codec = str(codec).lower()
+    if container not in VIDEO_CONTAINERS:
+        raise ValueError(f"container must be one of {VIDEO_CONTAINERS}")
+    if codec not in VIDEO_CODECS:
+        raise ValueError(f"codec must be one of {list(VIDEO_CODECS)}")
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
+           os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
+           "-c:v", VIDEO_CODECS[codec]]
+    if codec == "prores":
+        cmd += ["-profile:v", "3", "-pix_fmt", "yuv422p10le"]
+    elif codec == "vp9":
+        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0"]
+    else:
+        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf),
+                "-preset", "medium"]
+        if container in ("mp4", "mov"):
+            cmd += ["-movflags", "+faststart"]
+    cmd.append(out_path)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.returncode == 0 and os.path.exists(out_path)

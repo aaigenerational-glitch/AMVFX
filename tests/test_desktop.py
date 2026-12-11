@@ -158,3 +158,64 @@ def test_async_job_progress():
     assert job["status"] == "error" and job["stage"].startswith("Error")
     code, _ = desktop_api.handle("GET", "/api/job?id=nope")
     assert code == 404
+
+
+def test_models_library_and_discovery_shape(monkeypatch):
+    from amvfx import models_library as ml
+    library = ml.library()
+    passes = {e["pass"] for e in library}
+    assert any("depth" in p for p in passes)
+    assert any("normal" in p for p in passes)
+    assert any("roughness" in p for p in passes)
+    assert ml.catalog_entry("depth")["wired"] is True
+    monkeypatch.setattr(ml, "is_installed", lambda repo: False)
+    assert [e["id"] for e in ml.missing_for_profile("lite")] == \
+        ["depth", "alpha"]
+    # discovery parsing without network
+    import io as _io
+    payload = json.dumps([{"id": "x/depth", "downloads": 5,
+                           "likes": 1, "tags": ["license:mit"]}]).encode()
+
+    class Resp:
+        def read(self):
+            return payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(ml.urllib.request, "urlopen",
+                        lambda req, timeout=20: Resp())
+    results = ml.discover("depth")
+    assert results[0]["repo"] == "x/depth"
+    assert results[0]["license"] == "mit"
+
+
+def test_export_formats(tmp_path):
+    import numpy as np
+    from amvfx import io_utils
+    frame = np.full((48, 64, 3), 0.5, np.float32)
+    for fmt, ext in [("png", ".png"), ("jpeg", ".jpg"), ("tiff", ".tif")]:
+        path = io_utils.save_image(str(tmp_path / f"f{ext}"), frame, fmt)
+        assert os.path.getsize(path) > 0
+    seq = tmp_path / "seq"
+    seq.mkdir()
+    for i in range(4):
+        io_utils.save_image(str(seq / f"frame_{i:04d}.png"), frame, "png")
+    for container, codec in [("mp4", "h264"), ("mov", "prores"),
+                             ("mkv", "h265")]:
+        out = tmp_path / f"out.{container}"
+        assert io_utils.encode_video(str(seq), str(out), 24,
+                                     container, codec, 20)
+        assert out.stat().st_size > 0
+
+
+def test_player_and_models_markup():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html = open(os.path.join(root, "desktop", "renderer",
+                             "index.html")).read()
+    for marker in ("gen-player", "rel-player", "gen-seek", "rel-seek",
+                   "section-models", "discover-run", "gen-container",
+                   "gen-imgfmt", "rel-live"):
+        assert marker in html
+    js = open(os.path.join(root, "desktop", "renderer", "app.js")).read()
+    assert "class Player" in js and "liveRelight" in js

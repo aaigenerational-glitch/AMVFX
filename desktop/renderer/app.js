@@ -158,7 +158,7 @@ async function refreshStatus() {
     `Engine ready · ${state.extensions.filter((e) => e.enabled).length} ` +
     `extensions enabled · ${state.custom_presets.length} custom presets`;
   applySettings(state.settings);
-  renderPresets(); renderExtensions();
+  renderPresets(); renderExtensions(); renderModels();
 }
 
 // ---- generate ----
@@ -169,7 +169,12 @@ $("gen-run").addEventListener("click", async () => {
   $("gen-status").textContent = "Generating passes locally…";
   try {
     const r = await runJob("generate", {
-      input: $("gen-input").value, profile: $("gen-profile").value },
+      input: $("gen-input").value, profile: $("gen-profile").value,
+      image_format: $("gen-imgfmt").value,
+      video_container: $("gen-container").value,
+      video_codec: $("gen-codec").value,
+      video_crf: Number($("gen-crf").value),
+      export_fps: Number($("gen-fps").value) },
       "gen-progress");
     if (r.error) throw new Error(r.error);
     $("rel-job").value = r.job_dir;
@@ -178,6 +183,7 @@ $("gen-run").addEventListener("click", async () => {
     renderThumbs($("gen-previews"), r.preset_previews, (p) => {
       goto("relight"); renderRelight(p.preset);
     });
+    loadRelightSequence();
   } catch (e) { $("gen-status").textContent = "Error: " + e.message; }
 });
 
@@ -346,4 +352,237 @@ $("set-save").addEventListener("click", async () => {
 
 refreshStatus().then(checkUpdates).catch((e) => {
   $("home-status").textContent = "Engine not reachable: " + e.message;
+});
+
+// ---- full preview player (video file OR frame sequence) ----
+function fmtTime(t) {
+  if (!isFinite(t)) t = 0;
+  const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, "0");
+  return `${m}:${s}`;
+}
+class Player {
+  constructor(prefix, onFrame) {
+    this.pre = prefix; this.onFrame = onFrame || (() => {});
+    this.mode = "none"; this.frames = []; this.fps = 24;
+    this.frame = 0; this.playing = false; this.timer = null;
+    this.video = $(prefix + "-video");
+    this.img = $(prefix + "-frame");
+    this.overlay = $(prefix + "-overlay");
+    this.seek = $(prefix + "-seek");
+    this.bind();
+  }
+  bind() {
+    const p = this.pre;
+    $(p + "-play").addEventListener("click", () => this.toggle());
+    $(p + "-prev").addEventListener("click", () => this.step(-1));
+    $(p + "-next").addEventListener("click", () => this.step(1));
+    $(p + "-speed").addEventListener("change", (e) => {
+      this.speed = Number(e.target.value);
+      this.video.playbackRate = this.speed;
+      if (this.playing && this.mode === "sequence") this.playSeq();
+    });
+    this.speed = 1;
+    $(p + "-mute").addEventListener("click", (e) => {
+      this.video.muted = !this.video.muted;
+      e.target.textContent = this.video.muted ? "🔇" : "🔊";
+    });
+    $(p + "-full").addEventListener("click", () => {
+      const el = $(p + "-player");
+      if (el.requestFullscreen) el.requestFullscreen();
+    });
+    this.seek.addEventListener("input", () => {
+      const frac = Number(this.seek.value) / 1000;
+      if (this.mode === "video" && this.video.duration) {
+        this.video.currentTime = frac * this.video.duration;
+      } else if (this.mode === "sequence" && this.frames.length) {
+        this.showFrame(Math.floor(frac * (this.frames.length - 1)));
+      }
+    });
+    this.video.addEventListener("timeupdate", () => this.syncVideo());
+    this.video.addEventListener("loadedmetadata", () => this.syncVideo());
+    this.video.addEventListener("ended", () => {
+      if ($(p + "-loop").checked) { this.video.currentTime = 0; this.video.play(); }
+      else this.setPlaying(false);
+    });
+    this.video.addEventListener("click", () => this.toggle());
+  }
+  setPlaying(on) {
+    this.playing = on;
+    $(this.pre + "-play").textContent = on ? "⏸" : "▶";
+  }
+  async loadVideo(path) {
+    this.mode = "video"; this.frames = [];
+    this.img.hidden = true; this.overlay.hidden = true;
+    this.video.hidden = false;
+    $(this.pre + "-empty").hidden = true;
+    this.video.src = await fileUrl(path);
+    this.video.playbackRate = this.speed;
+    this.video.play().catch(() => {});
+    this.setPlaying(true);
+  }
+  async loadSequence(frames, fps) {
+    this.mode = "sequence"; this.frames = frames || [];
+    this.fps = fps || 24;
+    this.video.hidden = true; this.video.pause();
+    this.img.hidden = false;
+    $(this.pre + "-empty").hidden = this.frames.length > 0;
+    await this.showFrame(0);
+  }
+  async showFrame(i) {
+    if (!this.frames.length) return;
+    this.frame = Math.max(0, Math.min(i, this.frames.length - 1));
+    this.img.src = await fileUrl(this.frames[this.frame]);
+    this.seek.value = this.frames.length > 1
+      ? Math.round(1000 * this.frame / (this.frames.length - 1)) : 0;
+    $(this.pre + "-time").textContent =
+      `${fmtTime(this.frame / this.fps)} / ` +
+      `${fmtTime(this.frames.length / this.fps)} · frame ` +
+      `${this.frame + 1}/${this.frames.length}`;
+    this.onFrame(this.frame);
+  }
+  syncVideo() {
+    if (this.mode !== "video") return;
+    const v = this.video;
+    if (v.duration) this.seek.value = Math.round(1000 * v.currentTime / v.duration);
+    const frame = Math.floor(v.currentTime * this.fps);
+    $(this.pre + "-time").textContent =
+      `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)} · frame ${frame}`;
+    if (frame !== this.frame) { this.frame = frame; this.onFrame(frame); }
+  }
+  playSeq() {
+    clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      let next = this.frame + 1;
+      if (next >= this.frames.length) {
+        if ($(this.pre + "-loop").checked) next = 0;
+        else { this.pause(); return; }
+      }
+      this.showFrame(next);
+    }, 1000 / (this.fps * this.speed));
+  }
+  pause() {
+    clearInterval(this.timer);
+    if (this.mode === "video") this.video.pause();
+    this.setPlaying(false);
+  }
+  toggle() {
+    if (this.playing) { this.pause(); return; }
+    if (this.mode === "video") this.video.play().catch(() => {});
+    else if (this.mode === "sequence") this.playSeq();
+    else return;
+    this.setPlaying(true);
+  }
+  step(delta) {
+    this.pause();
+    if (this.mode === "sequence") this.showFrame(this.frame + delta);
+    else if (this.mode === "video") {
+      this.video.currentTime = Math.max(0,
+        this.video.currentTime + delta / this.fps);
+    }
+  }
+}
+
+const genPlayer = new Player("gen");
+let relightBusy = false, relightQueued = false;
+async function liveRelight() {
+  if (!$("rel-live").checked || !$("rel-job").value) return;
+  if (relightBusy) { relightQueued = true; return; }
+  relightBusy = true;
+  try {
+    const r = await api("POST", "/api/relight-frame", {
+      job_dir: $("rel-job").value, frame: relPlayer.frame,
+      settings: sliderSettings() });
+    if (r.path) {
+      relPlayer.overlay.src =
+        (await fileUrl(r.path)) + "&t=" + Date.now();
+      relPlayer.overlay.hidden = false;
+    }
+  } catch (e) { /* keep playing */ }
+  relightBusy = false;
+  if (relightQueued) { relightQueued = false; liveRelight(); }
+}
+const relPlayer = new Player("rel", () => liveRelight());
+let liveTimer = null;
+["rel-az", "rel-el", "rel-int", "rel-color", "rel-cel", "rel-spec",
+ "rel-shadow", "rel-glow", "rel-style"].forEach((id) =>
+  $(id).addEventListener("input", () => {
+    clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 120);
+  }));
+
+async function loadRelightSequence() {
+  const job = $("rel-job").value;
+  if (!job) return;
+  const r = await api("GET",
+    "/api/job-frames?job_dir=" + encodeURIComponent(job));
+  if (r.frames && r.frames.length) {
+    await relPlayer.loadSequence(r.frames, r.fps);
+    liveRelight();
+  }
+}
+$("rel-job").addEventListener("change", loadRelightSequence);
+
+// generate: preview chosen clip immediately; export settings in job
+$("gen-input").addEventListener("change", () => {
+  const path = $("gen-input").value.trim();
+  if (/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(path)) genPlayer.loadVideo(path);
+});
+const _genPick = $("gen-pick");
+_genPick.addEventListener("click", () =>
+  setTimeout(() => $("gen-input").dispatchEvent(new Event("change")), 300));
+
+// ---- model library ----
+function renderModels() {
+  const models = state.models || [];
+  const missingDeps = state.gpu_deps_missing || [];
+  $("models-status").textContent =
+    `${models.filter((m) => m.installed).length}/${models.length} models installed` +
+    (missingDeps.length
+      ? ` · GPU deps missing (${missingDeps.join(", ")}) — GPU generate installs them automatically`
+      : " · GPU deps ready");
+  $("model-list").innerHTML = models.map((m) =>
+    `<div class="card"><div class="ext-head"><h3>${m.name}</h3>
+      <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : "not installed"}</span></div>
+     <p><b>${m.pass}</b> · ${m.profile} · ${m.media} · ${m.license}</p>
+     <p>${m.notes}</p><p class="hint">${m.repo}${m.wired ? "" : " · discoverable (not wired yet)"}</p>
+     <button data-model="${m.id}">${m.installed ? "Reinstall / verify" : "Install"}</button></div>`).join("");
+  document.querySelectorAll("[data-model]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await runJob("install-model", { model: b.dataset.model },
+                   "models-progress").catch((e) => alert(e.message));
+      refreshStatus();
+    }));
+}
+$("models-refresh").addEventListener("click", refreshStatus);
+$("models-install-lite").addEventListener("click", async () => {
+  await runJob("install-profile", { profile: "lite" }, "models-progress")
+    .catch((e) => alert(e.message));
+  refreshStatus();
+});
+$("models-install-gpu").addEventListener("click", async () => {
+  await runJob("install-profile", { profile: "gpu" }, "models-progress")
+    .catch((e) => alert(e.message));
+  refreshStatus();
+});
+$("discover-run").addEventListener("click", async () => {
+  const q = $("discover-q").value.trim() || $("discover-pass").value;
+  $("discover-list").innerHTML = "<div class='card'><p>Searching Hugging Face…</p></div>";
+  const r = await api("GET", "/api/models/discover?q=" +
+    encodeURIComponent(q));
+  if (r.error) {
+    $("discover-list").innerHTML =
+      `<div class="card"><p>Discovery failed: ${r.error}</p></div>`;
+    return;
+  }
+  $("discover-list").innerHTML = (r.results || []).map((m) =>
+    `<div class="card"><div class="ext-head"><h3>${m.repo}</h3>
+      <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : (m.in_library ? "in library" : "discovered")}</span></div>
+     <p>${(m.downloads || 0).toLocaleString()} downloads · ♥ ${m.likes || 0}` +
+     `${m.license ? " · " + m.license : ""}${m.gated ? " · gated" : ""}</p>
+     <button data-discover="${m.repo}">Install</button></div>`).join("");
+  document.querySelectorAll("[data-discover]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await runJob("install-model", { model: b.dataset.discover },
+                   "models-progress").catch((e) => alert(e.message));
+      refreshStatus();
+    }));
 });

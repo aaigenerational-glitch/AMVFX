@@ -30,6 +30,11 @@ DEFAULT_SETTINGS = {
     "extensions_enabled": {},
     "last_job_dir": "",
     "profile": "lite",
+    "image_format": "png",        # png | jpeg | tiff
+    "video_container": "mp4",     # mp4 | mov | mkv | webm
+    "video_codec": "h264",        # h264 | h265 | prores | vp9
+    "video_crf": 18,
+    "export_fps": 0,              # 0 = source fps
 }
 
 

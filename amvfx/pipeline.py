@@ -177,7 +177,10 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         max_frames: int = 0, max_width: int = 0,
         start_frame: int = 0, end_frame: int = 0,
         export_png: bool = True, export_mp4: bool = True,
-        export_exr: bool = True, progress=None):
+        export_exr: bool = True, progress=None,
+        image_format: str = "png", video_container: str = "mp4",
+        video_codec: str = "h264", video_crf: int = 18,
+        export_fps: float = 0):
     """Full job: load input, generate passes, export Beeble-style outputs.
 
     start_frame / end_frame trim a video by frame index (end exclusive);
@@ -231,16 +234,29 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                                     "video normals")
     os.makedirs(out_dir, exist_ok=True)
     produced = [p for p in per_frame[0].keys()]
+    seq_ext = io_utils.IMAGE_FORMATS.get(str(image_format).lower(), ".png")
     if export_png:
         for pname in produced:
             pdir = os.path.join(out_dir, pname)
             for i, d in enumerate(per_frame):
-                io_utils.save_png(os.path.join(pdir, f"frame_{i:04d}.png"), d[pname])
+                io_utils.save_image(
+                    os.path.join(pdir, f"frame_{i:04d}{seq_ext}"),
+                    d[pname], image_format)
+                # PNG mirror keeps preset previews / AE / player working
+                # whatever sequence format was chosen.
+                if seq_ext != ".png":
+                    io_utils.save_png(
+                        os.path.join(pdir, f"frame_{i:04d}.png"), d[pname])
     if export_mp4 and is_video:
         for pname in produced:
             pdir = os.path.join(out_dir, pname)
             if os.path.isdir(pdir):
-                io_utils.encode_mp4(pdir, os.path.join(out_dir, f"{pname}.mp4"), fps)
+                io_utils.encode_video(
+                    pdir,
+                    os.path.join(out_dir,
+                                 f"{pname}.{video_container}"),
+                    export_fps or fps, video_container, video_codec,
+                    video_crf)
     exr_written = False
     if export_exr and io_utils.has_exr():
         exr_dir = os.path.join(out_dir, "exr")
@@ -262,7 +278,10 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "passes": produced,
         "provenance": {k: provenance.get(k, "") for k in produced},
         "exports": {"png_sequences": export_png,
-                    "mp4_per_pass": bool(export_mp4 and is_video),
+                    "image_format": image_format,
+                    "video_per_pass": bool(export_mp4 and is_video),
+                    "video_container": video_container,
+                    "video_codec": video_codec, "video_crf": video_crf,
                     "multilayer_exr": exr_written},
     }
     if is_video and (start_frame or end_frame):

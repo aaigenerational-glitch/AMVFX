@@ -21,6 +21,7 @@
       <button data-section="generate"><span>✦</span>Generate Passes</button>
       <button data-section="relight"><span>☀</span>Anime Relight</button>
       <button data-section="presets"><span>▦</span>Presets</button>
+      <button data-section="models"><span>⬇</span>Models</button>
       <button data-section="extensions"><span>⧉</span>Extensions</button>
       <button data-section="updates"><span>↻</span>Updates</button>
       <button data-section="settings"><span>⚙</span>Customize</button>
@@ -106,9 +107,57 @@
         <label>Clip or image</label>
         <div class="row"><input id="gen-input" placeholder="/path/to/clip.mp4">
           <button id="gen-pick">Browse…</button></div>
+
+        <div class="player" id="gen-player">
+          <div class="player-stage">
+            <video id="gen-video" playsinline></video>
+            <img id="gen-frame" alt="" hidden>
+            <img id="gen-overlay" alt="" hidden>
+            <div class="player-empty" id="gen-empty">Pick a clip to preview it here</div>
+          </div>
+          <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0">
+          <div class="player-controls">
+            <button id="gen-play" title="Play/Pause (Space)">▶</button>
+            <button id="gen-prev" title="Previous frame">⏮</button>
+            <button id="gen-next" title="Next frame">⏭</button>
+            <span class="player-time" id="gen-time">0:00.00 / 0:00.00 · frame 0</span>
+            <select id="gen-speed" title="Playback speed">
+              <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option><option value="1.5">1.5×</option>
+              <option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="check"><input type="checkbox" id="gen-loop" checked> Loop</label>
+            <button id="gen-mute" title="Mute">🔊</button>
+            <button id="gen-full" title="Fullscreen">⛶</button>
+          </div>
+        </div>
         <label>Profile</label>
         <select id="gen-profile"><option value="lite">Lite (CPU, fast)</option>
           <option value="gpu">GPU quality (Marigold)</option></select>
+
+        <div class="sliders">
+          <label>Image sequence format
+            <select id="gen-imgfmt"><option value="png">PNG</option>
+              <option value="jpeg">JPEG</option>
+              <option value="tiff">TIFF (16-bit)</option></select></label>
+          <label>Video container
+            <select id="gen-container"><option value="mp4">MP4</option>
+              <option value="mov">MOV</option><option value="mkv">MKV</option>
+              <option value="webm">WebM</option></select></label>
+          <label>Video codec
+            <select id="gen-codec"><option value="h264">H.264</option>
+              <option value="h265">H.265</option>
+              <option value="prores">ProRes (MOV)</option>
+              <option value="vp9">VP9 (WebM)</option></select></label>
+          <label>Quality (CRF, lower = better)
+            <input type="number" id="gen-crf" min="0" max="51" value="18"></label>
+          <label>Export FPS (0 = source)
+            <input type="number" id="gen-fps" min="0" max="240" value="0"></label>
+        </div>
+        <p class="hint">PNG/JPEG/TIFF sequences + MP4/MOV/MKV/WebM and
+          multi-layer EXR all import into After Effects, Blender and
+          DaVinci Resolve. Missing models for the profile install
+          automatically when you generate.</p>
         <button class="primary big" id="gen-run">Generate passes</button>
         <div class="progress" id="gen-progress" hidden>
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
@@ -127,6 +176,32 @@
         <div class="row"><input id="rel-job" placeholder="/path/to/clip_amvfx">
           <button id="rel-pick">Browse…</button>
           <button id="rel-previews-btn">Preset previews on my clip</button></div>
+
+        <div class="player" id="rel-player">
+          <div class="player-stage">
+            <video id="rel-video" playsinline></video>
+            <img id="rel-frame" alt="" hidden>
+            <img id="rel-overlay" alt="" hidden>
+            <div class="player-empty" id="rel-empty">Pick a clip to preview it here</div>
+          </div>
+          <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0">
+          <div class="player-controls">
+            <button id="rel-play" title="Play/Pause (Space)">▶</button>
+            <button id="rel-prev" title="Previous frame">⏮</button>
+            <button id="rel-next" title="Next frame">⏭</button>
+            <span class="player-time" id="rel-time">0:00.00 / 0:00.00 · frame 0</span>
+            <select id="rel-speed" title="Playback speed">
+              <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option><option value="1.5">1.5×</option>
+              <option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="check"><input type="checkbox" id="rel-loop" checked> Loop</label>
+            <button id="rel-mute" title="Mute">🔊</button>
+            <button id="rel-full" title="Fullscreen">⛶</button>
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="rel-live" checked>
+          Live relight in player (updates while playing / dragging sliders)</label>
         <div id="rel-previews" class="thumb-grid"></div>
         <div class="sliders">
           <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"></label>
@@ -162,6 +237,35 @@
       <div id="preset-list" class="cards"></div>
       <h3>Your custom presets</h3>
       <div id="custom-preset-list" class="cards"></div>
+    </section>
+
+    <!-- MODELS -->
+    <section id="section-models" class="section">
+      <h2>Model Library</h2>
+      <p class="hint" id="models-status"></p>
+      <div class="row">
+        <button class="primary" id="models-install-lite">Install Lite models</button>
+        <button id="models-install-gpu">Install GPU models + deps</button>
+        <button id="models-refresh">Refresh</button>
+      </div>
+      <div class="progress" id="models-progress" hidden>
+        <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+        <div class="progress-bar"><div class="progress-fill"></div></div>
+      </div>
+      <div id="model-list" class="cards"></div>
+      <h3>Online discovery (Hugging Face)</h3>
+      <div class="row">
+        <select id="discover-pass">
+          <option value="depth">Depth</option><option value="normal">Normals</option>
+          <option value="alpha">Alpha / cutout</option>
+          <option value="basecolor">Base color / diffuse</option>
+          <option value="roughness">Roughness / metallic / specular</option>
+          <option value="ao">AO</option>
+        </select>
+        <input id="discover-q" placeholder="…or search any model">
+        <button class="primary" id="discover-run">Search online</button>
+      </div>
+      <div id="discover-list" class="cards"></div>
     </section>
 
     <!-- EXTENSIONS -->
