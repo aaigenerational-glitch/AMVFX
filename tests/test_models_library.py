@@ -26,6 +26,11 @@ def test_partial_or_broken_download_is_not_installed(tmp_path, monkeypatch):
     os.symlink("/nonexistent/blob", snap / "model.onnx")
     assert ml.is_installed("x/y") is False  # broken snapshot link
     (snap / "real.bin").write_bytes(b"weights")
+    # A broken weight link beside a good file is still partial:
+    # the pipeline may load exactly that broken file.
+    assert ml.is_installed("x/y") is False
+    (snap / "model.onnx").unlink()
+    (snap / "empty.bin").unlink()
     assert ml.is_installed("x/y") is True
 
 

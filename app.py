@@ -1,8 +1,8 @@
 """AMVFX - Gradio app (Hugging Face Spaces entry point).
 
 Upload an image or short video, pick a profile, get Beeble-style VFX
-passes back as preview images plus a ZIP with PNG sequences, per-pass
-MP4s and multi-layer EXRs.
+passes back as preview images plus a ZIP with one primary output
+(image sequences by default; video/EXR via the output module).
 """
 import os
 import shutil
@@ -45,33 +45,74 @@ def format_job_note(manifest, out_dir):
     has_video = exports.get("video_per_pass",
                             exports.get("mp4_per_pass", False))
     container = str(exports.get("video_container") or "mp4").upper()
-    note += ("ZIP contains PNG sequences"
-             + (f", per-pass {container}s" if has_video else "")
-             + (" and multi-layer EXRs (Beeble-style layer names)."
-                if exports.get("multilayer_exr") else "."))
+    mode = exports.get("output_mode") or (
+        "video" if has_video and not exports.get("png_sequences")
+        else "sequence")
+    seq_fmt = str(exports.get("image_format") or "png").upper()
+    primary = {"sequence": f"{seq_fmt} sequences",
+               "video": f"per-pass {container}s",
+               "exr": "multi-layer EXRs"}[mode]
+    note += (f"ZIP contains {primary}"
+             + (" plus multi-layer EXR companion."
+                if exports.get("multilayer_exr") and mode != "exr"
+                else "."))
     return note + f" Output folder: {out_dir}"
 
 
 def process(file_obj, profile, passes, alpha_source, key_color,
-            progress=gr.Progress()):
+            output_mode="sequence", image_format="png",
+            video_container="mp4", video_codec="h264",
+            exr_companion=False, progress=gr.Progress()):
+    """Generate passes with the same exclusive Output Module as
+    desktop/CLI/AE: image sequence OR per-pass video OR multi-layer
+    EXR primary (EXR companion optional). This tab used to offer no
+    output choice at all -- always the pipeline default -- and its
+    progress bar was pinned at 10% for the whole job because the
+    pipeline's (message, fraction) callback was flattened to a
+    constant. Invalid container/codec pairs and video-from-still
+    are refused before any model runs."""
     if file_obj is None:
         raise gr.Error("Upload an image or video first.")
     src = file_obj if isinstance(file_obj, str) else file_obj.name
+    from amvfx import output_module
+    try:
+        output_module.resolve(
+            src, output_mode=output_mode,
+            exr_companion=bool(exr_companion),
+            image_format=image_format,
+            video_container=video_container, video_codec=video_codec)
+    except ValueError as exc:
+        raise gr.Error(str(exc))
     workdir = tempfile.mkdtemp(prefix="amvfx_")
     out_dir = os.path.join(workdir, "out")
     chosen = passes or LITE_PASSES
     alpha_backend = ("chroma" if alpha_source.startswith("Chroma key")
                      else "birefnet")
-    manifest = run(src, out_dir, profile=profile, passes=chosen,
-                   alpha_backend=alpha_backend, key_color=key_color,
-                   max_frames=48, max_width=1024,
-                   progress=lambda m: progress(0.1, desc=m))
-    # previews: first frame of each pass
+    try:
+        manifest = run(
+            src, out_dir, profile=profile, passes=chosen,
+            alpha_backend=alpha_backend, key_color=key_color,
+            max_frames=48, max_width=1024,
+            output_mode=output_mode, image_format=image_format,
+            video_container=video_container, video_codec=video_codec,
+            exr_companion=bool(exr_companion),
+            progress=lambda m, f=None: progress(
+                f if f is not None else 0.1, desc=m))
+    except (ValueError, RuntimeError) as exc:
+        raise gr.Error(str(exc))
+    # Previews: first frame of each pass, whatever the primary
+    # output mode -- sequence files directly, one decoded frame
+    # for per-pass video / EXR jobs (previously video/EXR jobs
+    # would have shown an empty gallery).
+    from amvfx import io_utils, relight
     previews = []
     for pname in manifest["passes"]:
-        p = os.path.join(out_dir, pname, "frame_0000.png")
-        if os.path.exists(p):
-            previews.append((p, pname))
+        frame = relight.read_pass_frame(out_dir, pname, 0)
+        if frame is None:
+            continue
+        p = os.path.join(workdir, f"preview_{pname}.png")
+        io_utils.save_png(p, frame)
+        previews.append((p, pname))
     zip_path = os.path.join(workdir, "amvfx_passes.zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for root, _dirs, files in os.walk(out_dir):
@@ -81,9 +122,13 @@ def process(file_obj, profile, passes, alpha_source, key_color,
     note = format_job_note(manifest, out_dir)
     # Remember this job for the "Recent jobs" list (best-effort: a
     # history failure must never break a finished job).
-    history.record_job(src, profile, manifest["passes"], out_dir,
-                       manifest["frames"], manifest["resolution"],
-                       zip_path=zip_path)
+    history.record_job(
+        src, profile, manifest["passes"], out_dir,
+        manifest["frames"], manifest["resolution"],
+        zip_path=zip_path,
+        output_mode=(manifest.get("exports") or {}).get(
+            "output_mode", ""),
+        resumed=bool(manifest.get("resumed")))
     history_md = history.format_history(history.load_history())
     # Full-size viewer defaults to the first pass; clicking a thumbnail
     # below swaps it (see gallery.select handler).
@@ -156,18 +201,27 @@ def relight_preview(job_dir, *values):
     from amvfx import io_utils, relight
     if not job_dir or not os.path.isdir(job_dir):
         raise gr.Error("Generate passes first (or paste a job folder).")
-    source = relight._read_pass_frames(job_dir, "source")
-    if not source:
-        raise gr.Error("No source/frame_*.png in that folder.")
+    # ONE frame per pass, decoded on demand: this used to decode
+    # EVERY frame of EVERY pass (sequence, per-pass video or EXR
+    # job alike) just to preview frame 1 -- a long job re-read the
+    # whole job into memory on each preview click.
+    source = relight.read_pass_frame(job_dir, "source", 0)
+    if source is None:
+        raise gr.Error(
+            "No readable source pass in that folder (looked for a "
+            "source image sequence, per-pass source video and "
+            "multi-layer EXR; job format detected: "
+            f"{relight.job_input_format(job_dir)}). Generate passes "
+            "first, or check the folder is a complete AMVFX job.")
     passes = {}
     for name in relight.PASS_NAMES:
         if name == "source":
             continue
-        frames = relight._read_pass_frames(job_dir, name)
-        if frames:
-            passes[name] = frames[0]
+        frame = relight.read_pass_frame(job_dir, name, 0)
+        if frame is not None:
+            passes[name] = frame
     settings = relight_settings_from_controls(values)
-    img, comp = relight.relight_frame(source[0], passes, settings,
+    img, comp = relight.relight_frame(source, passes, settings,
                                       return_components=True)
     out = os.path.join(tempfile.mkdtemp(prefix="amvfx_relight_"),
                        "relit_preview.png")
@@ -178,31 +232,58 @@ def relight_preview(job_dir, *values):
     return out, note
 
 
-def relight_render(job_dir, *values):
-    """Relight the whole sequence; returns a ZIP (PNGs + MP4 + settings)."""
+def relight_render(job_dir, *values, output_mode="sequence",
+                   image_format="png", video_container="mp4",
+                   video_codec="h264"):
+    """Relight the whole job; returns a ZIP of exactly the published
+    output (image sequence OR one video, never both) + settings.
+
+    Output Module parity with desktop/CLI/AE (v0.144.0): the Gradio
+    tab used to always render a PNG sequence and ZIP only
+    relit.mp4 as the video extra, so a MOV/WebM/MKV relit could
+    never be produced or downloaded here. Invalid container/codec
+    pairs are refused by relight_job before any frame renders.
+    """
     from amvfx import relight
     if not job_dir or not os.path.isdir(job_dir):
         raise gr.Error("Generate passes first (or paste a job folder).")
     settings = relight_settings_from_controls(values)
-    record = relight.relight_job(job_dir, settings=settings)
+    try:
+        record = relight.relight_job(
+            job_dir, settings=settings, output_mode=output_mode,
+            image_format=image_format, video_container=video_container,
+            video_codec=video_codec)
+    except (ValueError, RuntimeError) as exc:
+        raise gr.Error(str(exc))
     zip_path = os.path.join(tempfile.mkdtemp(prefix="amvfx_relight_"),
                             "amvfx_relit.zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for root, _dirs, files in os.walk(os.path.join(job_dir, "relit")):
-            for fn in files:
-                full = os.path.join(root, fn)
-                z.write(full, os.path.join("relit", fn))
-        for extra in ("relit.mp4", "relight_settings.json"):
-            full = os.path.join(job_dir, extra)
-            if os.path.exists(full):
-                z.write(full, extra)
+        if record.get("relit_dir"):
+            for fn in sorted(os.listdir(record["relit_dir"])):
+                if fn.startswith("frame_"):
+                    z.write(os.path.join(record["relit_dir"], fn),
+                            os.path.join("relit", fn))
+        if record.get("relit_video") and os.path.isfile(
+                record["relit_video"]):
+            z.write(record["relit_video"],
+                    os.path.basename(record["relit_video"]))
+        settings_path = os.path.join(job_dir, "relight_settings.json")
+        if os.path.exists(settings_path):
+            z.write(settings_path, "relight_settings.json")
+    if record["output_mode"] == "video":
+        produced = (f"relit.{record['video_container']} "
+                    f"({record['video_codec']})")
+    else:
+        produced = (f"{str(record['image_format']).upper()} sequence "
+                    f"in {record['relit_dir']}")
     note = (f"Relit {record['frames']} frame(s) with "
             f"{', '.join(record['used_passes'])}"
             + (f". Derived: {'; '.join(record['derived'])}"
                if record["derived"] else " (full PBR set)")
-            + f". Sequence: {record['relit_dir']}")
+            + f". Output: {produced}."
+            + ((" Warnings: " + "; ".join(record["warnings"]) + ".")
+               if record.get("warnings") else ""))
     return zip_path, note
-
 
 with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
     gr.Markdown(
@@ -310,6 +391,29 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
                          "roughness", "metallic", "specular", "ao"],
                 value=["source", "alpha", "depth", "normal"],
                 label="Passes (gpu profile needed for basecolor/roughness/metallic/specular)")
+            with gr.Row():
+                gen_output_mode = gr.Dropdown(
+                    choices=[("Image sequence", "sequence"),
+                             ("Video per pass (one file each)", "video"),
+                             ("Multi-layer EXR", "exr")],
+                    value="sequence",
+                    label="Output (sequence OR video OR EXR)")
+                gen_image_format = gr.Dropdown(
+                    choices=[("PNG", "png"),
+                             ("JPEG (lossy, no alpha)", "jpeg"),
+                             ("TIFF 16-bit", "tiff")],
+                    value="png", label="Sequence format")
+            with gr.Row():
+                gen_container = gr.Dropdown(
+                    choices=["mp4", "mov", "mkv", "webm"], value="mp4",
+                    label="Video container")
+                gen_codec = gr.Dropdown(
+                    choices=["h264", "h265", "prores", "vp9"],
+                    value="h264",
+                    label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
+                gen_exr_companion = gr.Checkbox(
+                    value=False,
+                    label="Also write multi-layer EXR companion")
             btn = gr.Button("Generate passes", variant="primary")
     gallery = gr.Gallery(
         label="Pass previews (frame 1) — click a thumbnail to zoom",
@@ -438,6 +542,24 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
             relight_controls.append(gr.Dropdown(
                 choices=["anime", "realistic"], value="anime",
                 label="Style (anime = cel bands + line art)"))
+        with gr.Row():
+            relight_output_mode = gr.Dropdown(
+                choices=[("Image sequence", "sequence"),
+                         ("Video (one file)", "video")],
+                value="sequence",
+                label="Relight output (sequence OR video)")
+            relight_image_format = gr.Dropdown(
+                choices=[("PNG", "png"), ("JPEG (lossy, no alpha)",
+                                          "jpeg"),
+                         ("TIFF 16-bit", "tiff")],
+                value="png", label="Sequence format")
+            relight_container = gr.Dropdown(
+                choices=["mp4", "mov", "mkv", "webm"], value="mp4",
+                label="Video container")
+            relight_codec = gr.Dropdown(
+                choices=["h264", "h265", "prores", "vp9"],
+                value="h264",
+                label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
         relight_img = gr.Image(label="Relit preview")
         relight_zip = gr.File(label="Relit sequence (ZIP)")
         relight_note = gr.Textbox(label="Relight status",
@@ -470,11 +592,20 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
         relight_preview_btn.click(
             relight_preview, [relight_dir] + relight_controls,
             [relight_img, relight_note])
+        def _render(job_dir, mode, fmt, container, codec, *values):
+            return relight_render(
+                job_dir, *values, output_mode=mode, image_format=fmt,
+                video_container=container, video_codec=codec)
+
         relight_render_btn.click(
-            relight_render, [relight_dir] + relight_controls,
+            _render,
+            [relight_dir, relight_output_mode, relight_image_format,
+             relight_container, relight_codec] + relight_controls,
             [relight_zip, relight_note])
 
-    btn.click(process, [inp, profile, passes, alpha_source, key_color],
+    btn.click(process, [inp, profile, passes, alpha_source, key_color,
+                        gen_output_mode, gen_image_format, gen_container,
+                        gen_codec, gen_exr_companion],
               [gallery, zoom, zoom_name, zip_out, note_out, history_md,
                relight_dir, relight_preset_gallery_ui])
 

@@ -13,9 +13,35 @@ and the model cache; a model is only removed when a new release's
 model manifest says it was replaced/removed, and the user is told.
 """
 import json
+import math
 import os
 import re
 import tempfile
+import threading
+
+# The desktop engine is a ThreadingHTTPServer: a Generate job
+# persisting its output module can overlap a Relight/Generate
+# control change.  update_settings is read-modify-write, so without
+# this lock both merge over the same stale base and the later write
+# silently loses the earlier patch.  Custom presets/looks and the
+# extension toggle are the same read-modify-write shape over
+# kept-forever user data, so they share the lock: two overlapping
+# preset saves used to each load the same base dict and the later
+# write silently dropped the other preset.  RLock: update -> save
+# and import -> save re-enter.
+_SETTINGS_LOCK = threading.RLock()
+
+
+def _user_data_locked(fn):
+    """Hold the user-data lock for a whole read-modify-write."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _SETTINGS_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 DEFAULT_SETTINGS = {
     "theme": "midnight",          # midnight | sakura | neon | mono | custom
@@ -33,11 +59,23 @@ DEFAULT_SETTINGS = {
     "extensions_enabled": {},
     "last_job_dir": "",
     "profile": "lite",
+    "device": "auto",             # auto | gpu | cpu
+    "alpha_quality": False,       # BiRefNet 1024 alpha (GPU default)
+    "collision_policy": "overwrite",  # overwrite | version | fail
+    "resume": True,               # reuse verified identical job
+    "output_mode": "sequence",    # sequence | video | exr (exclusive)
+    "exr_companion": False,       # multi-layer EXR alongside primary
     "image_format": "png",        # png | jpeg | tiff
     "video_container": "mp4",     # mp4 | mov | mkv | webm
     "video_codec": "h264",        # h264 | h265 | prores | vp9
     "video_crf": 18,
     "export_fps": 0,              # 0 = source fps
+    "max_width": 0,               # 0 = source width (downscale cap)
+    "relight_output_mode": "sequence",  # sequence | video (exclusive)
+    "relight_image_format": "png",      # png | jpeg | tiff
+    "relight_video_container": "mp4",   # mp4 | mov | mkv | webm
+    "relight_video_codec": "h264",      # h264 | h265 | prores | vp9
+    "relight_video_crf": 18,
 }
 
 _ENUMS = {
@@ -46,32 +84,59 @@ _ENUMS = {
     "density": {"comfortable", "compact"},
     "motion": {"system", "full", "reduced"},
     "profile": {"lite", "gpu"},
+    "device": {"auto", "gpu", "cpu"},
+    "collision_policy": {"overwrite", "version", "fail"},
+    "relight_output_mode": {"sequence", "video"},
+    "relight_image_format": {"png", "jpeg", "tiff"},
+    "relight_video_container": {"mp4", "mov", "mkv", "webm"},
+    "relight_video_codec": {"h264", "h265", "prores", "vp9"},
+    "output_mode": {"sequence", "video", "exr"},
     "image_format": {"png", "jpeg", "tiff"},
     "video_container": {"mp4", "mov", "mkv", "webm"},
     "video_codec": {"h264", "h265", "prores", "vp9"},
 }
-_BOOL_KEYS = {"animations", "auto_update"}
+_BOOL_KEYS = {"animations", "auto_update", "exr_companion",
+              "alpha_quality", "resume"}
+# export_fps is a float end to end (23.976 / 29.97 are standard
+# rates; pipeline + API accept them).  It used to sit in
+# _INT_RANGES, so a stored 23.976 silently truncated to 23 and the
+# restored Generate tab exported at the wrong rate.
+_FLOAT_RANGES = {  # key: (min, max)
+    "export_fps": (0, 240),
+}
 _INT_RANGES = {  # key: (min, max)
     "update_interval_hours": (1, 24 * 30),
     "update_countdown_seconds": (0, 3600),
     "last_update_check": (0, 4102444800),
     "video_crf": (0, 51),
-    "export_fps": (0, 240),
+    "relight_video_crf": (0, 51),
+    "max_width": (0, 16384),
 }
 # fullmatch semantics: a bare $ also matches before a trailing
 # newline, so "#aabbcc\n" used to validate and store the newline.
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
 
-def validate_settings(data):
+def validate_settings(data, warnings=None):
     """Coerce a settings dict to known keys with sane types/values.
 
     A hand-edited or half-written settings.json must never crash the
     app or feed nonsense (crf=999, theme=42) into the UI/encoder:
     bad values fall back to the default, numbers are clamped.
+    Repairs used to be silent -- a stored video_crf=999 quietly
+    became 51 and an unknown output_mode quietly became sequence,
+    so the next generate produced different output than the file
+    said with no explanation. Pass a list as ``warnings`` to collect
+    one plain-language note per repair (load_settings_with_warnings
+    surfaces them in the desktop Generate tab).
     """
+    def warn(msg):
+        if warnings is not None:
+            warnings.append(msg)
     out = dict(DEFAULT_SETTINGS)
     if not isinstance(data, dict):
+        if data is not None:
+            warn("settings file was not an object -- defaults restored")
         return out
     for key, value in data.items():
         if key not in DEFAULT_SETTINGS:
@@ -79,30 +144,107 @@ def validate_settings(data):
         if key in _ENUMS:
             if isinstance(value, str) and value in _ENUMS[key]:
                 out[key] = value
+            else:
+                warn(f"{key}={value!r} is not a known choice -- "
+                     f"using {out[key]!r}")
         elif key in _BOOL_KEYS:
             if isinstance(value, bool):
                 out[key] = value
+            else:
+                warn(f"{key}={value!r} is not true/false -- "
+                     f"using {out[key]!r}")
+        elif key in _FLOAT_RANGES:
+            try:
+                if isinstance(value, bool):
+                    raise ValueError
+                fnum = float(value)
+                if not math.isfinite(fnum):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                warn(f"{key}={value!r} is not a number -- "
+                     f"using {out[key]!r}")
+                continue
+            lo, hi = _FLOAT_RANGES[key]
+            clamped = max(lo, min(hi, fnum))
+            # Keep whole rates whole (24, not 24.0) in the file/UI.
+            out[key] = int(clamped) if clamped == int(clamped) \
+                else clamped
+            if clamped != fnum:
+                warn(f"{key}={fnum} is outside {lo}-{hi} -- "
+                     f"clamped to {out[key]}")
         elif key in _INT_RANGES:
             try:
                 if isinstance(value, bool):
                     raise ValueError
-                num = int(float(value))
+                fnum = float(value)
+                if not math.isfinite(fnum):
+                    raise ValueError
+                num = int(fnum)
             except (TypeError, ValueError, OverflowError):
                 # int(float("inf")) raises OverflowError, and JSON
                 # happily parses Infinity / 1e999 — one such value
                 # used to crash update_settings outright and make
                 # load_settings drop every preference to defaults.
+                warn(f"{key}={value!r} is not a number -- "
+                     f"using {out[key]!r}")
                 continue
             lo, hi = _INT_RANGES[key]
             out[key] = max(lo, min(hi, num))
+            if fnum != num:
+                # A stored 18.5 CRF used to truncate to 18 with no
+                # warning, while the API rejects fractional CRF.
+                warn(f"{key}={value!r} is not a whole number -- "
+                     f"using {out[key]}")
+            elif out[key] != num:
+                warn(f"{key}={num} is outside {lo}-{hi} -- "
+                     f"clamped to {out[key]}")
         elif key in ("accent", "accent2"):
             if isinstance(value, str) and _HEX.fullmatch(value):
                 out[key] = value.lower()
+            else:
+                warn(f"{key}={value!r} is not a #rrggbb colour -- "
+                     f"using {out[key]!r}")
         elif key == "extensions_enabled":
             if isinstance(value, dict):
                 out[key] = {str(k): bool(v) for k, v in value.items()}
+            else:
+                warn("extensions_enabled was not an object -- ignored")
         elif isinstance(value, str):  # hero_media, last_job_dir
             out[key] = value[:4096]
+            if len(value) > 4096:
+                warn(f"{key} was over 4096 characters -- truncated")
+        else:
+            warn(f"{key}={value!r} is not text -- using {out[key]!r}")
+    # Migrate a stored container/codec pair that can never encode
+    # (e.g. prores+mp4 saved before the output-module matrix): keep
+    # the container, repair the codec to its default.
+    from . import output_module
+    container, codec = output_module.migrate_video_combo(
+        out["video_container"], out["video_codec"])
+    if (container, codec) != (out["video_container"],
+                              out["video_codec"]):
+        warn(f"video_codec={out['video_codec']!r} cannot go in a "
+             f"{out['video_container']} container -- using {codec!r}")
+    out["video_container"], out["video_codec"] = container, codec
+    r_container, r_codec = output_module.migrate_video_combo(
+        out["relight_video_container"], out["relight_video_codec"])
+    if (r_container, r_codec) != (out["relight_video_container"],
+                                   out["relight_video_codec"]):
+        warn(f"relight_video_codec={out['relight_video_codec']!r} "
+             f"cannot go in a {out['relight_video_container']} "
+             f"container -- using {r_codec!r}")
+    out["relight_video_container"] = r_container
+    out["relight_video_codec"] = r_codec
+    # Legacy settings (before alpha_quality was persisted): the GPU
+    # profile installs the 1024 alpha model and selecting it in the
+    # UI checks the box, but a restored GPU profile never fired
+    # that handler, so it silently generated with the lite alpha.
+    # Absent key + GPU profile = migrate on; explicit false stays.
+    if "alpha_quality" not in data and out["profile"] == "gpu":
+        out["alpha_quality"] = True
+        warn("GPU profile restored -- high-quality alpha (BiRefNet "
+             "1024) enabled to match; untick it in Generate to keep "
+             "the lite alpha model")
     return out
 
 
@@ -136,28 +278,49 @@ def _path(name):
 
 
 def load_settings():
+    return load_settings_with_warnings()[0]
+
+
+def load_settings_with_warnings():
+    """(settings, repair warnings) for the stored settings.json.
+
+    A corrupt file still never crashes startup -- defaults load --
+    but now the user is told what was repaired instead of the app
+    silently generating with different settings than the file said.
+    """
     try:
         with open(_path("settings.json")) as f:
-            return validate_settings(json.load(f))
+            data = json.load(f)
+    except FileNotFoundError:
+        return dict(DEFAULT_SETTINGS), []
     except Exception:
-        return dict(DEFAULT_SETTINGS)
+        return dict(DEFAULT_SETTINGS), [
+            "settings.json could not be read (corrupt?) -- "
+            "defaults restored; your presets/models are untouched"]
+    warnings = []
+    return validate_settings(data, warnings), warnings
 
 
 def save_settings(settings):
-    merged = validate_settings(settings)
-    _atomic_write_json(_path("settings.json"), merged)
-    return merged
+    with _SETTINGS_LOCK:
+        merged = validate_settings(settings)
+        _atomic_write_json(_path("settings.json"), merged)
+        return merged
 
 
 def update_settings(patch):
     """Merge a partial patch over current settings (a POST with only
-    {theme: ...} must not reset every other preference to defaults)."""
-    merged = load_settings()
-    if isinstance(patch, dict):
-        merged.update(patch)
-    return save_settings(merged)
+    {theme: ...} must not reset every other preference to defaults).
+    The whole read-modify-write holds the lock, so concurrent
+    patches compose instead of overwriting each other."""
+    with _SETTINGS_LOCK:
+        merged = load_settings()
+        if isinstance(patch, dict):
+            merged.update(patch)
+        return save_settings(merged)
 
 
+@_user_data_locked
 def export_user_data():
     """Settings + custom presets as one portable dict (backup /
     move to another machine)."""
@@ -166,6 +329,7 @@ def export_user_data():
             "custom_looks": load_custom_looks()}
 
 
+@_user_data_locked
 def import_user_data(data):
     """Import an export_user_data() dict; everything is validated,
     unknown/corrupt entries are dropped, existing presets with the
@@ -322,6 +486,23 @@ def load_custom_presets():
         return {}
 
 
+def existing_custom_preset_name(name):
+    """Stored name of a custom preset matching `name`
+    (cleaned, case-insensitive), or None. Saving/importing over
+    an existing name replaces a kept-forever preset, so callers
+    report/confirm the replacement instead of doing it silently."""
+    if not isinstance(name, str):
+        return None
+    target = _clean_preset_name(name).lower()
+    if not target:
+        return None
+    for existing in load_custom_presets():
+        if existing.lower() == target:
+            return existing
+    return None
+
+
+@_user_data_locked
 def save_custom_preset(name, relight_settings_dict):
     name = _clean_preset_name(name if isinstance(name, str)
                               else str(name))
@@ -344,12 +525,20 @@ def save_custom_preset(name, relight_settings_dict):
     return presets
 
 
+@_user_data_locked
 def delete_custom_preset(name):
     presets = load_custom_presets()
-    target = _clean_preset_name(
-        name if isinstance(name, str) else str(name)).lower()
-    for existing in [k for k in presets
-                     if k.lower() == target]:
+    cleaned = _clean_preset_name(
+        name if isinstance(name, str) else str(name))
+    target = cleaned.lower()
+    matched = [k for k in presets if k.lower() == target]
+    if not matched:
+        # A silent success here made the desktop report a delete
+        # that never happened (stale list, double-click, typo).
+        raise ValueError(
+            f"no custom preset named {cleaned!r} — "
+            "it may already be deleted")
+    for existing in matched:
         del presets[existing]
     _write_custom_presets(presets)
     return presets
@@ -377,6 +566,61 @@ def import_preset(data):
     if not isinstance(data.get("settings"), dict):
         raise ValueError("preset file settings must be an object")
     return save_custom_preset(name, data["settings"])
+
+
+@_user_data_locked
+def duplicate_custom_preset(name):
+    """Copy a custom preset under a fresh ``<name> copy`` name.
+
+    Returns (presets, new_name).  The name search and the write
+    hold the user-data lock together, so two duplicates made at
+    once cannot pick the same copy name and overwrite each other.
+    Lets the user tweak a variant without overwriting the
+    kept-forever original."""
+    presets = load_custom_presets()
+    cleaned = _clean_preset_name(
+        name if isinstance(name, str) else str(name))
+    stored = next((k for k in presets
+                   if k.lower() == cleaned.lower()), None)
+    if stored is None:
+        raise ValueError(
+            f"no custom preset named {cleaned!r} — "
+            "it may already be deleted")
+    taken = {k.lower() for k in presets}
+    n = 1
+    while True:
+        suffix = " copy" if n == 1 else f" copy {n}"
+        candidate = stored[:80 - len(suffix)].rstrip() + suffix
+        if candidate.lower() not in taken:
+            break
+        n += 1
+    import copy as _copy
+    presets[candidate] = _copy.deepcopy(presets[stored])
+    _write_custom_presets(presets)
+    return presets, candidate
+
+
+@_user_data_locked
+def save_custom_preset_reported(name, relight_settings_dict):
+    """(presets, saved_name, replaced_name) with the replaced
+    check and the save atomic: checking first and saving second
+    let a concurrent save land in between, so the status line
+    could claim a fresh save over a preset it had just replaced
+    (or the reverse)."""
+    replaced = existing_custom_preset_name(name)
+    presets = save_custom_preset(name, relight_settings_dict)
+    saved = existing_custom_preset_name(name) or name
+    return presets, saved, replaced
+
+
+@_user_data_locked
+def import_preset_reported(data):
+    """import_preset + atomic (presets, saved_name, replaced)."""
+    name = data.get("name") if isinstance(data, dict) else None
+    replaced = existing_custom_preset_name(name)
+    presets = import_preset(data)
+    saved = existing_custom_preset_name(name) or name
+    return presets, saved, replaced
 
 
 # ---------------------------------------------------------- custom looks
@@ -437,6 +681,22 @@ def _write_custom_looks(looks):
                         "looks": looks})
 
 
+def existing_custom_look_name(name):
+    """Stored name of a custom look matching `name`
+    (cleaned, case-insensitive), or None -- see
+    existing_custom_preset_name."""
+    if not isinstance(name, str):
+        return None
+    target = _clean_preset_name(name).lower()
+    if not target:
+        return None
+    for existing in load_custom_looks():
+        if existing.lower() == target:
+            return existing
+    return None
+
+
+@_user_data_locked
 def save_custom_look(look_dict):
     from . import looks as looks_mod
     look = looks_mod.Look.from_dict(look_dict)
@@ -457,6 +717,7 @@ def save_custom_look(look_dict):
     return looks
 
 
+@_user_data_locked
 def delete_custom_look(name):
     looks = load_custom_looks()
     # Case-insensitive like find_look: deleting "mine" used to
@@ -464,9 +725,17 @@ def delete_custom_look(name):
     # Clean like save_custom_look cleans the stored name: a
     # pasted newline / double space in the lookup used to
     # silently leave the look in place.
-    target = _clean_preset_name(
-        name if isinstance(name, str) else str(name)).lower()
-    for existing in [k for k in looks if k.lower() == target]:
+    cleaned = _clean_preset_name(
+        name if isinstance(name, str) else str(name))
+    target = cleaned.lower()
+    matched = [k for k in looks if k.lower() == target]
+    if not matched:
+        # Same truth rule as presets: never report a delete that
+        # removed nothing (built-in names land here too).
+        raise ValueError(
+            f"no custom look named {cleaned!r} — "
+            "it may already be deleted, or it is a built-in look")
+    for existing in matched:
         del looks[existing]
     _write_custom_looks(looks)
     return looks
@@ -490,6 +759,29 @@ def import_look(data):
     if not isinstance(data, dict) or data.get("amvfx_look") != 1:
         raise ValueError("not an AMVFX look file")
     return save_custom_look(data.get("look"))
+
+
+@_user_data_locked
+def save_custom_look_reported(look_dict):
+    """(looks, saved_name, replaced_name), atomic like
+    save_custom_preset_reported."""
+    name = look_dict.get("name") if isinstance(look_dict, dict) \
+        else None
+    replaced = existing_custom_look_name(name)
+    looks = save_custom_look(look_dict)
+    saved = existing_custom_look_name(name) or name
+    return looks, saved, replaced
+
+
+@_user_data_locked
+def import_look_reported(data):
+    """import_look + atomic (looks, saved_name, replaced)."""
+    look = data.get("look") if isinstance(data, dict) else None
+    name = look.get("name") if isinstance(look, dict) else None
+    replaced = existing_custom_look_name(name)
+    looks = import_look(data)
+    saved = existing_custom_look_name(name) or name
+    return looks, saved, replaced
 
 
 def find_look(name):
@@ -544,10 +836,12 @@ BUILTIN_EXTENSIONS = [
      "install_hint": "Copy to Resolve's Scripts/Utility folder, run "
                      "from Workspace > Scripts."},
     {"id": "fusion", "name": "Fusion / Nuke Pass Layout",
-     "host": "Fusion / Nuke", "version": "1.1",
+     "host": "Fusion / Nuke", "version": "1.2",
      "description": "Generated node layouts for a job folder: Fusion "
                     ".setting (Loader per pass) + Nuke .nk (Read per "
-                    "pass), plus multi-layer EXR passes.",
+                    "pass) for every output mode -- PNG/JPEG/TIFF "
+                    "sequences, per-pass MP4/MOV/MKV/WebM movies, "
+                    "multi-layer EXR, and the relit output.",
      "entry": "amvfx/host_layout.py",
      "install_hint": "amvfx.host_layout.write_layouts(job_dir) writes "
                      "AMVFX_Fusion.setting + AMVFX_Nuke.nk into the "
@@ -590,6 +884,7 @@ def list_extensions(app_dir=None):
     return out
 
 
+@_user_data_locked
 def set_extension_enabled(ext_id, enabled):
     settings = load_settings()
     flags = dict(settings.get("extensions_enabled") or {})

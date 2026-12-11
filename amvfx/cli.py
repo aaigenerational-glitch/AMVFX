@@ -1,6 +1,7 @@
 """AMVFX command line: python -m amvfx INPUT -o OUT [--profile lite|gpu]"""
 import argparse
 import json
+import sys
 
 from .pipeline import ALL_PASSES, run
 
@@ -25,6 +26,26 @@ def relight_main(argv):
     ap.add_argument("--settings", default="",
                     help="relight_settings.json (or bare settings dict) "
                          "exported by the app / AE panel")
+    ap.add_argument("--output-mode", default="sequence",
+                    choices=["sequence", "video"],
+                    help="exclusive primary output: image sequence "
+                         "(default) OR relit.<container>, never "
+                         "both; a single-frame job forces sequence")
+    ap.add_argument("--image-format", choices=["png", "jpeg", "tiff"],
+                    default="png",
+                    help="sequence format (tiff = 16-bit; jpeg is "
+                         "lossy, preview-grade)")
+    ap.add_argument("--video-container",
+                    choices=["mp4", "mov", "mkv", "webm"],
+                    default="mp4")
+    ap.add_argument("--video-codec",
+                    choices=["h264", "h265", "prores", "vp9"],
+                    default="h264",
+                    help="must fit the container (prores=mov, "
+                         "vp9=webm/mkv, h264/h265=mp4/mov/mkv)")
+    ap.add_argument("--video-crf", type=int, default=18,
+                    help="quality for crf codecs (0-51, lower = "
+                         "better; ignored by ProRes profile)")
     ap.add_argument("--preset-previews", action="store_true",
                     help="render every preset on frame 1 of this clip "
                          "(preset picker thumbnails) and exit")
@@ -74,7 +95,13 @@ def relight_main(argv):
                      "object of relight settings")
         settings = relight.RelightSettings.from_dict(
             data.get("settings", data))
-    relight.apply_overrides(settings, args.overrides)
+    try:
+        relight.apply_overrides(settings, args.overrides)
+    except ValueError as exc:
+        ap.error(str(exc))
+    for note in settings.adjustments:
+        print(f"warning: settings adjusted: {note}",
+              file=sys.stderr)
     def parse_keyframe(items, flag):
         frame = {}
         for item in items:
@@ -109,10 +136,16 @@ def relight_main(argv):
     elif args.loop == "pingpong":
         ap.error("--loop pingpong needs --end-set or --mid-set "
                  "keyframes to play")
-    record = relight.relight_job(
-        args.job_dir, out_dir=args.out or None, settings=settings,
-        preset=args.preset or None,
-        progress=lambda m, *_: print(f"[amvfx] {m}", flush=True))
+    try:
+        record = relight.relight_job(
+            args.job_dir, out_dir=args.out or None, settings=settings,
+            preset=args.preset or None, output_mode=args.output_mode,
+            image_format=args.image_format,
+            video_container=args.video_container,
+            video_codec=args.video_codec, video_crf=args.video_crf,
+            progress=lambda m, *_: print(f"[amvfx] {m}", flush=True))
+    except ValueError as exc:
+        ap.error(str(exc))
     print(json.dumps(record, indent=2))
     return 0
 
@@ -133,6 +166,7 @@ def stage_main(argv):
     Stage (WIP): alpha-isolated character on a background plate with
     auto shadow + plate-matched rim light."""
     import argparse
+    import sys
 
     from . import character_stage, io_utils, looks
     ap = argparse.ArgumentParser(
@@ -144,10 +178,14 @@ def stage_main(argv):
     ap.add_argument("character",
                     help="character image (RGBA cut-out, or RGB with "
                          "--alpha); a folder of frames stages a "
-                         "sequence")
+                         "sequence; a generated AMVFX job folder "
+                         "(sequence/video/EXR output) stages its "
+                         "source pass with alpha/depth picked up "
+                         "automatically")
     ap.add_argument("plate",
                     help="background plate image (or folder of plate "
-                         "frames, matched frame-for-frame)")
+                         "frames / a generated job folder, matched "
+                         "frame-for-frame)")
     ap.add_argument("-o", "--out", required=True,
                     help="output PNG (output folder for a sequence)")
     ap.add_argument("--alpha", default="",
@@ -176,38 +214,69 @@ def stage_main(argv):
     args = ap.parse_args(argv)
     import os
     try:
-        if os.path.isdir(args.character) or os.path.isdir(args.plate):
+        if any(os.path.isdir(p) for p in
+               (args.character, args.plate, args.alpha, args.depth)
+               if p):
             report = _stage_sequence(args)
         else:
+            inputs = [("character", args.character),
+                      ("plate", args.plate), ("alpha", args.alpha),
+                      ("depth", args.depth),
+                      ("look LUT", args.look
+                       if args.look.lower().endswith(".cube") else "")]
+            _refuse_same_file(args.out, inputs, "stage")
+            if args.shadow_out:
+                _refuse_same_file(args.shadow_out, inputs, "stage shadow")
+                _refuse_same_file(args.shadow_out,
+                                  [("output", args.out)], "stage shadow")
             result, image, resized, placement = _stage_one(
                 args, args.character, args.plate, args.alpha,
                 args.depth)
             io_utils.save_png(args.out, image)
             if args.shadow_out:
                 io_utils.save_png(args.shadow_out, result["shadow"])
-            report = {"out": args.out,
+            report = {"out": args.out, "output_published": True,
                       "plate_sample": result["plate_sample"],
                       "character_resized_to_plate": resized,
                       "placement": placement,
+                      "adjustments": _stage_adjustments(
+                          result, placement),
                       "look": args.look or None}
     except (ValueError, RuntimeError, OSError) as exc:
         ap.error(str(exc))
+    for note in report.get("adjustments") or []:
+        print(f"warning: settings adjusted: {note}", file=sys.stderr)
+    for note in report.get("warnings") or []:
+        print(f"warning: {note}", file=sys.stderr)
     print(json.dumps(report, indent=2))
     return 0
 
 
+def _stage_adjustments(result, placement):
+    notes = list((placement or {}).get("adjustments") or [])
+    notes += list(result.get("adjustments") or [])
+    notes += list(result.get("look_adjustments") or [])
+    return notes
+
+
 def _stage_one(args, character, plate_path, alpha_path, depth_path):
-    """One Character Stage frame; returns (result, image, resized,
-    placement). Shared by single-image and sequence staging."""
-    from . import character_stage, io_utils, looks
+    """One Character Stage frame from files; returns (result, image,
+    resized, placement)."""
+    from . import io_utils
     char, alpha = io_utils.load_image_rgba(character)
     plate = io_utils.load_image(plate_path)
     if alpha_path:
         alpha = io_utils.load_image(alpha_path)[:, :, 0]
-        if alpha.shape != char.shape[:2]:
-            alpha = _resize_to(alpha, char.shape[:2])
     depth = (io_utils.load_image(depth_path)[:, :, 0]
              if depth_path else None)
+    return _stage_one_arrays(args, char, alpha, plate, depth)
+
+
+def _stage_one_arrays(args, char, alpha, plate, depth):
+    """One Character Stage frame from arrays (files or job passes)."""
+    from . import character_stage, looks
+    if alpha.shape != char.shape[:2]:
+        alpha = _resize_to(alpha, char.shape[:2])
     shape = plate.shape[:2]
     resized = char.shape[:2] != shape
     placement = None
@@ -247,8 +316,9 @@ def _stage_one(args, character, plate_path, alpha_path, depth_path):
             image = looks.apply_lut(image, looks.read_cube(args.look))
         else:
             from . import settings as user_settings
-            image = looks.apply_look(
-                image, user_settings.find_look(args.look))
+            look = user_settings.find_look(args.look)
+            result["look_adjustments"] = list(look.adjustments)
+            image = looks.apply_look(image, look)
     return result, image, resized, placement
 
 
@@ -272,60 +342,379 @@ def _sequence_frames(path, label):
     return [os.path.join(path, n) for n in names]
 
 
+def _job_format(path):
+    """\"sequence\" | \"video\" | \"exr\" when path is a generated AMVFX
+    job folder, else None. The desktop Stage tab already accepts a
+    job folder; the CLI scanned only the top level for frames, so a
+    job (passes in subfolders / movies / EXR layers) failed with
+    \"has no image frames\"."""
+    import os
+    if not path or not os.path.isdir(path):
+        return None
+    from . import relight
+    return relight.job_input_format(path)
+
+
+def _job_pass(job_dir, name, index, label):
+    """One pass frame of a job, or a named error: a corrupt frame
+    must fail the export (previous sequence untouched) instead of
+    being skipped and shifting every later frame."""
+    from . import relight
+    frame = relight.read_pass_frame(job_dir, name, index)
+    if frame is None:
+        raise ValueError(
+            f"{label} job frame {index + 1}: the {name} pass is "
+            f"missing or corrupt in {job_dir!r} — refusing to skip "
+            "it and shift the sequence; regenerate or repair the job")
+    return frame
+
+
+def _real(path):
+    import os
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _is_within(path, folder):
+    import os
+    p, f = _real(path), _real(folder)
+    return p == f or p.startswith(f + os.sep)
+
+
+def _refuse_same_file(out, inputs, what):
+    """An export must never overwrite one of its own inputs (the
+    source character/plate/LUT would be destroyed by its own job)."""
+    for label, path in inputs:
+        if path and _real(out) == _real(path):
+            raise ValueError(
+                f"{what} output {out!r} is the {label} input itself "
+                "— refusing to overwrite the source; choose a "
+                "different output path")
+
+
+def _refuse_sequence_overlap(out, inputs, what):
+    """Sequence output folder must not overlap an input folder:
+    writing frame_####.png into (or around) the source folder
+    overwrites frames not yet read and pollutes the input so the
+    next run grades its own output."""
+    import os
+    import re
+    for label, path in inputs:
+        if not path:
+            continue
+        if os.path.isdir(path):
+            if _is_within(out, path) or _is_within(path, out):
+                raise ValueError(
+                    f"{what} output folder {out!r} overlaps the "
+                    f"{label} folder {path!r} — refusing to write "
+                    "frames over the source; choose a separate "
+                    "output folder")
+        elif (_real(os.path.dirname(os.path.abspath(path)))
+              == _real(out)
+              and re.fullmatch(r"frame_\d+\.png",
+                               os.path.basename(path), re.I)):
+            raise ValueError(
+                f"{what} output folder {out!r} contains the "
+                f"{label} input {path!r}, which a frame_####.png "
+                "export would overwrite — choose a separate "
+                "output folder")
+
+
+def _refuse_folder_overlap(a, b, what):
+    if a and b and (_is_within(a, b) or _is_within(b, a)):
+        raise ValueError(
+            f"{what} folders {a!r} and {b!r} overlap — they would "
+            "overwrite each other's frames; choose separate folders")
+
+
+def _begin_sequence(out_dir):
+    """Start a staged sequence export inside the output folder.
+    Returns (staging_dir, output_existed)."""
+    import os
+    import tempfile
+    existed = os.path.isdir(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    return (tempfile.mkdtemp(prefix=".amvfx-seq-", dir=out_dir),
+            existed)
+
+
+def _verify_staged(staging, count):
+    import os
+    for i in range(count):
+        path = os.path.join(staging, f"frame_{i + 1:04d}.png")
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            raise RuntimeError(
+                f"staged frame {i + 1} of {count} is missing/empty "
+                "— previous sequence left untouched")
+
+
+def _publish_sequence(out_dir, staging, count):
+    """Replace the managed frame_####.png sequence in out_dir with
+    the staged one: stale frames from a longer previous sequence are
+    removed, unrelated user files are kept."""
+    import os
+    import re
+    import shutil
+    _verify_staged(staging, count)
+    new = {f"frame_{i + 1:04d}.png" for i in range(count)}
+    previous = [n for n in os.listdir(out_dir)
+                if re.fullmatch(r"frame_\d+\.png", n, re.I)]
+    for name in previous:
+        if not os.path.isfile(os.path.join(out_dir, name)):
+            raise RuntimeError(
+                f"{os.path.join(out_dir, name)!r} is not a file — "
+                "refusing to publish over it; previous sequence "
+                "left untouched")
+    stale = [n for n in previous if n not in new]
+    for name in sorted(new):
+        os.replace(os.path.join(staging, name),
+                   os.path.join(out_dir, name))
+    for name in stale:
+        os.unlink(os.path.join(out_dir, name))
+    shutil.rmtree(staging, ignore_errors=True)
+    return {"output_published": True,
+            "previous_sequence_replaced": bool(previous),
+            "stale_frames_removed": len(stale)}
+
+
+def _discard_sequence(out_dir, staging, existed):
+    import os
+    import shutil
+    if staging:
+        shutil.rmtree(staging, ignore_errors=True)
+    if not existed:
+        try:
+            os.rmdir(out_dir)  # only succeeds if still empty
+        except OSError:
+            pass
+
+
 def _stage_sequence(args):
-    """Video-sequence staging (WIP): CHARACTER and/or PLATE as folders
-    of frames; a still plate/alpha/depth is reused every frame, a
-    folder is matched frame-for-frame. -o is the output folder."""
+    """Sequence staging (WIP): CHARACTER and/or PLATE as folders of
+    frames or generated AMVFX job folders (sequence/video/EXR — a
+    character job's alpha/depth passes are picked up automatically,
+    explicit --alpha/--depth still win and may themselves be stills,
+    frame folders or job folders); a still plate/alpha/depth is
+    reused every frame, a folder/job is matched frame-for-frame.
+    -o is the output folder (a single-frame shot may write one PNG
+    file instead)."""
     import os
 
-    from . import io_utils
-    char_frames = _sequence_frames(args.character, "character")
-    plate_frames = _sequence_frames(args.plate, "plate")
-    alpha_frames = (_sequence_frames(args.alpha, "alpha")
-                    if args.alpha else None)
-    depth_frames = (_sequence_frames(args.depth, "depth")
-                    if args.depth else None)
-    count = len(char_frames or plate_frames)
-    for label, frames in (("character", char_frames),
-                          ("plate", plate_frames),
-                          ("alpha", alpha_frames),
-                          ("depth", depth_frames)):
-        if frames is not None and len(frames) < count:
+    import numpy as np
+
+    from . import io_utils, relight
+    char_job = _job_format(args.character)
+    plate_job = _job_format(args.plate)
+    alpha_job = _job_format(args.alpha) if args.alpha else None
+    depth_job = _job_format(args.depth) if args.depth else None
+    char_frames = (None if char_job else
+                   _sequence_frames(args.character, "character"))
+    plate_frames = (None if plate_job else
+                    _sequence_frames(args.plate, "plate"))
+    alpha_frames = (None if alpha_job or not args.alpha else
+                    _sequence_frames(args.alpha, "alpha"))
+    depth_frames = (None if depth_job or not args.depth else
+                    _sequence_frames(args.depth, "depth"))
+
+    def count_of(job, frames, pass_name="source"):
+        if job:
+            return relight.pass_frame_count(
+                {"character": args.character, "plate": args.plate,
+                 "alpha": args.alpha, "depth": args.depth}[job[0]],
+                pass_name)
+        return len(frames) if frames is not None else None
+
+    counts = {
+        "character": count_of(("character", char_job) if char_job
+                              else None, char_frames),
+        "plate": count_of(("plate", plate_job) if plate_job else None,
+                          plate_frames),
+        "alpha": count_of(("alpha", alpha_job) if alpha_job else None,
+                          alpha_frames, "alpha"),
+        "depth": count_of(("depth", depth_job) if depth_job else None,
+                          depth_frames, "depth"),
+    }
+    count = next((counts[k] for k in
+                  ("character", "plate", "alpha", "depth")
+                  if counts[k] is not None), None)
+    if not count:
+        raise ValueError("no frames to stage — the character/plate "
+                         "folders or jobs contain no source frames")
+    for label, n in counts.items():
+        if n is not None and n != count:
             raise ValueError(
-                f"{label} sequence has {len(frames)} frames but the "
-                f"shot needs {count} — refusing to freeze/repeat the "
-                "last frame silently")
-    if os.path.splitext(args.out)[1].lower() in _IMAGE_EXTS:
+                f"{label} sequence has {n} frames but the "
+                f"shot needs {count} — folders are matched "
+                "frame-for-frame, so refusing to freeze/repeat the "
+                "last frame or silently drop the extra frames")
+    warnings = []
+    character_job = plate_job_info = None
+    auto_alpha = auto_depth = False
+    if char_job:
+        character_job = {"job_dir": args.character,
+                         "input_format": char_job,
+                         "alpha_from": None, "depth_from": None}
+        if not args.alpha:
+            n = relight.pass_frame_count(args.character, "alpha")
+            if n == count:
+                auto_alpha = True
+                character_job["alpha_from"] = "alpha pass"
+            elif n:
+                raise ValueError(
+                    f"character job alpha pass has {n} frames but "
+                    f"the source pass has {count} — refusing to "
+                    "stage misaligned passes; regenerate the job")
+            else:
+                warnings.append(
+                    "character job has no alpha pass - character "
+                    "treated as fully opaque; generate the alpha "
+                    "pass for a cut-out")
+        if not args.depth:
+            n = relight.pass_frame_count(args.character, "depth")
+            if n == count:
+                auto_depth = True
+                character_job["depth_from"] = "depth pass"
+            elif n:
+                raise ValueError(
+                    f"character job depth pass has {n} frames but "
+                    f"the source pass has {count} — refusing to "
+                    "stage misaligned passes; regenerate the job")
+    if plate_job:
+        plate_job_info = {"job_dir": args.plate,
+                          "input_format": plate_job}
+    inputs = [("character", args.character), ("plate", args.plate),
+              ("alpha", args.alpha), ("depth", args.depth),
+              ("look LUT", args.look
+               if args.look.lower().endswith(".cube") else "")]
+    # A single-frame JOB may write one PNG; a plain frame folder
+    # keeps the sequence contract (folder out) even at one frame.
+    single = (count == 1 and (char_job or plate_job)
+              and os.path.splitext(args.out)[1].lower() in _IMAGE_EXTS)
+    if os.path.splitext(args.out)[1].lower() in _IMAGE_EXTS \
+            and not single:
         raise ValueError("sequence staging: -o must be an output "
                          "folder, not an image file")
-    os.makedirs(args.out, exist_ok=True)
-    if args.shadow_out:
-        os.makedirs(args.shadow_out, exist_ok=True)
+    if args.shadow_out and not single and os.path.splitext(
+            args.shadow_out)[1].lower() in _IMAGE_EXTS:
+        raise ValueError("sequence staging: --shadow-out must be an "
+                         "output folder, not an image file")
+
     def pick(frames, still, i):
         return frames[i] if frames is not None else still
-    last_sample = None
-    for i in range(count):
-        result, image, _resized, _placement = _stage_one(
-            args, pick(char_frames, args.character, i),
-            pick(plate_frames, args.plate, i),
-            pick(alpha_frames, args.alpha, i),
-            pick(depth_frames, args.depth, i))
-        io_utils.save_png(
-            os.path.join(args.out, f"frame_{i + 1:04d}.png"), image)
-        if args.shadow_out:
-            io_utils.save_png(
-                os.path.join(args.shadow_out, f"frame_{i + 1:04d}.png"),
-                result["shadow"])
-        last_sample = result["plate_sample"]
-    return {"out": args.out, "frames": count,
-            "plate_sample_last_frame": last_sample,
-            "look": args.look or None}
 
+    def frame_arrays(i):
+        if char_job:
+            char = _job_pass(args.character, "source", i, "character")
+            alpha = (_job_pass(args.character, "alpha", i,
+                               "character")[:, :, 0]
+                     if auto_alpha
+                     else np.ones(char.shape[:2], np.float32))
+            depth = (_job_pass(args.character, "depth", i,
+                               "character")[:, :, 0]
+                     if auto_depth else None)
+        else:
+            char, alpha = io_utils.load_image_rgba(
+                pick(char_frames, args.character, i))
+            depth = None
+        plate = (_job_pass(args.plate, "source", i, "plate")
+                 if plate_job else
+                 io_utils.load_image(pick(plate_frames, args.plate, i)))
+        if args.alpha:
+            alpha = (_job_pass(args.alpha, "alpha", i, "alpha")
+                     [:, :, 0] if alpha_job else
+                     io_utils.load_image(
+                         pick(alpha_frames, args.alpha, i))[:, :, 0])
+        if args.depth:
+            depth = (_job_pass(args.depth, "depth", i, "depth")
+                     [:, :, 0] if depth_job else
+                     io_utils.load_image(
+                         pick(depth_frames, args.depth, i))[:, :, 0])
+        return char, alpha, plate, depth
+
+    if single:
+        _refuse_same_file(args.out, inputs, "stage")
+        for label, path in inputs:
+            if path and os.path.isdir(path) \
+                    and _is_within(args.out, path):
+                raise ValueError(
+                    f"stage output {args.out!r} is inside the "
+                    f"{label} folder {path!r} — refusing to write "
+                    "into the source; choose a path outside it")
+        if args.shadow_out:
+            _refuse_same_file(args.shadow_out, inputs, "stage shadow")
+            _refuse_same_file(args.shadow_out,
+                              [("output", args.out)], "stage shadow")
+        result, image, _resized, placement = _stage_one_arrays(
+            args, *frame_arrays(0))
+        io_utils.save_png(args.out, image)
+        if args.shadow_out:
+            io_utils.save_png(args.shadow_out, result["shadow"])
+        return {"out": args.out, "frames": 1,
+                "output_published": True,
+                "plate_sample": result["plate_sample"],
+                "placement": placement,
+                "adjustments": _stage_adjustments(result, placement),
+                "warnings": warnings,
+                "character_job": character_job,
+                "plate_job": plate_job_info,
+                "look": args.look or None}
+    _refuse_sequence_overlap(args.out, inputs, "stage")
+    if args.shadow_out:
+        _refuse_sequence_overlap(args.shadow_out, inputs,
+                                 "stage shadow")
+        _refuse_folder_overlap(args.out, args.shadow_out,
+                               "stage output/shadow")
+    last_sample = None
+    adjustments = []
+    staging, existed = _begin_sequence(args.out)
+    shadow_staging = shadow_existed = None
+    try:
+        if args.shadow_out:
+            shadow_staging, shadow_existed = _begin_sequence(
+                args.shadow_out)
+        for i in range(count):
+            result, image, _resized, _placement = _stage_one_arrays(
+                args, *frame_arrays(i))
+            io_utils.save_png(
+                os.path.join(staging, f"frame_{i + 1:04d}.png"), image)
+            if shadow_staging:
+                io_utils.save_png(
+                    os.path.join(shadow_staging,
+                                 f"frame_{i + 1:04d}.png"),
+                    result["shadow"])
+            last_sample = result["plate_sample"]
+            for note in _stage_adjustments(result, _placement):
+                if note not in adjustments:
+                    adjustments.append(note)
+        # Verify both sequences before publishing either, so a
+        # failure cannot leave new frames beside an old shadow set.
+        _verify_staged(staging, count)
+        if shadow_staging:
+            _verify_staged(shadow_staging, count)
+        publish = _publish_sequence(args.out, staging, count)
+        staging = None
+        if shadow_staging:
+            publish["shadow_publish"] = _publish_sequence(
+                args.shadow_out, shadow_staging, count)
+            shadow_staging = None
+    except BaseException:
+        _discard_sequence(args.out, staging, existed)
+        if shadow_staging:
+            _discard_sequence(args.shadow_out, shadow_staging,
+                              shadow_existed)
+        raise
+    return {"out": args.out, "frames": count, **publish,
+            "plate_sample_last_frame": last_sample,
+            "adjustments": adjustments,
+            "warnings": warnings,
+            "character_job": character_job,
+            "plate_job": plate_job_info,
+            "look": args.look or None}
 
 def look_main(argv):
     """python -m amvfx look INPUT -o OUT [--look NAME | --cube FILE]
     [--export-cube FILE] / --list — AMV Looks Pack (WIP)."""
     import argparse
+    import sys
 
     from . import io_utils, looks
     ap = argparse.ArgumentParser(
@@ -335,8 +724,10 @@ def look_main(argv):
                     "frames, and/or export a "
                     "look as a shareable .cube file.")
     ap.add_argument("input", nargs="?", default="",
-                    help="image to grade (omit with --list or a bare "
-                         "--export-cube)")
+                    help="image, folder of frames, or generated "
+                         "AMVFX job folder (its source pass is "
+                         "graded) to grade (omit with --list or a "
+                         "bare --export-cube)")
     ap.add_argument("-o", "--out", default="", help="output image")
     ap.add_argument("--look", default="",
                     help="built-in look name (see --list)")
@@ -361,18 +752,24 @@ def look_main(argv):
     if not args.look and not args.cube:
         ap.error("choose --look NAME or --cube FILE (see --list)")
     frames = None
+    publish = {}
+    input_job = None
     try:
         # Custom looks work by name here too (they always did in
         # `stage`); builtin_look alone rejected them.
         from . import settings as user_settings
         look = user_settings.find_look(args.look) if args.look else None
+        if args.export_cube and look is None:
+            ap.error("--export-cube needs --look (a .cube input "
+                     "is already a LUT file)")
+        # Validate every output against every input before writing
+        # anything: an export over its own source destroys it, and a
+        # .cube written before a failed grade looked like success.
         if args.export_cube:
-            if look is None:
-                ap.error("--export-cube needs --look (a .cube input "
-                         "is already a LUT file)")
-            looks.write_cube(args.export_cube,
-                             looks.make_lut(look, args.lut_size),
-                             title=f"AMVFX {look.name}")
+            _refuse_same_file(
+                args.export_cube,
+                [("input", args.input), ("cube", args.cube),
+                 ("output", args.out)], "look .cube export")
         if args.input:
             if not args.out:
                 ap.error("-o/--out is required when grading an image")
@@ -386,25 +783,87 @@ def look_main(argv):
             if os.path.isdir(args.input):
                 # Video-clip grading: a folder of frames in, a folder
                 # of graded frame_####.png out (same shape as stage).
-                if os.path.splitext(args.out)[1].lower() in _IMAGE_EXTS:
+                # A generated job folder grades its source pass
+                # (sequence/video/EXR) instead of failing the
+                # top-level frame scan.
+                from . import relight
+                job = _job_format(args.input)
+                if job:
+                    input_job = {"job_dir": args.input,
+                                 "input_format": job}
+                    total = relight.pass_frame_count(args.input,
+                                                     "source")
+                    if not total:
+                        raise ValueError(
+                            f"job {args.input!r} has no source "
+                            "frames to grade")
+                    source_frames = (
+                        lambda i: _job_pass(args.input, "source", i,
+                                            "input"))
+                else:
+                    paths = _sequence_frames(args.input, "input")
+                    total = len(paths)
+                    source_frames = (
+                        lambda i: io_utils.load_image(paths[i]))
+                single = (total == 1 and job and os.path.splitext(
+                    args.out)[1].lower() in _IMAGE_EXTS)
+                if os.path.splitext(args.out)[1].lower() in _IMAGE_EXTS \
+                        and not single:
                     raise ValueError(
                         "sequence grading: -o must be an output "
                         "folder, not an image file")
-                paths = _sequence_frames(args.input, "input")
-                os.makedirs(args.out, exist_ok=True)
-                for i, path in enumerate(paths):
-                    io_utils.save_png(
-                        os.path.join(args.out,
-                                     f"frame_{i + 1:04d}.png"),
-                        grade(io_utils.load_image(path), seed=i))
-                frames = len(paths)
+                if single:
+                    _refuse_same_file(
+                        args.out, [("input", args.input),
+                                   ("cube", args.cube)], "look")
+                    if _is_within(args.out, args.input):
+                        raise ValueError(
+                            f"look output {args.out!r} is inside "
+                            f"the input folder {args.input!r} — "
+                            "refusing to write into the source; "
+                            "choose a path outside it")
+                    io_utils.save_png(args.out,
+                                      grade(source_frames(0)))
+                    publish = {"output_published": True}
+                    frames = 1
+                else:
+                    _refuse_sequence_overlap(
+                        args.out, [("input", args.input),
+                                   ("cube", args.cube)], "look")
+                    staging, existed = _begin_sequence(args.out)
+                    try:
+                        for i in range(total):
+                            io_utils.save_png(
+                                os.path.join(staging,
+                                             f"frame_{i + 1:04d}.png"),
+                                grade(source_frames(i), seed=i))
+                        publish = _publish_sequence(
+                            args.out, staging, total)
+                        staging = None
+                    except BaseException:
+                        _discard_sequence(args.out, staging, existed)
+                        raise
+                    frames = total
             else:
+                _refuse_same_file(
+                    args.out, [("input", args.input),
+                               ("cube", args.cube)], "look")
                 io_utils.save_png(
                     args.out, grade(io_utils.load_image(args.input)))
+                publish = {"output_published": True}
+        if args.export_cube:
+            looks.write_cube(args.export_cube,
+                             looks.make_lut(look, args.lut_size),
+                             title=f"AMVFX {look.name}")
     except (ValueError, RuntimeError, OSError) as exc:
         ap.error(str(exc))
+    adjustments = list(look.adjustments) if look is not None else []
+    for note in adjustments:
+        print(f"warning: settings adjusted: {note}", file=sys.stderr)
     report = {"look": args.look or None, "cube": args.cube or None,
               "out": args.out or None, "frames": frames,
+              "input_job": input_job, **publish,
+              "adjustments": adjustments,
               "exported_cube": args.export_cube or None}
     if args.export_cube and look is not None and looks.has_spatial(look):
         report["cube_note"] = ("glow/vignette/rays/grain/halation/aberration/sharpen/diffusion/tiltshift/streak/halftone/outline/mosaic/scanlines/fisheye/speedlines/glitch/ripple/swirl/kaleidoscope/zoomblur/spinblur/motionblur/echo/lightleak/letterbox/reflect/sparkle/petals/snow/rain/leaves/fireflies/bubbles/confetti/hearts/stars/butterflies/feathers/embers/dust/pollen/mist/aurora/lanterns/comets/fireworks/balloons/kites/pinwheels/paperplanes/dragonflies/bees/ladybugs/acorns/mushrooms/pinecones/seashells/snowflakes/icicles/frost/dew/cobwebs/moths are spatial and cannot "
@@ -486,6 +945,12 @@ def main(argv=None):
                          "intrinsics + normals (torch, GPU recommended)")
     ap.add_argument("--passes", default="",
                     help="comma list from: " + ",".join(ALL_PASSES))
+    ap.add_argument("--device", choices=["auto", "cpu", "gpu"],
+                    default="auto",
+                    help="auto = GPU provider when onnxruntime/torch "
+                         "report one (CUDA/DirectML/CoreML/MPS), else "
+                         "CPU with the reason printed; gpu = ask for "
+                         "GPU, fall back to CPU loudly; cpu = force CPU")
     ap.add_argument("--alpha-quality", action="store_true",
                     help="use full BiRefNet instead of BiRefNet-lite for alpha")
     ap.add_argument("--alpha-backend", choices=["birefnet", "chroma"],
@@ -514,8 +979,39 @@ def main(argv=None):
                     help="trim a video: first frame to process (0 = start)")
     ap.add_argument("--end-frame", type=int, default=0,
                     help="trim a video: frame to stop before (0 = to the end)")
-    ap.add_argument("--no-mp4", action="store_true")
-    ap.add_argument("--no-exr", action="store_true")
+    ap.add_argument("--output-mode", choices=["sequence", "video", "exr"],
+                    default=None,
+                    help="primary output, exclusive: image sequence "
+                         "(default; forced for stills), per-pass video "
+                         "(video input only), or multi-layer EXR")
+    ap.add_argument("--exr", action="store_true",
+                    help="also write multi-layer EXR as a companion "
+                         "to the primary output")
+    ap.add_argument("--image-format", choices=["png", "jpeg", "tiff"],
+                    default="png")
+    ap.add_argument("--video-container",
+                    choices=["mp4", "mov", "mkv", "webm"], default="mp4")
+    ap.add_argument("--video-codec",
+                    choices=["h264", "h265", "prores", "vp9"],
+                    default="h264",
+                    help="must fit the container (prores=mov, "
+                         "vp9=webm/mkv, h264/h265=mp4/mov/mkv)")
+    ap.add_argument("--video-crf", type=int, default=18)
+    ap.add_argument("--collision", choices=["overwrite", "fail",
+                                             "version"],
+                    default="overwrite",
+                    help="output folder already holds a job: overwrite "
+                         "replaces only AMVFX-managed outputs (default; "
+                         "unrelated files untouched), fail refuses, "
+                         "version writes to a _2/_3 sibling")
+    ap.add_argument("--no-resume", action="store_true",
+                    help="regenerate even if the output folder already "
+                         "holds this exact completed job (default: "
+                         "reuse it, verified file by file)")
+    ap.add_argument("--no-mp4", action="store_true",
+                    help="legacy: sequence output (the default)")
+    ap.add_argument("--no-exr", action="store_true",
+                    help="legacy: no EXR companion (the default)")
     args = ap.parse_args(argv)
     if args.end_frame and args.end_frame <= args.start_frame:
         ap.error("--end-frame must be greater than --start-frame")
@@ -523,6 +1019,7 @@ def main(argv=None):
     try:
         manifest = run(args.input, args.out, profile=args.profile, passes=passes,
                        alpha_quality=args.alpha_quality,
+                       device=args.device,
                        marigold_steps=args.marigold_steps,
                        normal_format=args.normal_format,
                        normal_backend=args.normal_backend,
@@ -532,8 +1029,16 @@ def main(argv=None):
                        key_smoothness=args.key_smoothness,
                        max_frames=args.max_frames, max_width=args.max_width,
                        start_frame=args.start_frame, end_frame=args.end_frame,
-                       export_mp4=not args.no_mp4, export_exr=not args.no_exr,
-                       progress=lambda m: print(f"[amvfx] {m}", flush=True))
+                       output_mode=args.output_mode or (
+                           "sequence" if args.no_mp4 else None),
+                       exr_companion=args.exr and not args.no_exr,
+                       image_format=args.image_format,
+                       video_container=args.video_container,
+                       video_codec=args.video_codec,
+                       video_crf=args.video_crf,
+                       collision_policy=args.collision,
+                       resume=not args.no_resume,
+                       progress=lambda m, *_: print(f"[amvfx] {m}", flush=True))
     except ValueError as exc:
         ap.error(str(exc))
     print(json.dumps(manifest, indent=2))

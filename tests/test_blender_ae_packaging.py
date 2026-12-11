@@ -100,7 +100,7 @@ def test_cep_panel_structure_and_fixes():
                "amvfxImportFolderJson", "amvfxImportRelightJson",
                "amvfxImportRelitJson", "amvfxSelectedSourceJson"):
         assert f"function {fn}" in host
-    assert "files.sort" in host  # sequence starts at frame_0001
+    assert "amvfxSortedFiles" in host  # sequences sorted, frame_0000 first
     assert "openInViewer" in host
     # John's exact errors: DONE_NO_MANIFEST / no output folder /
     # generate passes first — job state must persist and Done must

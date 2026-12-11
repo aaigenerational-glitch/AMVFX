@@ -3,8 +3,10 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("amvfx", {
   api: (method, route, body) => ipcRenderer.invoke("api", method, route, body),
   apiPort: () => ipcRenderer.invoke("api-port"),
+  apiToken: () => ipcRenderer.invoke("api-token"),
   pickFile: () => ipcRenderer.invoke("pick-file"),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
+  saveFile: (defaultName) => ipcRenderer.invoke("save-file", defaultName),
   openPath: (p) => ipcRenderer.invoke("open-path", p),
   openInstaller: () => ipcRenderer.invoke("open-installer"),
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),

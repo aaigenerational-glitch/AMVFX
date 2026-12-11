@@ -28,6 +28,7 @@ key), elevation may go negative for under-lighting (horror/neon).
 """
 import json
 import math
+import re
 import os
 from dataclasses import asdict, dataclass, field, replace
 
@@ -132,9 +133,16 @@ class RelightSettings:
     #         "exposure": ..}} — start = the settings above, end is
     # reached on the last frame; azimuth takes the shortest arc.
     animation: dict = field(default_factory=dict)
+    # Human-readable notes for values from_dict/apply_overrides had to
+    # clamp into the renderable range (imported preset / API / CLI
+    # settings). Not a setting: excluded from to_dict/serialisation.
+    adjustments: list = field(default_factory=list, compare=False,
+                              repr=False)
 
     def to_dict(self):
-        return asdict(self)
+        out = asdict(self)
+        out.pop("adjustments", None)
+        return out
 
     @classmethod
     def from_dict(cls, data):
@@ -144,10 +152,11 @@ class RelightSettings:
         and the four canonical lights are always present."""
         data = dict(data or {}) if isinstance(data, dict) else {}
         defaults = cls()
+        adjustments = []
         lights = []
         for item in data.pop("lights", []) or []:
             if isinstance(item, dict):
-                lights.append(_clean_light(item))
+                lights.append(_clean_light(item, adjustments))
         named = {}
         for lname in ("key", "fill", "rim", "back"):
             if isinstance(data.get(lname), dict):
@@ -158,7 +167,8 @@ class RelightSettings:
         for k, v in known.items():
             if k == "animation":
                 continue
-            setattr(out, k, _clean_setting(k, v, getattr(defaults, k)))
+            setattr(out, k, _clean_setting(k, v, getattr(defaults, k),
+                                           adjustments))
         if lights:
             seen = {l.name for l in lights}
             out.lights = lights + [l for l in defaults.lights
@@ -167,9 +177,12 @@ class RelightSettings:
             light = out.light(lname)
             for k, v in fields.items():
                 if k in Light.__dataclass_fields__ and k != "name":
-                    setattr(light, k, _clean_light_field(k, v,
-                                                        getattr(light, k)))
-        out.animation = clean_animation(known.get("animation"))
+                    setattr(light, k, _clean_light_field(
+                        k, v, getattr(light, k), adjustments,
+                        label=f"{lname}.{k}"))
+        out.animation = clean_animation(known.get("animation"),
+                                        adjustments)
+        out.adjustments = adjustments
         return out
 
     def light(self, name):
@@ -190,6 +203,35 @@ _SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
                     "contrast", "glow_strength", "glow_threshold",
                     "depth_black", "depth_white", "depth_gamma")
 
+# Renderable ranges for imported/API/CLI settings. Finite is not
+# enough: intensity=1e308 overflowed float32 shading into NaN
+# pixels, depth_gamma<=0 turned the depth cleanup into inf/NaN and
+# crashed with a misleading "depth contains NaN/inf" error, and a
+# negative rim_power washed the frame white. Bounds sit far beyond
+# every slider and built-in preset, so legitimate looks never move;
+# only values that cannot render sanely are pulled back, and every
+# pull-back is recorded in settings.adjustments for the UI/CLI.
+_LIGHT_RANGES = {
+    "azimuth": (-3600.0, 3600.0), "elevation": (-90.0, 90.0),
+    "distance": (0.05, 100.0), "radius": (0.05, 100.0),
+    "intensity": (0.0, 100.0), "wrap": (0.0, 1.0),
+    "x": (-10.0, 10.0), "y": (-10.0, 10.0),
+    "cone_angle": (1.0, 180.0), "cone_softness": (0.0, 1.0),
+}
+_SETTING_RANGES = {
+    "ambient_intensity": (0.0, 10.0), "exposure": (0.0, 100.0),
+    "cel_softness": (0.0, 1.0), "normal_strength": (-4.0, 4.0),
+    "diffuse_mix": (0.0, 1.0), "specular_strength": (0.0, 10.0),
+    "roughness_scale": (0.0, 10.0), "metallic_scale": (0.0, 10.0),
+    "ao_strength": (0.0, 1.0), "rim_strength": (0.0, 10.0),
+    "rim_power": (0.0, 64.0), "depth_strength": (-10.0, 10.0),
+    "shadow_strength": (0.0, 1.0), "fog_strength": (0.0, 1.0),
+    "lineart_preserve": (0.0, 1.0), "contrast": (0.0, 10.0),
+    "glow_strength": (0.0, 10.0), "glow_threshold": (0.0, 1.0),
+    "depth_black": (0.0, 1.0), "depth_white": (0.0, 1.0),
+    "depth_gamma": (0.05, 10.0),
+}
+
 
 def _finite_float(value, fallback):
     if isinstance(value, bool):
@@ -201,9 +243,21 @@ def _finite_float(value, fallback):
     return out if math.isfinite(out) else fallback
 
 
-def _clean_light_field(key, value, fallback):
+def _clamped(value, ranges, key, label, adjustments):
+    lo, hi = ranges[key]
+    out = min(hi, max(lo, value))
+    if out != value and adjustments is not None:
+        adjustments.append(
+            f"{label} {value:g} is outside the renderable range "
+            f"{lo:g}..{hi:g}; using {out:g}")
+    return out
+
+
+def _clean_light_field(key, value, fallback, adjustments=None,
+                       label=None):
     if key in _LIGHT_NUMERIC:
-        return _finite_float(value, fallback)
+        return _clamped(_finite_float(value, fallback), _LIGHT_RANGES,
+                        key, label or key, adjustments)
     if key == "enabled":
         return value if isinstance(value, bool) else fallback
     if key == "kind":
@@ -218,16 +272,20 @@ def _clean_light_field(key, value, fallback):
     return fallback
 
 
-def _clean_light(item):
+def _clean_light(item, adjustments=None):
     base = Light()
-    return Light(**{k: _clean_light_field(k, item.get(k, getattr(base, k)),
-                                          getattr(base, k))
-                    for k in Light.__dataclass_fields__})
+    name = item.get("name") if isinstance(item.get("name"), str) \
+        and item.get("name").strip() else base.name
+    return Light(**{k: _clean_light_field(
+        k, item.get(k, getattr(base, k)), getattr(base, k),
+        adjustments, label=f"{name}.{k}")
+        for k in Light.__dataclass_fields__})
 
 
-def _clean_setting(key, value, fallback):
+def _clean_setting(key, value, fallback, adjustments=None):
     if key in _SETTING_NUMERIC:
-        return _finite_float(value, fallback)
+        return _clamped(_finite_float(value, fallback),
+                        _SETTING_RANGES, key, key, adjustments)
     if key == "cel_steps":
         if isinstance(value, bool):
             return fallback
@@ -252,7 +310,7 @@ _ANIM_LIGHT_FIELDS = ("azimuth", "elevation", "intensity", "distance",
 _ANIM_GLOBALS = ("exposure", "ambient_intensity")
 
 
-def _clean_keyframe(raw):
+def _clean_keyframe(raw, adjustments=None, label="animation"):
     """One keyframe dict ({light: {field: value}, exposure: ..}) cleaned."""
     end = {}
     if not isinstance(raw, dict):
@@ -261,7 +319,8 @@ def _clean_keyframe(raw):
         if name in _ANIM_GLOBALS:
             val = _finite_float(fields, None)
             if val is not None:
-                end[name] = val
+                end[name] = _clamped(val, _SETTING_RANGES, name,
+                                     f"{label}.{name}", adjustments)
         elif name in ("key", "fill", "rim", "back") \
                 and isinstance(fields, dict):
             clean = {}
@@ -269,7 +328,9 @@ def _clean_keyframe(raw):
                 if k in fields:
                     val = _finite_float(fields[k], None)
                     if val is not None:
-                        clean[k] = val
+                        clean[k] = _clamped(
+                            val, _LIGHT_RANGES, k,
+                            f"{label}.{name}.{k}", adjustments)
             if "color" in fields:
                 try:
                     clean["color"] = rgb_to_hex(hex_to_rgb(fields["color"]))
@@ -280,7 +341,7 @@ def _clean_keyframe(raw):
     return end
 
 
-def clean_animation(raw):
+def clean_animation(raw, adjustments=None):
     """Validate an animation dict from settings JSON; drop junk.
 
     Shape: {"easing": "linear"|"smooth", "end": {...},
@@ -295,8 +356,10 @@ def clean_animation(raw):
     Non-finite values are dropped, never animated to."""
     if not isinstance(raw, dict):
         return {}
-    end = _clean_keyframe(raw.get("end"))
-    mid = _clean_keyframe(raw.get("mid"))
+    end = _clean_keyframe(raw.get("end"), adjustments,
+                          "animation.end")
+    mid = _clean_keyframe(raw.get("mid"), adjustments,
+                          "animation.mid")
     if not end and not mid:
         return {}
     easing = raw.get("easing")
@@ -548,6 +611,26 @@ def relight_frame(source, passes=None, settings=None,
     (image, components) with per-term debug maps + used/derived lists.
     """
     settings = settings or RelightSettings()
+    # Directly-constructed settings (sliders, code) bypass from_dict
+    # clamping; an out-of-range value would overflow float32 shading
+    # (warnings, NaN pixels). Re-clean only when something is out of
+    # range, so the normal per-frame path costs one range scan.
+    def _out_of_range():
+        for k, (lo, hi) in _SETTING_RANGES.items():
+            v = _finite_float(getattr(settings, k, None), None)
+            if v is None or not lo <= v <= hi:
+                return True
+        for light in settings.lights:
+            for k, (lo, hi) in _LIGHT_RANGES.items():
+                v = _finite_float(getattr(light, k, None), None)
+                if v is None or not lo <= v <= hi:
+                    return True
+        return False
+    if _out_of_range():
+        cleaned = RelightSettings.from_dict(settings.to_dict())
+        cleaned.adjustments = (list(settings.adjustments)
+                               + cleaned.adjustments)
+        settings = cleaned
     passes = dict(passes or {})
     src = _as_rgb(source, None)
     h, w = src.shape[:2]
@@ -565,8 +648,11 @@ def relight_frame(source, passes=None, settings=None,
     span = max(float(settings.depth_white) - float(settings.depth_black),
                1e-4)
     depth = np.clip((depth - float(settings.depth_black)) / span, 0, 1)
-    if settings.depth_gamma != 1.0:
-        depth = depth ** float(settings.depth_gamma)
+    gamma = _clamped(_finite_float(settings.depth_gamma, 1.0),
+                     _SETTING_RANGES, "depth_gamma", "depth_gamma",
+                     None)
+    if gamma != 1.0:
+        depth = depth ** gamma
 
     if "normal" in passes:
         n = _as_rgb(passes["normal"], (h, w), "normal") * 2.0 - 1.0
@@ -739,6 +825,11 @@ def relight_frame(source, passes=None, settings=None,
     if alpha is not None and settings.composite_alpha:
         out = out * alpha[..., None] + src * (1.0 - alpha[..., None])
 
+    # Last line of defence: np.clip passes NaN through, and a NaN
+    # pixel saved to PNG/video is silent corruption. Settings from
+    # from_dict are range-clamped already; directly-constructed
+    # settings (sliders, overrides) get the same guarantee here.
+    out = np.nan_to_num(out, nan=0.0, posinf=1.0, neginf=0.0)
     out = np.clip(out, 0.0, 1.0).astype(np.float32)
     if return_components:
         return out, {
@@ -753,87 +844,585 @@ def relight_frame(source, passes=None, settings=None,
 
 # ------------------------------------------------------------------ jobs
 
-def _read_pass_frames(job_dir, name):
-    import cv2
+_SEQ_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
+_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
+
+
+def natural_key(name):
+    """Sort key ordering embedded numbers numerically: frame_9999
+    before frame_10000. Plain lexical sort put frame_10000 first, so
+    any job past 9999 frames relit/played out of order."""
+    return [int(t) if t.isdigit() else t.lower()
+            for t in re.split(r"(\d+)", str(name))]
+
+
+def _seq_files(job_dir, name):
     folder = os.path.join(job_dir, name)
     if not os.path.isdir(folder):
+        return []
+    return [os.path.join(folder, f)
+            for f in sorted(os.listdir(folder), key=natural_key)
+            if f.lower().endswith(_SEQ_EXTS)]
+
+
+def _video_path(job_dir, name):
+    for ext in _VIDEO_EXTS:
+        path = os.path.join(job_dir, name + ext)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+# Multi-layer EXR jobs (Generate output_mode="exr", or the EXR
+# companion beside a sequence/video job) keep every pass as a layer
+# in exr/frame_####.exr. Relight used to ignore that folder entirely,
+# so an EXR-primary job — a first-class output mode — could not be
+# previewed or relit at all ("EXR-only jobs cannot be relit yet").
+_EXR_LAYERS = {"source": "Source", "alpha": "Alpha", "depth": "Depth",
+               "normal": "Normal", "basecolor": "Basecolor",
+               "roughness": "Roughness", "metallic": "Metallic",
+               "specular": "Specular", "ao": "AO"}
+_EXR_SUFFIXES = (("red", "r"), ("green", "g"), ("blue", "b"))
+
+
+def _exr_files(job_dir):
+    folder = os.path.join(job_dir, "exr")
+    if not os.path.isdir(folder):
+        return []
+    return [os.path.join(folder, f)
+            for f in sorted(os.listdir(folder), key=natural_key)
+            if f.lower().endswith(".exr")]
+
+
+def _exr_layer_channels(channel_names, name):
+    """Channel names carrying pass `name`, in R,G,B order (1-3 of
+    them), or [] when the layer is absent. Accepts AMVFX/Beeble
+    "<Layer>.red" and the common "<Layer>.R" spelling."""
+    layer = _EXR_LAYERS.get(name, name.capitalize()).lower()
+    by_suffix = {}
+    for chan in channel_names:
+        head, dot, suffix = chan.rpartition(".")
+        if dot and head.lower() == layer:
+            by_suffix[suffix.lower()] = chan
+        elif not dot and chan.lower() == layer:
+            by_suffix["red"] = chan
+    out = []
+    for spellings in _EXR_SUFFIXES:
+        for spelling in spellings:
+            if spelling in by_suffix:
+                out.append(by_suffix[spelling])
+                break
+    return out
+
+
+# One decoded EXR frame, shared by every pass read of that frame:
+# preview reads 9 passes of one index and the render holders advance
+# in lockstep, so without this each frame's EXR was decoded 9 times.
+_exr_cache = {}
+
+
+def _read_exr_pass(path, name):
+    """Pass `name` from one multi-layer EXR as float32 (H,W,3) in
+    [0,1] (single-channel layers broadcast), or None when the layer
+    is absent / the file is unreadable (corrupt-slot semantics)."""
+    from . import io_utils
+    if not io_utils.has_exr():
         return None
-    files = sorted(f for f in os.listdir(folder) if f.endswith(".png"))
-    if not files:
+    try:
+        stat = os.stat(path)
+        key = (path, stat.st_mtime_ns, stat.st_size)
+    except OSError:
         return None
-    frames = []
-    for fn in files:
-        img = cv2.imread(os.path.join(folder, fn), cv2.IMREAD_COLOR)
-        if img is None:
-            continue
-        frames.append(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-                      .astype(np.float32) / 255.0)
+    layers = _exr_cache.get(key)
+    if layers is None:
+        try:
+            _names, layers = io_utils.read_exr_layers(path)
+        except Exception:
+            return None
+        _exr_cache.clear()
+        _exr_cache[key] = layers
+    chans = _exr_layer_channels(list(layers), name)
+    if not chans:
+        return None
+    arr = np.stack([layers[c] for c in chans], axis=2)
+    if arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=2)
+    elif arr.shape[2] == 2:
+        arr = np.concatenate([arr, arr[:, :, 1:2]], axis=2)
+    arr = np.nan_to_num(arr.astype(np.float32),
+                        nan=0.0, posinf=1.0, neginf=0.0)
+    return np.clip(arr, 0.0, 1.0)
+
+
+def _exr_pass_count(job_dir, name):
+    """EXR frame count when the first EXR carries pass `name`'s
+    layer (header check only), else 0."""
+    from . import io_utils
+    files = _exr_files(job_dir)
+    if not files or not io_utils.has_exr():
+        return 0
+    try:
+        channels = io_utils.exr_channel_names(files[0])
+    except Exception:
+        return 0
+    return len(files) if _exr_layer_channels(channels, name) else 0
+
+
+def job_input_format(job_dir):
+    """How the source pass is stored: "sequence" | "video" | "exr"
+    | None. Sequence/video win over an EXR companion, matching the
+    per-pass read order."""
+    if _seq_files(job_dir, "source"):
+        return "sequence"
+    if _video_path(job_dir, "source"):
+        return "video"
+    if _exr_pass_count(job_dir, "source"):
+        return "exr"
+    return None
+
+
+def _manifest(job_dir):
+    try:
+        with open(os.path.join(job_dir, "manifest.json")) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def job_fps(job_dir, default=24.0):
+    """Manifest fps, sanitised (NaN/inf/<=0/absurd -> default/clamp)."""
+    try:
+        fps = float(_manifest(job_dir).get("fps") or default)
+    except (TypeError, ValueError):
+        return default
+    if fps != fps or fps in (float("inf"), float("-inf")) or fps <= 0:
+        return default
+    return min(fps, 240.0)
+
+
+def pass_frame_count(job_dir, name):
+    """Frame count WITHOUT decoding frames: sequence file count, else
+    the movie header, else the manifest. 0 = pass absent/unknown."""
+    files = _seq_files(job_dir, name)
+    if files:
+        return len(files)
+    path = _video_path(job_dir, name)
+    if not path:
+        return _exr_pass_count(job_dir, name)
+    import cv2
+    cap = cv2.VideoCapture(path)
+    try:
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    except Exception:
+        count = 0
+    finally:
+        cap.release()
+    if count > 0:
+        return count
+    try:
+        return max(0, int(_manifest(job_dir).get("frames") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _decode(img):
+    # Shared depth truth with Generate/Stage (io_utils): float TIFF
+    # passes used to load near-black here (scaled by 255), and an
+    # unsupported pixel type crashed the preview/render instead of
+    # holding its slot as a corrupt frame (None) like other bad files.
+    if img is None:
+        return None
+    from . import io_utils
+    try:
+        rgb, _alpha, _depth = io_utils.normalise_decoded(img)
+    except RuntimeError:
+        return None
+    return rgb
+
+
+def read_pass_frame(job_dir, name, index=0):
+    """ONE frame of a pass (clamped), decoding only that frame.
+
+    Before v0.119.0 the live preview / preset previews decoded EVERY
+    frame of EVERY pass to show frame i -- scrubbing a long job
+    re-read the whole job from disk on each slider move."""
+    import cv2
+    files = _seq_files(job_dir, name)
+    if files:
+        index = max(0, min(int(index), len(files) - 1))
+        return _decode(cv2.imread(files[index], cv2.IMREAD_UNCHANGED))
+    path = _video_path(job_dir, name)
+    if not path:
+        exr = _exr_files(job_dir)
+        if not exr:
+            return None
+        index = max(0, min(int(index), len(exr) - 1))
+        return _read_exr_pass(exr[index], name)
+    cap = cv2.VideoCapture(path)
+    try:
+        index = max(0, int(index))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+        ok, img = cap.read()
+        if not ok or img is None:
+            # Seek unsupported/overshot: walk from the start, keeping
+            # the last good frame (clamp semantics like sequences).
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            last = None
+            for _ in range(index + 1):
+                ok, img = cap.read()
+                if not ok or img is None:
+                    break
+                last = img
+            img = last
+        return _decode(img)
+    finally:
+        cap.release()
+
+
+def iter_pass_frames_indexed(job_dir, name):
+    """Yield (index, frame_or_None, path_or_None) per frame slot.
+
+    A corrupt/unreadable sequence file yields frame=None AT ITS OWN
+    INDEX instead of being silently skipped: skipping shifted every
+    later frame one slot earlier, so source and passes fell out of
+    alignment and the render renumbered without any warning."""
+    import cv2
+    files = _seq_files(job_dir, name)
+    if files:
+        for i, fn in enumerate(files):
+            yield i, _decode(cv2.imread(fn, cv2.IMREAD_UNCHANGED)), fn
+        return
+    path = _video_path(job_dir, name)
+    if not path:
+        for i, fn in enumerate(_exr_files(job_dir)):
+            yield i, _read_exr_pass(fn, name), fn
+        return
+    cap = cv2.VideoCapture(path)
+    try:
+        i = 0
+        while True:
+            ok, img = cap.read()
+            if not ok or img is None:
+                break
+            yield i, _decode(img), path
+            i += 1
+    finally:
+        cap.release()
+
+
+def iter_pass_frames(job_dir, name):
+    """Yield readable pass frames one at a time (bounded memory).
+    Corrupt sequence slots are skipped here; alignment-sensitive
+    callers must use iter_pass_frames_indexed."""
+    for _i, frame, _path in iter_pass_frames_indexed(job_dir, name):
+        if frame is not None:
+            yield frame
+
+
+def _read_pass_frames(job_dir, name):
+    frames = list(iter_pass_frames(job_dir, name))
     return frames or None
 
 
-def relight_job(job_dir, out_dir=None, settings=None, preset=None,
-                progress=None):
-    """Relight every frame of an AMVFX job folder (PNG pass sequences).
+class _HoldLast:
+    """Iterator wrapper: a shorter pass holds its last frame (the old
+    min(i, len-1) semantics) without holding every frame in memory."""
 
-    Writes <out>/relit/frame_%04d.png (+ relit.mp4 for sequences) and
-    relight_settings.json so the exact look is reproducible / shareable
-    between the app and the After Effects panels.
+    def __init__(self, job_dir, name):
+        self.name = name
+        self._it = iter_pass_frames_indexed(job_dir, name)
+        self.last = None
+        self.exhausted = False
+        self.corrupt = []  # [(index, path)] unreadable slots held over
+
+    def frame(self):
+        if not self.exhausted:
+            try:
+                index, frame, path = next(self._it)
+            except StopIteration:
+                self.exhausted = True
+            else:
+                if frame is None:
+                    self.corrupt.append((index, path, self.last is not None))
+                else:
+                    self.last = frame
+        return self.last
+
+
+_RELIT_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
+
+
+def relight_job(job_dir, out_dir=None, settings=None, preset=None,
+                progress=None, output_mode="sequence",
+                cancel_event=None, image_format="png",
+                video_container="mp4", video_codec="h264",
+                video_crf=18):
+    """Relight every frame of an AMVFX job folder, streaming.
+
+    Exclusive primary output (same rule as Generate): output_mode
+    "sequence" writes <out>/relit/frame_%04d.<ext> only (PNG/JPEG/
+    16-bit TIFF via image_format); "video" writes
+    <out>/relit.<container> only (temp frames are removed, never
+    left as a second export), encoded with the same container/codec
+    matrix + CRF rules as Generate's Output Module -- ProRes MOV for
+    an editing intermediate, VP9 WebM, H.264/H.265 MP4/MOV/MKV.
+    Invalid combinations are refused before any frame renders or
+    the previous render is touched. A single-frame job forces
+    sequence. Before
+    v0.119.0 both were written, at a hardcoded 24 fps regardless of
+    the job's real fps, with every pass frame held in memory.
+    Writes relight_settings.json so the look is reproducible.
+
+    The render is published atomically: frames (and the encoded
+    video) are built in a temp folder inside out_dir and only moved
+    over the previous render once every frame succeeded. Before
+    this, a cancelled/failed sequence render overwrote the first
+    frames of the previous good render in place, leaving a mixed
+    old/new sequence that relight_settings.json still described as
+    the old look, and a failed video encode truncated relit.mp4.
     """
-    from . import io_utils
+    import shutil
+    import tempfile
+
+    from . import io_utils, output_module
+    # Output Module validation first: an impossible container/codec
+    # pair (or a bool/huge CRF from an API body) must fail before
+    # rendering, not inside ffmpeg after every frame is relit.
+    image_format = str(image_format or "png").lower()
+    if image_format not in output_module.IMAGE_SPECS:
+        raise ValueError(
+            f"image_format must be one of "
+            f"{tuple(output_module.IMAGE_SPECS)}, got {image_format!r}")
+    video_container, video_codec = output_module.validate_video_combo(
+        video_container, video_codec)
+    if isinstance(video_crf, bool) or not isinstance(video_crf, int) \
+            or not 0 <= video_crf <= 51:
+        raise ValueError(
+            f"video_crf must be an integer in [0, 51], "
+            f"got {video_crf!r}")
+    seq_ext = output_module.IMAGE_SPECS[image_format]["ext"]
+    mode = str(output_mode or "sequence").lower()
+    if mode not in ("sequence", "video"):
+        raise ValueError(
+            f"relight output_mode must be 'sequence' or 'video', "
+            f"got {output_mode!r}")
     if preset and settings is None:
         settings = preset_settings(preset)
     settings = settings or RelightSettings()
     out_dir = out_dir or job_dir
-    source_frames = _read_pass_frames(job_dir, "source")
-    if not source_frames:
+    count = pass_frame_count(job_dir, "source")
+    if not count and read_pass_frame(job_dir, "source", 0) is None:
+        if _exr_files(job_dir) and not io_utils.has_exr():
+            raise RuntimeError(
+                f"{job_dir} is a multi-layer EXR job but the OpenEXR "
+                "package is not available - install OpenEXR (Models "
+                "tab / pip install OpenEXR), then relight again")
         raise RuntimeError(
-            f"no source/frame_*.png in {job_dir} - generate passes first")
-    pass_frames = {}
-    for name in PASS_NAMES:
-        if name == "source":
-            continue
-        frames = _read_pass_frames(job_dir, name)
-        if frames:
-            pass_frames[name] = frames
+            f"no source sequence, source video or multi-layer EXR "
+            f"in {job_dir} - generate passes first")
+    warnings = []
+    if mode == "sequence" and image_format == "jpeg":
+        warnings.append(
+            "JPEG sequence is lossy 8-bit with no alpha: fine for "
+            "previews, use PNG or 16-bit TIFF for compositing")
+    if mode == "video" and video_codec == "prores":
+        warnings.append(
+            "ProRes quality is fixed by profile; the CRF setting "
+            "does not apply")
+    if mode == "video" and count == 1:
+        mode = "sequence"
+        warnings.append("single-frame job: video output forced to "
+                        "image sequence")
+    fps = job_fps(job_dir)
+    os.makedirs(out_dir, exist_ok=True)
     relit_dir = os.path.join(out_dir, "relit")
-    os.makedirs(relit_dir, exist_ok=True)
+    video_path = os.path.join(out_dir, f"relit.{video_container}")
+    previous_output = (
+        any(os.path.isfile(os.path.join(out_dir, "relit" + ext))
+            for ext in _RELIT_VIDEO_EXTS)
+        or (os.path.isdir(relit_dir) and any(
+            fn.startswith("frame_") and fn.lower().endswith(_SEQ_EXTS)
+            for fn in os.listdir(relit_dir))))
+    # Always render into a temp folder; publish on success only, so
+    # cancel/failure leaves the previous render byte-identical.
+    tmp_dir = tempfile.mkdtemp(prefix=".relit_tmp_", dir=out_dir)
+    work_dir = tmp_dir
+    pass_counts = {name: pass_frame_count(job_dir, name)
+                   for name in PASS_NAMES if name != "source"}
+    passes = {name: _HoldLast(job_dir, name)
+              for name, n in pass_counts.items() if n}
+    if count:
+        for name, n in pass_counts.items():
+            if n and n < count:
+                warnings.append(
+                    f"{name} pass has {n} frame(s) vs {count} source "
+                    f"frame(s): its last frame is held for the rest")
+            elif n > count:
+                warnings.append(
+                    f"{name} pass has {n} frame(s) vs {count} source "
+                    f"frame(s): extra frames are ignored")
+    corrupt = []
     used = derived = None
-    for i, src in enumerate(source_frames):
-        frame_passes = {}
-        for name, frames in pass_frames.items():
-            arr = frames[min(i, len(frames) - 1)]
-            if arr.shape[:2] != src.shape[:2]:
-                import cv2
-                arr = cv2.resize(arr, (src.shape[1], src.shape[0]))
-            frame_passes[name] = arr
-        frame_settings = interpolated_settings(
-            settings, i / (len(source_frames) - 1)
-            if len(source_frames) > 1 else 0.0)
-        img, comp = relight_frame(src, frame_passes, frame_settings,
-                                   return_components=True)
-        used, derived = comp["used_passes"], comp["derived"]
-        io_utils.save_png(os.path.join(relit_dir, f"frame_{i:04d}.png"), img)
-        if progress:
-            progress(f"Relighting frame {i + 1}/{len(source_frames)}",
-                     (i + 1) / len(source_frames))
-    mp4 = None
-    if len(source_frames) > 1:
-        target = os.path.join(out_dir, "relit.mp4")
-        if io_utils.encode_mp4(relit_dir, target, 24.0):
-            mp4 = target
+    done = 0
+    try:
+        last_src = None
+        for i, src, src_path in iter_pass_frames_indexed(
+                job_dir, "source"):
+            if src is None:
+                corrupt.append({"pass": "source", "index": i,
+                                "file": src_path})
+                if last_src is None:
+                    raise RuntimeError(
+                        f"source frame {i} is unreadable/corrupt "
+                        f"({src_path}) and no earlier frame can be "
+                        "held - re-generate or remove that file, "
+                        "then relight again")
+                warnings.append(
+                    f"source frame {i} unreadable "
+                    f"({os.path.basename(src_path or '')}): previous "
+                    "frame held so passes stay aligned")
+                src = last_src
+            else:
+                last_src = src
+            if cancel_event is not None and cancel_event.is_set():
+                from .pipeline import CancelledError
+                raise CancelledError(
+                    f"relight cancelled at frame {i + 1}")
+            frame_passes = {}
+            for name, holder in passes.items():
+                arr = holder.frame()
+                if arr is None:
+                    continue
+                if arr.shape[:2] != src.shape[:2]:
+                    import cv2
+                    arr = cv2.resize(arr, (src.shape[1], src.shape[0]))
+                frame_passes[name] = arr
+            total = count or (i + 1)
+            frame_settings = interpolated_settings(
+                settings, i / (total - 1) if total > 1 else 0.0)
+            img, comp = relight_frame(src, frame_passes, frame_settings,
+                                      return_components=True)
+            used, derived = comp["used_passes"], comp["derived"]
+            if mode == "video":
+                # Temp frames for the encoder are always PNG; they
+                # are never presented as a second exported sequence.
+                io_utils.save_png(
+                    os.path.join(work_dir, f"frame_{i:04d}.png"), img)
+            else:
+                io_utils.save_image(
+                    os.path.join(work_dir, f"frame_{i:04d}{seq_ext}"),
+                    img, fmt=image_format)
+            done = i + 1
+            if progress:
+                progress(f"Relighting frame {done}/{count or done}",
+                         done / count if count else None)
+        for name, holder in passes.items():
+            for index, path, held in holder.corrupt:
+                corrupt.append({"pass": name, "index": index,
+                                "file": path})
+                warnings.append(
+                    f"{name} frame {index} unreadable "
+                    f"({os.path.basename(path or '')}): "
+                    + ("previous frame held" if held else
+                       "no earlier frame to hold, pass derived "
+                       "for that frame"))
+        if not done:
+            raise RuntimeError(
+                f"no readable source frames in {job_dir}")
+        if mode == "video":
+            tmp_video = os.path.join(
+                work_dir, f"relit.{video_container}")
+            if not io_utils.encode_video(
+                    work_dir, tmp_video, fps,
+                    container=video_container, codec=video_codec,
+                    crf=video_crf):
+                raise RuntimeError(
+                    "relight video encode failed: "
+                    f"{io_utils.last_encode_error()} - the previous "
+                    "render was left untouched; retry as sequence")
+            # Publish, then exclusive: drop a previous sequence
+            # render's frames and any previous relit movie in a
+            # different container.
+            os.replace(tmp_video, video_path)
+            for ext in _RELIT_VIDEO_EXTS:
+                other = os.path.join(out_dir, "relit" + ext)
+                if other != video_path and os.path.isfile(other):
+                    os.remove(other)
+            if os.path.isdir(relit_dir):
+                for fn in os.listdir(relit_dir):
+                    if fn.startswith("frame_") and \
+                            fn.lower().endswith(_SEQ_EXTS):
+                        os.remove(os.path.join(relit_dir, fn))
+        else:
+            # Publish the finished sequence over the previous one,
+            # then exclusive + no stale tail: remove frame files
+            # this render did not produce (any sequence extension)
+            # and a previous video render. Non-frame files the user
+            # keeps in relit/ are untouched.
+            os.makedirs(relit_dir, exist_ok=True)
+            published = set()
+            for i in range(done):
+                fn = f"frame_{i:04d}{seq_ext}"
+                os.replace(os.path.join(work_dir, fn),
+                           os.path.join(relit_dir, fn))
+                published.add(fn)
+            for fn in os.listdir(relit_dir):
+                if fn.startswith("frame_") and \
+                        fn.lower().endswith(_SEQ_EXTS) and \
+                        fn not in published:
+                    os.remove(os.path.join(relit_dir, fn))
+            for ext in _RELIT_VIDEO_EXTS:
+                stale = os.path.join(out_dir, "relit" + ext)
+                if os.path.isfile(stale):
+                    os.remove(stale)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     record = {"preset": preset, "settings": settings.to_dict(),
               "animated": bool(clean_animation(settings.animation)),
               "used_passes": used, "derived": derived,
-              "frames": len(source_frames), "relit_dir": relit_dir,
-              "first_frame": os.path.join(relit_dir, "frame_0000.png"),
-              "relit_mp4": mp4}
-    with open(os.path.join(out_dir, "relight_settings.json"), "w") as f:
-        json.dump(record, f, indent=2)
+              "frames": done, "fps": fps, "output_mode": mode,
+              "image_format": image_format,
+              "video_container": video_container,
+              "video_codec": video_codec, "video_crf": video_crf,
+              "output_published": True,
+              "previous_output_replaced": previous_output,
+              "warnings": warnings,
+              "integrity": {
+                  "input_format": job_input_format(job_dir),
+                  "source_frames": count,
+                  "pass_frame_counts": pass_counts,
+                  "corrupt_frames": corrupt},
+              "relit_dir": relit_dir if mode == "sequence" else None,
+              "first_frame": (os.path.join(
+                                  relit_dir, f"frame_0000{seq_ext}")
+                              if mode == "sequence" else None),
+              "relit_video": video_path if mode == "video" else None,
+              "relit_mp4": (video_path if mode == "video"
+                            and video_container == "mp4" else None)}
+    # Atomic settings write too: a crash mid-dump must not leave a
+    # truncated relight_settings.json describing neither render.
+    fd, tmp_settings = tempfile.mkstemp(
+        prefix=".relight_settings_", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(record, f, indent=2)
+        os.replace(tmp_settings,
+                   os.path.join(out_dir, "relight_settings.json"))
+    except BaseException:
+        if os.path.exists(tmp_settings):
+            os.remove(tmp_settings)
+        raise
     return record
 
-
 def apply_overrides(settings, overrides):
-    """Apply 'key.intensity=2' / 'cel_steps=3' style overrides in place."""
+    """Apply 'key.intensity=2' / 'cel_steps=3' style overrides in place.
+
+    Values go through the same cleaning/range-clamping as imported
+    settings JSON (a raw setattr let --set depth_gamma=-1 crash the
+    render and --set key.intensity=1e308 write NaN pixels); every
+    clamp is recorded in settings.adjustments.
+    """
     for item in overrides or []:
         if "=" not in item:
             raise ValueError(f"override needs name=value, got {item!r}")
@@ -845,18 +1434,28 @@ def apply_overrides(settings, overrides):
             value = raw
         if len(parts) == 2:
             light = settings.light(parts[0])
-            if parts[1] not in Light.__dataclass_fields__:
+            if parts[1] not in Light.__dataclass_fields__ \
+                    or parts[1] == "name":
                 raise ValueError(f"unknown light setting {path!r}")
-            setattr(light, parts[1], value)
-        elif len(parts) == 1 and parts[0] in RelightSettings.__dataclass_fields__:
-            setattr(settings, parts[0], value)
+            setattr(light, parts[1], _clean_light_field(
+                parts[1], value, getattr(light, parts[1]),
+                settings.adjustments, label=path.strip()))
+        elif len(parts) == 1 and parts[0] == "animation":
+            settings.animation = clean_animation(
+                value, settings.adjustments)
+        elif len(parts) == 1 and parts[0] in \
+                RelightSettings.__dataclass_fields__ \
+                and parts[0] not in ("lights", "adjustments"):
+            setattr(settings, parts[0], _clean_setting(
+                parts[0], value, getattr(settings, parts[0]),
+                settings.adjustments))
         else:
             raise ValueError(f"unknown relight setting {path!r}")
     return settings
 
 
 def preset_previews(job_dir, out_dir=None, max_width=384,
-                    progress=None):
+                    progress=None, cancel_event=None):
     """Render EVERY preset on frame 1 of the user's own clip/job.
 
     This is what the preset picker shows: not stock example images,
@@ -866,18 +1465,20 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
     """
     from . import io_utils
     out_dir = out_dir or job_dir
-    source = _read_pass_frames(job_dir, "source")
-    if not source:
+    source = read_pass_frame(job_dir, "source", 0)
+    if source is None:
         raise RuntimeError(
-            f"no source/frame_*.png in {job_dir} - generate passes first")
+            f"no readable source pass in {job_dir} - generate "
+            "passes first (sequence, video or multi-layer EXR "
+            "output mode), or repair the job's source frames")
     passes = {}
     for name in PASS_NAMES:
         if name == "source":
             continue
-        frames = _read_pass_frames(job_dir, name)
-        if frames:
-            passes[name] = frames[0]
-    src = source[0]
+        frame = read_pass_frame(job_dir, name, 0)
+        if frame is not None:
+            passes[name] = frame
+    src = source
     for name, arr in list(passes.items()):
         if arr.shape[:2] != src.shape[:2]:
             import cv2
@@ -887,15 +1488,20 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
     results = []
     names = preset_names()
     for i, name in enumerate(names):
+        if cancel_event is not None and cancel_event.is_set():
+            from .pipeline import CancelledError
+            raise CancelledError(
+                f"preset previews cancelled before preview "
+                f"{i + 1}/{len(names)}")
         if progress:
             progress(f"Preset preview {i + 1}/{len(names)}: "
                      f"{preset_label(name)}", (i) / len(names))
         img = relight_frame(src, passes, preset_settings(name))
         if max_width and img.shape[1] > max_width:
             import cv2
-            scale = max_width / img.shape[1]
-            img = cv2.resize(img, (max_width,
-                                   max(1, int(img.shape[0] * scale))))
+            from . import io_utils
+            img = cv2.resize(img, io_utils.scaled_dimensions(
+                img.shape[1], img.shape[0], max_width))
         path = os.path.join(preview_dir, f"{name}.png")
         io_utils.save_png(path, img)
         results.append({"preset": name, "label": preset_label(name),

@@ -61,7 +61,7 @@ def test_generate_rejects_empty_and_mismatched_frames():
 def _fake_video_job(monkeypatch, tmp_path, encode_ok=True, **run_kwargs):
     frames = [_frame(), _frame()]
     monkeypatch.setattr(io_utils, "extract_frames",
-                        lambda *a: (frames, 24.0))
+                        lambda *a, **kw: (frames, 24.0))
     monkeypatch.setattr(io_utils, "has_exr", lambda: False)
     encoded = []
 
@@ -77,7 +77,16 @@ def _fake_video_job(monkeypatch, tmp_path, encode_ok=True, **run_kwargs):
 
     monkeypatch.setattr(io_utils, "encode_video", fake_encode)
     out = str(tmp_path / "out")
-    manifest = pipeline.run("clip.mp4", out, passes=["source"],
+    # v0.116.0 preflight probes the input file, so it must really
+    # exist and decode even though frame extraction is mocked.
+    import cv2
+    clip = str(tmp_path / "clip.mp4")
+    writer = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"),
+                             24.0, (8, 8))
+    assert writer.isOpened()
+    writer.write(np.zeros((8, 8, 3), np.uint8))
+    writer.release()
+    manifest = pipeline.run(clip, out, passes=["source"],
                             **run_kwargs)
     return manifest, out, encoded
 
@@ -99,13 +108,16 @@ def test_video_export_without_png_sequences_still_encodes(
 
 
 def test_failed_encode_is_not_recorded_as_success(monkeypatch, tmp_path):
+    # v0.139.0: a failed primary encode is an error, not a manifest
+    # claiming a finished job with zero video files.
     warnings = []
-    manifest, _out, _enc = _fake_video_job(
-        monkeypatch, tmp_path, encode_ok=False, progress=warnings.append)
-    assert manifest["exports"]["video_per_pass"] is False
-    assert manifest["exports"]["mp4_per_pass"] is False
-    assert manifest["exports"]["video_files"] == []
+    with pytest.raises(RuntimeError, match="video encode failed"):
+        _fake_video_job(
+            monkeypatch, tmp_path, encode_ok=False,
+            progress=warnings.append, output_mode="video")
     assert any("could not encode" in w for w in warnings)
+    assert not os.path.exists(
+        os.path.join(str(tmp_path / "out"), "manifest.json"))
 
 
 @pytest.mark.parametrize("kwargs,match", [

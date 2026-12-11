@@ -99,30 +99,85 @@ function amvfxSelectedSourceJson(json) {
 var AMVFX_PASSES = ["source", "alpha", "depth", "normal", "basecolor",
                     "roughness", "metallic", "specular", "ao"];
 
-function amvfxSortedPngs(dir) {
-    var files = dir.getFiles("*.png") || [];
-    files.sort(function (a, b) {
+/* Output Module modes (v0.117+): a job is ONE of image sequence
+ * (png/jpg/tif), per-pass video (mp4/mov/webm/mkv) or multi-layer
+ * EXR. Import must read manifest.json and accept every mode — the
+ * old PNG-or-.mp4 scan imported nothing from a ProRes .mov, VP9
+ * .webm, JPEG/TIFF-sequence or EXR job. Filesystem scan stays as
+ * the fallback for pre-manifest jobs. */
+var AMVFX_SEQ_EXTS = ["png", "jpg", "jpeg", "tif", "tiff", "exr"];
+var AMVFX_VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+function amvfxSortedFiles(dir, exts) {
+    var out = [];
+    for (var i = 0; i < exts.length; i++) {
+        var files = dir.getFiles("*." + exts[i]) || [];
+        for (var j = 0; j < files.length; j++)
+            if (files[j] instanceof File) out.push(files[j]);
+    }
+    out.sort(function (a, b) {
         return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
     });
-    return files;
+    return out;
 }
-function amvfxImportPassItem(jobDir, name) {
-    var dir = new Folder(jobDir + "/" + name);
-    var f = null, seq = false;
-    if (dir.exists) {
-        var files = amvfxSortedPngs(dir);
-        if (files.length) { f = files[0]; seq = files.length > 1; }
-    }
-    if (!f) {
-        var mp4 = new File(jobDir + "/" + name + ".mp4");
-        if (mp4.exists) f = mp4;
-    }
-    if (!f) return null;
+function amvfxSortedPngs(dir) { return amvfxSortedFiles(dir, ["png"]); }
+function amvfxReadManifest(jobDir) {
+    try {
+        var f = new File(jobDir + "/manifest.json");
+        if (!f.exists) return null;
+        f.encoding = "UTF-8";
+        if (!f.open("r")) return null;
+        var text = f.read(); f.close();
+        return amvfxParse(text);
+    } catch (e) { return null; }
+}
+function amvfxConformFps(item, manifest) {
+    /* AE conforms image sequences to a default fps (often 30),
+     * silently retiming a 24 fps job; the manifest fps is truth. */
+    try {
+        var fps = manifest && parseFloat(manifest.fps);
+        if (fps > 0 && item.mainSource)
+            item.mainSource.conformFrameRate = fps;
+    } catch (e) {}
+}
+function amvfxImportFile(f, seq, itemName, manifest) {
     var io = new ImportOptions(f);
     if (seq) io.sequence = true;
     var item = app.project.importFile(io);
-    item.name = "AMVFX_" + name;
+    item.name = itemName;
+    if (seq) amvfxConformFps(item, manifest);
     return item;
+}
+function amvfxImportPassItem(jobDir, name, manifest) {
+    var exports_ = (manifest && manifest.exports) || {};
+    var i, f;
+    /* Manifest-declared per-pass movie first (video mode): the exact
+     * container the Output Module wrote, never a stale .mp4. */
+    var declared = exports_.video_files || [];
+    for (i = 0; i < declared.length; i++) {
+        if (String(declared[i]).indexOf(name + ".") === 0) {
+            f = new File(jobDir + "/" + declared[i]);
+            if (f.exists)
+                return amvfxImportFile(f, false, "AMVFX_" + name, manifest);
+        }
+    }
+    var dir = new Folder(jobDir + "/" + name);
+    if (dir.exists) {
+        /* Prefer the manifest's declared image format so stale frames
+         * of another format never mix into the sequence. */
+        var fmt = {png: "png", jpeg: "jpg", tiff: "tif"}[
+            String(exports_.image_format || "").toLowerCase()];
+        var files = fmt ? amvfxSortedFiles(dir, [fmt]) : [];
+        if (!files.length) files = amvfxSortedFiles(dir, AMVFX_SEQ_EXTS);
+        if (files.length)
+            return amvfxImportFile(files[0], files.length > 1,
+                                   "AMVFX_" + name, manifest);
+    }
+    for (i = 0; i < AMVFX_VID_EXTS.length; i++) {
+        f = new File(jobDir + "/" + name + "." + AMVFX_VID_EXTS[i]);
+        if (f.exists)
+            return amvfxImportFile(f, false, "AMVFX_" + name, manifest);
+    }
+    return null;
 }
 function amvfxCompNameFromJob(jobDir) {
     var base = String(jobDir || "").replace(/[\\\/]+$/, "")
@@ -135,10 +190,11 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
     var folder = new Folder(jobDir);
     if (!folder.exists)
         throw new Error("Passes folder does not exist: " + jobDir);
+    var manifest = amvfxReadManifest(jobDir);
     var items = [], first = null, missing = [];
     for (var i = 0; i < AMVFX_PASSES.length; i++) {
         var item = null;
-        try { item = amvfxImportPassItem(jobDir, AMVFX_PASSES[i]); }
+        try { item = amvfxImportPassItem(jobDir, AMVFX_PASSES[i], manifest); }
         catch (e) {
             throw new Error("Importing pass '" + AMVFX_PASSES[i] +
                             "' failed: " + e.toString());
@@ -146,15 +202,32 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
         if (item) { items.push(item); if (!first) first = item; }
         else missing.push(AMVFX_PASSES[i]);
     }
+    /* EXR primary/companion: import the multi-layer sequence too —
+     * an EXR-mode job has no per-pass folders at all. */
+    var exrDir = new Folder(jobDir + "/exr");
+    if (exrDir.exists) {
+        var exrs = amvfxSortedFiles(exrDir, ["exr"]);
+        if (exrs.length) {
+            var exrItem = amvfxImportFile(exrs[0], exrs.length > 1,
+                                          "AMVFX_multilayer_EXR", manifest);
+            items.push(exrItem);
+            if (!first) first = exrItem;
+        }
+    }
     if (!first)
         throw new Error("No pass files found in " + jobDir +
-            " (looked for source/ alpha/ depth/ … PNG sequences and " +
-            "per-pass .mp4 files). Generate passes first.");
+            " (looked for source/ alpha/ depth/ … image sequences, " +
+            "per-pass movies .mp4/.mov/.webm/.mkv and exr/). " +
+            "Generate passes first.");
+    var fps = (manifest && parseFloat(manifest.fps) > 0)
+        ? parseFloat(manifest.fps) : (first.frameRate || 30);
+    var duration = Math.max(first.duration || 0, 0);
+    if (manifest && manifest.frames > 0)
+        duration = Math.max(duration, manifest.frames / fps);
     var comp = app.project.items.addComp(
         amvfxCompNameFromJob(jobDir) + (compSuffix || ""),
         first.width || 1920, first.height || 1080,
-        first.pixelAspect || 1, Math.max(first.duration || 0, 1),
-        first.frameRate || 30);
+        first.pixelAspect || 1, Math.max(duration, 1 / fps), fps);
     for (var j = items.length - 1; j >= 0; j--) comp.layers.add(items[j]);
     comp.openInViewer();
     return comp;
@@ -227,18 +300,30 @@ function amvfxImportRelightJson(json) {
 function amvfxImportRelitJson(json) {
     try {
         var arg = amvfxParse(json);
+        /* Relight output is exclusive too: relit/ sequence OR
+         * relit.<container> (video mode) — accept whichever was
+         * rendered, in any container the Output Module writes. */
         var dir = new Folder(arg.jobDir + "/relit");
-        if (!dir.exists)
-            return "ERROR:No relit/ folder in " + arg.jobDir +
+        var files = dir.exists
+            ? amvfxSortedFiles(dir, AMVFX_SEQ_EXTS) : [];
+        var movie = null;
+        var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
+                         "/relit.webm"];
+        for (var ri = 0; ri < relitExts.length; ri++) {
+            var cand = new File(arg.jobDir + relitExts[ri]);
+            if (cand.exists) { movie = cand; break; }
+        }
+        if (!files.length && !movie)
+            return "ERROR:No relit/ sequence or relit.mp4/.mov/" +
+                   ".mkv/.webm in " + arg.jobDir +
                    " — render the relight first.";
-        var files = amvfxSortedPngs(dir);
-        if (!files.length) return "ERROR:relit/ contains no frames.";
         app.beginUndoGroup("AMVFX: import relit");
         try {
-            var io = new ImportOptions(files[0]);
-            if (files.length > 1) io.sequence = true;
-            var item = app.project.importFile(io);
-            item.name = "AMVFX_relit";
+            var item = files.length
+                ? amvfxImportFile(files[0], files.length > 1,
+                                  "AMVFX_relit",
+                                  amvfxReadManifest(arg.jobDir))
+                : amvfxImportFile(movie, false, "AMVFX_relit", null);
             var comp = app.project.activeItem;
             if (!(comp instanceof CompItem))
                 comp = amvfxBuildPassComp(arg.jobDir, "_Relight");
@@ -362,10 +447,52 @@ function amvfxExpand(p) {
         return Folder("~").fsName + p.slice(1);
     return p;
 }
+
+/* Windows-safe default job-folder name, mirroring amvfx/naming.py:
+ * raw "<stem>_amvfx" made uncreatable folders for long stems
+ * (>255 component), illegal chars and whitespace/dot stems.
+ * Sanitised/truncated names carry an FNV-1a hash of the original so
+ * distinct clips never merge; safe names pass through unchanged. */
+function amvfxHash8(text) {
+  var utf8 = unescape(encodeURIComponent(text)), h = 0x811c9dc5, i;
+  for (i = 0; i < utf8.length; i++) {
+    h ^= utf8.charCodeAt(i);
+    /* 32-bit multiply without Math.imul (ExtendScript is ES3) and
+     * without float precision loss past 2^53. */
+    var lo = (h & 0xffff) * 0x01000193;
+    var hi = ((h >>> 16) * 0x01000193 & 0xffff) << 16;
+    h = (lo + hi) >>> 0;
+  }
+  var hex = h.toString(16);
+  while (hex.length < 8) hex = "0" + hex;
+  return hex;
+}
+function amvfxUtf8Len(text) {
+  return unescape(encodeURIComponent(text)).length;
+}
+function amvfxSafeJobName(stem) {
+  var original = String(stem) + "_amvfx";
+  try { original = original.normalize("NFC"); } catch (e) {}
+  var core = original.slice(0, original.length - 6)
+    .replace(/[<>:"\/\\|?*\u0000-\u001f\u007f]/g, "_")
+    .replace(/^[ .]+/, "").replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  var candidate = core + "_amvfx";
+  if (candidate === original && candidate.length <= 200 &&
+      amvfxUtf8Len(candidate) <= 200) return candidate;
+  var tag = "-" + amvfxHash8(original);
+  while (core.length && (core.length + tag.length + 6 > 200 ||
+         amvfxUtf8Len(core) + tag.length + 6 > 200))
+    core = core.slice(0, core.length - 1).replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  return core + tag + "_amvfx";
+}
 function amvfxOutFolder(srcPath) {
     var src = new File(srcPath);
-    var base = src.name.replace(/\.[^\.]+$/, "");
-    return new Folder(src.parent.fsName + "/" + base + "_amvfx");
+    var name = src.name;  // ExtendScript File.name is URI-encoded
+    try { name = decodeURI(name); } catch (e) {}
+    var base = name.replace(/\.[^\.]+$/, "");
+    return new Folder(src.parent.fsName + "/" + amvfxSafeJobName(base));
 }
 function amvfxRunEngine(amvfxDir, py, run) {
     var isWin = ($.os.indexOf("Windows") !== -1);

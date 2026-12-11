@@ -10,7 +10,25 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
      "'": "&#39;" }[c]));
 let state = { settings: {}, presets: [], custom_presets: [], extensions: [] };
 let apiPort = null;
+let apiToken = null;
 let countdownTimer = null;
+let appliedLastJobDir = "";
+let customLookNames = [];
+// Saving/importing over an existing custom preset/look replaces a
+// kept-forever item (case-insensitive, whitespace-cleaned like the
+// backend). Confirm by the stored name first, never silently.
+function existingCustomName(names, name) {
+  const norm = (v) => String(v ?? "").trim().replace(/\s+/g, " ")
+    .toLowerCase();
+  const target = norm(name);
+  if (!target) return null;
+  return (names || []).find((n) => norm(n) === target) || null;
+}
+function confirmReplaceCustom(kind, existing) {
+  return confirm(`Replace your existing custom ${kind} ` +
+    `“${existing}”? The saved ${kind} will be overwritten — ` +
+    "export it first if you want to keep a copy.");
+}
 
 async function api(method, route, body) {
   if (window.amvfx) return window.amvfx.api(method, route, body);
@@ -43,6 +61,10 @@ async function runJobInner(kind, body, barId) {
   const pct = bar.querySelector(".progress-pct");
   bar.hidden = false;
   bar.classList.remove("done", "error");
+  // A finished job hides its bar after a delay; if the next job on
+  // this bar starts inside that delay, the old timer must not hide
+  // the new job's progress (and Cancel button) with it.
+  const jobSeq = (bar._jobSeq = (bar._jobSeq || 0) + 1);
   const set = (percent, text) => {
     fill.style.width = percent + "%";
     pct.textContent = percent + "%";
@@ -57,24 +79,78 @@ async function runJobInner(kind, body, barId) {
     bar.classList.add("error");
     throw new Error((started && started.error) || "job did not start");
   }
+  // Cancel button only for kinds the engine can really stop
+  // (started.cancellable): generate/relight stop at the next frame
+  // checkpoint, preset previews between previews, model installs
+  // between checkpoints. Update-apply and model remove/prune must
+  // finish, so they get no button instead of a fake one.
+  let cancelBtn = bar.querySelector(".progress-cancel");
+  if (!cancelBtn) {
+    cancelBtn = document.createElement("button");
+    cancelBtn.className = "progress-cancel";
+    cancelBtn.type = "button";
+    bar.appendChild(cancelBtn);
+  }
+  let cancelling = false;
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.setAttribute("aria-label", "Cancel " + kind + " job");
+  cancelBtn.hidden = !started.cancellable;
+  cancelBtn.disabled = false;
+  cancelBtn.onclick = async () => {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = "Cancelling…";
+    set(jobPercent, "Cancelling — stops at the next checkpoint…");
+    let r = null;
+    try { r = await api("POST", "/api/job/cancel",
+                        { id: started.job_id }); }
+    catch (e) { /* handled below: never claim a cancel that failed */ }
+    if (!r || r.error || !r.cancelling) {
+      // The engine refused (already finished / not cancellable) or
+      // the request never landed: say so and let the user retry
+      // instead of sitting on "Cancelling…" while the job runs on.
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "Cancel";
+      set(jobPercent, "Cancel not accepted — "
+          + ((r && (r.reason || r.error))
+             || "could not reach the engine")
+          + "; the job is still running");
+      return;
+    }
+    cancelling = true;
+  };
+  let jobPercent = 2;
+  const hideCancel = () => { cancelBtn.hidden = true; };
   let pollFails = 0;
   for (;;) {
     await new Promise((r) => setTimeout(r, 350));
     let job;
     try { job = await api("GET", "/api/job?id=" + started.job_id); pollFails = 0; }
     catch (e) {
-      if (++pollFails >= 20) { bar.classList.add("error");
+      if (++pollFails >= 20) { hideCancel(); bar.classList.add("error");
         throw new Error("lost contact with the AMVFX engine"); }
       continue;
     }
-    if (job.error && !job.status) { bar.classList.add("error"); throw new Error(job.error); }
-    set(job.percent, job.stage);
+    if (job.error && !job.status) { hideCancel(); bar.classList.add("error"); throw new Error(job.error); }
+    jobPercent = job.percent;
+    // Keep the cancelling state visible: the poll used to paint the
+    // job's own stage over "Cancelling…" within 350 ms.
+    if (job.cancel_requested) cancelling = true;
+    set(job.percent, cancelling && job.status === "running"
+        ? "Cancelling — " + (job.stage || "stopping…") : job.stage);
+    if (job.status === "cancelled") {
+      hideCancel();
+      bar.classList.add("error");
+      set(job.percent, job.stage || "Cancelled");
+      throw new Error(job.stage || job.error || "cancelled");
+    }
     if (job.status === "done") {
+      hideCancel();
       bar.classList.add("done"); set(100, "Done");
-      setTimeout(() => { bar.hidden = true; }, 1600);
+      setTimeout(() => { if (bar._jobSeq === jobSeq) bar.hidden = true; }, 1600);
       return job.result;
     }
     if (job.status === "error") {
+      hideCancel();
       bar.classList.add("error");
       throw new Error(job.error || "job failed");
     }
@@ -82,8 +158,13 @@ async function runJobInner(kind, body, barId) {
 }
 async function fileUrl(path) {
   if (!apiPort && window.amvfx) apiPort = await window.amvfx.apiPort();
+  if (!apiToken && window.amvfx && window.amvfx.apiToken)
+    apiToken = await window.amvfx.apiToken();
   const base = apiPort ? `http://127.0.0.1:${apiPort}` : "";
-  return `${base}/file?path=${encodeURIComponent(path)}`;
+  // Media elements cannot set headers, so /file carries the session
+  // token as a query parameter (the engine accepts it only there).
+  const tok = apiToken ? `&token=${encodeURIComponent(apiToken)}` : "";
+  return `${base}/file?path=${encodeURIComponent(path)}${tok}`;
 }
 
 function goto(section) {
@@ -125,8 +206,52 @@ function applySettings(s) {
   $("upd-auto").checked = !!s.auto_update;
   $("upd-interval").value = s.update_interval_hours || 24;
   $("upd-countdown").value = s.update_countdown_seconds ?? 60;
-  if (s.last_job_dir) $("rel-job").value = s.last_job_dir;
+  // applySettings runs on EVERY save, so it must not clobber a
+  // Relight folder the user typed/picked but has not generated
+  // yet: only follow last_job_dir while the field is empty or
+  // still shows the value we last applied.
+  const relJob = $("rel-job");
+  if (s.last_job_dir && (!relJob.value.trim() ||
+      relJob.value === appliedLastJobDir)) {
+    relJob.value = s.last_job_dir;
+    appliedLastJobDir = s.last_job_dir;
+  }
   if (s.profile) $("gen-profile").value = s.profile;
+  // Restore the Output Module choices saved by the last generate /
+  // change: before v0.125.0 they were in settings.json but never
+  // restored, so every launch silently reset to sequence/PNG/MP4.
+  // Guard each select: a value the HTML no longer offers falls
+  // back to the first option instead of leaving the control blank.
+  const restoreSelect = (id, value, fallback) => {
+    const el = $(id);
+    el.value = value || fallback;
+    if (!el.value) el.value = fallback;
+  };
+  // Device/alpha/collision/resume were never persisted: a restored
+  // GPU profile came back with high-quality alpha unchecked (no
+  // change event fires here), silently using the lite alpha model.
+  restoreSelect("gen-device", s.device, "auto");
+  $("gen-alpha-quality").checked = !!s.alpha_quality;
+  restoreSelect("gen-collision", s.collision_policy, "overwrite");
+  $("gen-resume").checked = s.resume !== false;
+  restoreSelect("gen-output-mode", s.output_mode, "sequence");
+  $("gen-exr-companion").checked = !!s.exr_companion;
+  restoreSelect("gen-imgfmt", s.image_format, "png");
+  restoreSelect("gen-container", s.video_container, "mp4");
+  restoreSelect("gen-codec", s.video_codec, "h264");
+  $("gen-crf").value = s.video_crf ?? 18;
+  $("gen-fps").value = s.export_fps ?? 0;
+  // Max width is a standing preference; trim start/end are
+  // per-clip and deliberately never restored from settings.
+  $("gen-max-width").value = s.max_width ?? 0;
+  restoreSelect("rel-output-mode", s.relight_output_mode, "sequence");
+  restoreSelect("rel-imgfmt", s.relight_image_format, "png");
+  restoreSelect("rel-container", s.relight_video_container, "mp4");
+  restoreSelect("rel-codec", s.relight_video_codec, "h264");
+  $("rel-crf").value = s.relight_video_crf ?? 18;
+  if (typeof renderOutputModule === "function") renderOutputModule();
+  if (typeof renderRelightOutputModule === "function")
+    renderRelightOutputModule();
   showHeroMedia(s.hero_media);
 }
 
@@ -139,12 +264,26 @@ async function showHeroMedia(path) {
   else { img.src = url; img.hidden = false; }
 }
 
-async function saveSettings(patch) {
-  const r = await api("POST", "/api/settings", patch);
-  if (!r || !r.settings) throw new Error((r && r.error) || "save failed");
-  state.settings = r.settings;
-  applySettings(state.settings);
-  return state.settings;
+// Saves are serialised in the order the user made them and only
+// the newest reply paints: overlapping saves used to race, and the
+// slower OLDER response ran applySettings last, reverting the
+// Generate/Relight control the user had just set.
+let settingsSaveSeq = 0;
+let settingsSaveChain = Promise.resolve();
+function saveSettings(patch) {
+  const seq = ++settingsSaveSeq;
+  const run = settingsSaveChain.then(async () => {
+    const r = await api("POST", "/api/settings", patch);
+    if (!r || !r.settings)
+      throw new Error((r && r.error) || "save failed");
+    if (seq === settingsSaveSeq) {
+      state.settings = r.settings;
+      applySettings(state.settings);
+    }
+    return r.settings;
+  });
+  settingsSaveChain = run.catch(() => {});
+  return run;
 }
 
 async function renderThumbs(el, previews, onPick) {
@@ -174,10 +313,37 @@ function renderPresets() {
   $("custom-preset-list").innerHTML = state.custom_presets.length
     ? state.custom_presets.map((name) =>
       `<div class="card"><h3>${esc(name)}</h3><p>Your custom preset.</p>
+       <button data-use-custom="${esc(name)}">Use in Relight</button>
+       <button data-duplicate-preset="${esc(name)}"
+         aria-label="Duplicate custom preset ${esc(name)}">Duplicate</button>
        <button data-export-preset="${esc(name)}">Export file</button>
        <button data-del-preset="${esc(name)}">Delete</button></div>`).join("")
     : `<div class="card"><p>No custom presets yet — dial in a look in
        Anime Relight and save it.</p></div>`;
+  // Saved custom presets could only be exported/deleted -- there was
+  // no way to actually apply one.  Same path as a built-in preset.
+  document.querySelectorAll("[data-use-custom]").forEach((b) =>
+    b.addEventListener("click", () => {
+      goto("relight"); renderRelight(b.dataset.useCustom);
+    }));
+  // Duplicate: tweak a variant without overwriting the original.
+  document.querySelectorAll("[data-duplicate-preset]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const presetName = b.dataset.duplicatePreset;
+      b.disabled = true;
+      const r = await api("POST", "/api/custom-preset",
+        { duplicate: presetName }).catch((e) => ({ error: e.message }));
+      if (!r || r.error || !Array.isArray(r.custom_presets)) {
+        b.disabled = false;
+        $("preset-status").textContent = "Duplicate failed: " +
+          ((r && r.error) || "engine returned no preset list");
+        return;
+      }
+      state.custom_presets = r.custom_presets; renderPresets();
+      $("preset-status").textContent =
+        `Duplicated “${presetName}” as “${r.saved}” — ` +
+        "the original is untouched.";
+    }));
   document.querySelectorAll("[data-export-preset]").forEach((b) =>
     b.addEventListener("click", async () => {
       const r = await api("POST", "/api/custom-preset",
@@ -188,9 +354,26 @@ function renderPresets() {
     }));
   document.querySelectorAll("[data-del-preset]").forEach((b) =>
     b.addEventListener("click", async () => {
+      const presetName = b.dataset.delPreset;
+      // One misclick used to destroy a kept-forever preset with no
+      // confirm, and an error response set custom_presets to
+      // undefined so renderPresets threw and broke the list.
+      if (!confirm(`Delete custom preset “${presetName}”? ` +
+          "This cannot be undone — export it first if you want a copy."))
+        return;
+      b.disabled = true;
       const r = await api("POST", "/api/custom-preset",
-        { name: b.dataset.delPreset, delete: true });
+        { name: presetName, delete: true })
+        .catch((e) => ({ error: e.message }));
+      if (!r || r.error || !Array.isArray(r.custom_presets)) {
+        b.disabled = false;
+        $("preset-status").textContent = "Delete failed: " +
+          ((r && r.error) || "engine returned no preset list");
+        return;
+      }
       state.custom_presets = r.custom_presets; renderPresets();
+      $("preset-status").textContent =
+        `Deleted custom preset “${r.deleted || presetName}”.`;
     }));
 }
 
@@ -202,11 +385,22 @@ $("preset-import-file").addEventListener("change", async (e) => {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
+    const existing = existingCustomName(state.custom_presets,
+      data && data.name);
+    if (existing && !confirmReplaceCustom("preset", existing)) {
+      $("preset-status").textContent =
+        `Import cancelled — existing preset “${existing}” kept.`;
+      return;
+    }
     const r = await api("POST", "/api/custom-preset", { import: data });
-    if (!r || r.error) throw new Error((r && r.error) || "import failed");
+    if (!r || r.error || !Array.isArray(r.custom_presets))
+      throw new Error((r && r.error) ||
+        "engine returned no preset list");
     state.custom_presets = r.custom_presets; renderPresets();
-    $("preset-status").textContent =
-      `Imported preset “${data.name}” — kept across updates.`;
+    $("preset-status").textContent = r.replaced
+      ? `Replaced custom preset “${r.replaced}” with the ` +
+        `imported “${r.saved || data.name}” — kept across updates.`
+      : `Imported preset “${r.saved || data.name}” — kept across updates.`;
   } catch (err) {
     $("preset-status").textContent = "Import failed: " + err.message;
   }
@@ -222,26 +416,163 @@ function renderExtensions() {
        ${e.enabled ? "Disable" : "Enable"}</button></div>`).join("");
   document.querySelectorAll("[data-ext]").forEach((b) =>
     b.addEventListener("click", async () => {
+      b.disabled = true;
       const r = await api("POST", "/api/extension/toggle",
-        { id: b.dataset.ext, enabled: b.dataset.on === "1" });
+        { id: b.dataset.ext, enabled: b.dataset.on === "1" })
+        .catch((e) => ({ error: e.message }));
+      if (!r || r.error || !Array.isArray(r.extensions)) {
+        b.disabled = false;
+        alert("Extension toggle failed: " +
+          ((r && r.error) || "engine returned no extension list"));
+        return;
+      }
       state.extensions = r.extensions; renderExtensions();
     }));
 }
 
+// Status refreshes race: the Models Refresh button, the refresh
+// after a model job, and the refresh after a Relight preset save can
+// all be in flight at once, and the slower OLDER response used to
+// overwrite the newer state (stale model counts / preset lists
+// painted over fresh ones). A sequence number drops stale replies,
+// stale failures included; the caller learns whether its refresh
+// was the one applied.
+let statusRefreshSeq = 0;
+let lastStatusRefreshAt = "";
 async function refreshStatus() {
-  const fresh = await api("GET", "/api/status");
+  const seq = ++statusRefreshSeq;
+  let fresh;
+  try {
+    fresh = await api("GET", "/api/status");
+  } catch (e) {
+    if (seq !== statusRefreshSeq) return false;
+    throw e;
+  }
+  if (seq !== statusRefreshSeq) return false;  // newer refresh owns state
   if (!fresh || fresh.error || !fresh.settings)
     throw new Error((fresh && fresh.error) || "engine returned no status");
   state = fresh;
+  lastStatusRefreshAt = new Date().toLocaleTimeString();
   $("version").textContent = "v" + state.version + " · desktop";
   $("home-status").textContent =
     `Engine ready · ${state.extensions.filter((e) => e.enabled).length} ` +
     `extensions enabled · ${state.custom_presets.length} custom presets`;
   applySettings(state.settings);
-  renderPresets(); renderExtensions(); renderModels();
+  renderSettingsNote();
+  renderPresets(); renderExtensions(); renderModels(); renderDeviceHint();
+  renderHistory(state.history);
+  return true;
 }
 
+// ---- recent jobs (Generate history/library) ----
+function renderHistory(entries) {
+  const el = $("gen-history");
+  if (!el) return;
+  const rows = Array.isArray(entries) ? entries : [];
+  if (!rows.length) {
+    el.innerHTML = "<p class=\"hint\">No jobs yet — generate passes " +
+      "and they will be listed here with profile, output mode and folder.</p>";
+    return;
+  }
+  el.innerHTML = rows.map((e, idx) => {
+    const when = String(e.time || "").slice(0, 16).replace("T", " ");
+    const mode = [e.output_mode, e.resumed ? "reused" : ""]
+      .filter(Boolean).join(" · ");
+    const detail = [when, e.profile, mode,
+      e.frames ? e.frames + " frame(s)" : "", e.resolution,
+      Array.isArray(e.passes) ? e.passes.join(", ") : ""]
+      .filter(Boolean).join(" · ");
+    const missing = Array.isArray(e.missing_passes)
+      ? e.missing_passes : [];
+    const avail = e.available
+      ? `<button type="button" data-history-open="${idx}" ` +
+        `aria-label="Open ${esc(e.input || "job")} in Relight">Open in Relight</button> ` +
+        `<button type="button" data-history-stage="${idx}" ` +
+        `aria-label="Open ${esc(e.input || "job")} in Stage and Looks">Open in Stage &amp; Looks</button>` +
+        (e.status === "partial" && missing.length
+          ? ` <span class="pill">missing: ${esc(missing.join(", "))}` +
+            ` — opens degraded</span>` : "")
+      : `<span class="pill">${{
+          folder_missing: "folder missing",
+          manifest_missing: "manifest missing",
+          manifest_corrupt: "manifest corrupt — regenerate the job",
+          passes_missing: "pass files missing" +
+            (missing.length ? `: ${esc(missing.join(", "))}` : ""),
+        }[e.status] || (e.output_exists
+          ? "manifest missing" : "folder missing")}</span>`;
+    return `<div class="card"><h3>${esc(e.input || "job")}</h3>` +
+      `<p>${esc(detail)}</p><p>${esc(e.output || "")}</p>${avail}</div>`;
+  }).join("");
+  el.querySelectorAll("[data-history-open]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const e = rows[Number(b.dataset.historyOpen)];
+      if (!e || !e.output) return;
+      $("rel-job").value = e.output;
+      goto("relight");
+      loadRelightSequence();
+    }));
+  el.querySelectorAll("[data-history-stage]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const e = rows[Number(b.dataset.historyStage)];
+      if (!e || !e.output) return;
+      // Stage accepts a job folder as the character; dispatching
+      // input invalidates any stale composite from the old inputs.
+      $("stage-char").value = e.output;
+      $("stage-char").dispatchEvent(new Event("input"));
+      goto("stage");
+    }));
+}
+let historyClearBusy = false;
+$("gen-history-clear").addEventListener("click", async () => {
+  if (historyClearBusy) return;
+  const jobCount = Array.isArray(state.history) ? state.history.length : 0;
+  if (!jobCount) {
+    $("gen-history-status").textContent = "History is already empty.";
+    return;
+  }
+  if (!confirm(`Clear the ${jobCount} job(s) from history? ` +
+               "The job folders themselves are untouched."))
+    return;
+  historyClearBusy = true;
+  $("gen-history-clear").disabled = true;
+  try {
+    const r = await api("POST", "/api/history/clear", {});
+    if (!r || r.error) {
+      // A failed delete hands back the surviving rows: keep them
+      // on screen instead of claiming a clear that never happened.
+      if (r && Array.isArray(r.history)) {
+        state.history = r.history; renderHistory(r.history);
+      }
+      throw new Error((r && r.error) || "clear failed");
+    }
+    state.history = [];
+    renderHistory([]);
+    $("gen-history-status").textContent = r.already_empty
+      ? "History was already empty."
+      : `History cleared (${r.cleared_count ?? jobCount} job(s) removed; ` +
+        "job folders themselves are untouched).";
+  } catch (e) {
+    $("gen-history-status").textContent = "Error: " + e.message;
+  } finally {
+    historyClearBusy = false;
+    $("gen-history-clear").disabled = false;
+  }
+});
+
 // ---- generate ----
+$("gen-profile").addEventListener("change", () => {
+  // GPU profile installs the 1024 alpha model — use it by default.
+  $("gen-alpha-quality").checked = $("gen-profile").value === "gpu";
+});
+function renderDeviceHint() {
+  const d = state.devices;
+  if (!d) return;
+  const onnx = d.onnx || {}, torch = d.torch || {};
+  $("gen-device-hint").textContent =
+    `Detected: ONNX depth/alpha on ${onnx.provider || "?"} ` +
+    `(${onnx.device || "?"}) · Marigold torch on ${torch.device || "?"}` +
+    (onnx.fallback_reason ? ` — ${onnx.fallback_reason}` : "");
+}
 $("gen-pick").addEventListener("click", async () => {
   if (!window.amvfx) return;
   const picked = await window.amvfx.pickFile();
@@ -250,26 +581,228 @@ $("gen-pick").addEventListener("click", async () => {
     previewChosenClip(picked);
   }
 });
+// ---- output module: exclusive primary, container->codec matrix ----
+const OM_CODECS = { mp4: ["h264", "h265"], mov: ["h264", "h265", "prores"],
+  mkv: ["h264", "h265", "vp9"], webm: ["vp9"] };
+function renderOutputModule() {
+  const mode = $("gen-output-mode").value;
+  document.querySelectorAll("[data-om]").forEach((el) => {
+    el.hidden = el.dataset.om !== mode;
+  });
+  $("gen-exr-companion").disabled = mode === "exr";
+  const container = $("gen-container").value;
+  [...$("gen-codec").options].forEach((o) => {
+    o.disabled = !OM_CODECS[container].includes(o.value);
+  });
+  if (!OM_CODECS[container].includes($("gen-codec").value))
+    $("gen-codec").value = OM_CODECS[container][0];
+  const codec = $("gen-codec").value;
+  $("gen-crf").disabled = codec === "prores";
+  const ext = { png: "png", jpeg: "jpg", tiff: "tif" }[$("gen-imgfmt").value];
+  let files = mode === "sequence" ? `<pass>/frame_0000.${ext} … per pass`
+    : mode === "video" ? `<pass>.${container} per pass (no sequence folders left behind)`
+    : "exr/frame_0000.exr (multi-layer, all passes)";
+  if (mode !== "exr" && $("gen-exr-companion").checked)
+    files += " + exr/frame_0000.exr companion";
+  let warn = "";
+  if (mode === "sequence" && $("gen-imgfmt").value === "jpeg")
+    warn = " JPEG is lossy with no alpha — unsuitable for data passes (depth/normal/alpha); use PNG/TIFF.";
+  if (mode === "video" && codec === "prores")
+    warn = " ProRes quality is fixed by profile; CRF does not apply. No alpha channel — alpha pass is a grayscale movie.";
+  else if (mode === "video")
+    warn = " No alpha channel in this codec — alpha pass is a grayscale movie.";
+  if (mode === "video")
+    warn += " Still images force a sequence; video mode needs a video input.";
+  $("gen-om-hint").textContent = `Will produce: ${files}, manifest.json.${warn}`;
+}
+["gen-output-mode", "gen-exr-companion", "gen-imgfmt", "gen-container",
+ "gen-codec"].forEach((id) =>
+  $(id).addEventListener("change", renderOutputModule));
+renderOutputModule();
+// CRF is a whole number 0-51 in the pipeline/API.  A bare range
+// check let 18.5 through the desktop, settings silently truncated
+// it to 18, and Generate/Relight then failed at the API instead.
+function isWholeCrf(raw) {
+  return raw !== "" && Number.isInteger(Number(raw)) &&
+    Number(raw) >= 0 && Number(raw) <= 51;
+}
+// Trim/max-width fields: empty is NOT 0. Number("") === 0 would
+// silently mean "whole clip / source width" when the user merely
+// cleared the box, so refuse empty/non-integer/out-of-range here
+// and let the backend re-validate the same rules.
+function readGenerateRange() {
+  const fields = [["gen-start", "Trim start", 1000000000],
+    ["gen-end", "Trim end", 1000000000],
+    ["gen-max-width", "Max width", 16384]];
+  const out = {};
+  for (const [id, label, hi] of fields) {
+    const raw = $(id).value;
+    if (raw === "" || !Number.isInteger(Number(raw)) ||
+        Number(raw) < 0 || Number(raw) > hi)
+      return { error: `${label} must be a whole number 0-${hi} ` +
+        `(0 = ${id === "gen-max-width" ? "source width" :
+          id === "gen-end" ? "to the end" : "first frame"}) — ` +
+        "fix it before generating." };
+    out[id] = Number(raw);
+  }
+  if (out["gen-end"] && out["gen-end"] <= out["gen-start"])
+    return { error: `Trim end (${out["gen-end"]}) must be greater ` +
+      `than trim start (${out["gen-start"]}), or 0 for "to the end".` };
+  return { start: out["gen-start"], end: out["gen-end"],
+    maxWidth: out["gen-max-width"] };
+}
+function generateSettingsPatch() {
+  return { profile: $("gen-profile").value,
+    device: $("gen-device").value,
+    alpha_quality: $("gen-alpha-quality").checked,
+    collision_policy: $("gen-collision").value,
+    resume: $("gen-resume").checked,
+    output_mode: $("gen-output-mode").value,
+    exr_companion: $("gen-exr-companion").checked,
+    image_format: $("gen-imgfmt").value,
+    video_container: $("gen-container").value,
+    video_codec: $("gen-codec").value,
+    video_crf: Number($("gen-crf").value),
+    export_fps: Number($("gen-fps").value),
+    max_width: Number($("gen-max-width").value) };
+}
+["gen-profile", "gen-device", "gen-alpha-quality", "gen-collision",
+ "gen-resume", "gen-output-mode", "gen-exr-companion", "gen-imgfmt",
+ "gen-container", "gen-codec", "gen-crf", "gen-fps",
+ "gen-max-width"].forEach((id) =>
+  $(id).addEventListener("change", () => {
+    // Persist immediately (not only on Generate) so closing the
+    // app after dialling in the Output Module keeps the choices.
+    // An empty/out-of-range CRF is not saved: Number("") is 0,
+    // which would silently store lossless.
+    const crf = $("gen-crf").value, fps = $("gen-fps").value;
+    const range = readGenerateRange();
+    if (!isWholeCrf(crf) ||
+        fps === "" || !(Number(fps) >= 0 && Number(fps) <= 240) ||
+        range.error) {
+      $("gen-settings-note").textContent =
+        "Quality (CRF) must be a whole number 0-51, " +
+        "Export FPS 0-240 (fractions like 23.976 are fine) and " +
+        "Max width a whole number 0-16384 — " +
+        "that change was not saved.";
+      return;
+    }
+    saveSettings(generateSettingsPatch()).catch((e) => {
+      $("gen-settings-note").textContent =
+        "Could not save Generate settings: " + e.message;
+    });
+  }));
+function renderSettingsNote() {
+  const s = state.settings || {};
+  const mode = s.output_mode || "sequence";
+  const detail = mode === "video"
+    ? `${(s.video_container || "mp4").toUpperCase()}/` +
+      `${s.video_codec || "h264"} · CRF ${s.video_crf ?? 18} · ` +
+      `FPS ${s.export_fps ? s.export_fps : "source"}`
+    : mode === "exr" ? "multi-layer EXR"
+    : `${(s.image_format || "png").toUpperCase()} sequence`;
+  const warnings = state.settings_warnings || [];
+  $("gen-settings-note").textContent =
+    `Restored Generate settings: ${s.profile || "lite"} profile · ` +
+    `device ${s.device || "auto"} · alpha ` +
+    `${s.alpha_quality ? "high-quality (1024)" : "lite"} · ` +
+    `${mode} · ${detail}` +
+    (s.max_width ? ` · max width ${s.max_width}px` : "") +
+    (s.exr_companion && mode !== "exr" ? " · + EXR companion" : "") +
+    (warnings.length
+      ? `. Settings repaired on load: ${warnings.join("; ")}` : ".");
+}
+// The preset thumbnails under Generate belong to one input. When the
+// input moves on they must go too, or they read as previews of the
+// new clip (and clicking one relights the old job).
+let genResultInput = null;
+function invalidateGenerateResult(nextInput) {
+  if (genResultInput === null) return false;
+  if ((nextInput || "").trim() === genResultInput) return false;
+  genResultInput = null;
+  $("gen-previews").innerHTML = "";
+  return true;
+}
 $("gen-run").addEventListener("click", async () => {
-  $("gen-status").textContent = "Generating passes locally…";
+  // Empty CRF: Number("") === 0 would silently generate lossless.
+  const crfRaw = $("gen-crf").value, fpsRaw = $("gen-fps").value;
+  if (!isWholeCrf(crfRaw)) {
+    $("gen-status").textContent =
+      "Error: Quality (CRF) must be a whole number 0-51 " +
+      "(0 = lossless, 18 is " +
+      "the default) — fix it before generating.";
+    return;
+  }
+  if (fpsRaw === "" || !(Number(fpsRaw) >= 0 && Number(fpsRaw) <= 240)) {
+    $("gen-status").textContent =
+      "Error: Export FPS must be 0-240 (0 = source fps) — " +
+      "fix it before generating.";
+    return;
+  }
+  const range = readGenerateRange();
+  if (range.error) {
+    $("gen-status").textContent = "Error: " + range.error;
+    return;
+  }
+  const input = $("gen-input").value.trim();
+  if (!input) {
+    genResultInput = null;
+    $("gen-previews").innerHTML = "";
+    $("gen-status").textContent =
+      "Error: pick an image or video first (Browse… or drop a file).";
+    return;
+  }
+  $("gen-run").disabled = true;
+  genResultInput = null;
+  $("gen-previews").innerHTML = ""; // old job's thumbs are not this run's
+  $("gen-status").textContent =
+    "Generating passes locally for " + input.split(/[\\/]/).pop() + "…";
   try {
     const r = await runJob("generate", {
-      input: $("gen-input").value, profile: $("gen-profile").value,
+      input: input, profile: $("gen-profile").value,
+      device: $("gen-device").value,
+      alpha_quality: $("gen-alpha-quality").checked,
+      output_mode: $("gen-output-mode").value,
+      exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
       video_container: $("gen-container").value,
       video_codec: $("gen-codec").value,
       video_crf: Number($("gen-crf").value),
-      export_fps: Number($("gen-fps").value) },
+      export_fps: Number($("gen-fps").value),
+      start_frame: range.start,
+      end_frame: range.end,
+      max_width: range.maxWidth,
+      collision_policy: $("gen-collision").value,
+      resume: $("gen-resume").checked },
       "gen-progress");
     if (r.error) throw new Error(r.error);
+    if (Array.isArray(r.history)) {
+      state.history = r.history; renderHistory(r.history);
+    }
+    if ($("gen-input").value.trim() !== input) {
+      // The job is real and in Recent jobs, but painting its
+      // previews (or pointing Relight at it) over the input now on
+      // screen would attribute them to the wrong clip.
+      $("gen-status").textContent =
+        `Done: ${r.job_dir} — but the input changed while generating, ` +
+        "so its previews were not shown. Open it from Recent jobs below.";
+      return;
+    }
+    genResultInput = input;
     $("rel-job").value = r.job_dir;
-    $("gen-status").textContent =
-      `Done: ${r.job_dir} — presets below are rendered on YOUR clip.`;
+    appliedLastJobDir = r.job_dir;
+    $("gen-status").textContent = r.manifest && r.manifest.resumed
+      ? `Reused completed job: ${r.job_dir} (${r.manifest.resume_reason || "identical settings"}) — presets below are rendered on YOUR clip.`
+      : `Done: ${r.job_dir} — presets below are rendered on YOUR clip.`;
     renderThumbs($("gen-previews"), r.preset_previews, (p) => {
       goto("relight"); renderRelight(p.preset);
     });
     loadRelightSequence();
-  } catch (e) { $("gen-status").textContent = "Error: " + e.message; }
+  } catch (e) {
+    genResultInput = null;
+    $("gen-previews").innerHTML = "";
+    $("gen-status").textContent = "Error: " + e.message;
+  } finally { $("gen-run").disabled = false; }
 });
 
 // ---- relight ----
@@ -278,15 +811,53 @@ $("rel-pick").addEventListener("click", async () => {
   const picked = await window.amvfx.pickFolder();
   if (picked) { $("rel-job").value = picked; loadRelightSequence(); }
 });
+// Relight render/preview jobs share one progress bar; without a busy
+// guard a second click (Render, Save preset, a preset thumbnail, the
+// preset list) hit runJob's "already running" throw and painted it
+// as an Error over the job still running. And neither path checked
+// the job field on completion, so switching jobs mid-render painted
+// the old job's result/thumbnails over the new clip (Generate and
+// Stage & Looks already guard both). Snapshot + busy-disable here.
+let relJobBusy = false;
+function setRelJobBusy(busy) {
+  relJobBusy = busy;
+  ["rel-render", "rel-save-custom", "rel-previews-btn"].forEach((id) => {
+    const el = $(id); if (el) el.disabled = busy;
+  });
+  document.querySelectorAll("#rel-previews button")
+    .forEach((b) => { b.disabled = busy; });
+}
+function relJobBusyNote() {
+  $("rel-status").textContent =
+    "A relight job is already running — wait for it to finish " +
+    "(or Cancel it) before starting another.";
+}
 async function loadPresetPreviews() {
-  $("rel-status").textContent = "Rendering presets on your clip…";
-  const r = await runJob("preset-previews",
-    { job_dir: $("rel-job").value }, "rel-progress")
-    .catch((e) => ({ error: e.message }));
-  if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
-  $("rel-status").textContent = "Click a preset — that's your clip.";
-  renderThumbs($("rel-previews"), r.preset_previews,
-    (p) => renderRelight(p.preset));
+  if (relJobBusy) { relJobBusyNote(); return; }
+  const job = $("rel-job").value.trim();
+  if (!job) {
+    $("rel-status").textContent =
+      "Error: pick a generated AMVFX job folder first — preset " +
+      "previews render on that job's clip.";
+    return;
+  }
+  setRelJobBusy(true);
+  try {
+    $("rel-status").textContent = "Rendering presets on your clip…";
+    const r = await runJob("preset-previews",
+      { job_dir: job }, "rel-progress")
+      .catch((e) => ({ error: e.message }));
+    if ($("rel-job").value.trim() !== job) {
+      $("rel-status").textContent =
+        `Preset previews for ${job} finished, but the job changed ` +
+        "while rendering, so they were not shown.";
+      return;
+    }
+    if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
+    $("rel-status").textContent = "Click a preset — that's your clip.";
+    await renderThumbs($("rel-previews"), r.preset_previews,
+      (p) => renderRelight(p.preset));
+  } finally { setRelJobBusy(false); }
 }
 $("rel-previews-btn").addEventListener("click", loadPresetPreviews);
 
@@ -304,7 +875,7 @@ function sliderSettings() {
   };
   if ($("rel-anim").checked) {
     settings.animation = { easing: $("rel-easing").value,
-      loop: $("rel-loop").value, end: { key: {
+      loop: $("rel-anim-loop").value, end: { key: {
       azimuth: Number($("rel-end-az").value),
       elevation: Number($("rel-end-el").value),
       intensity: Number($("rel-end-int").value),
@@ -320,31 +891,177 @@ function sliderSettings() {
   }
   return settings;
 }
+// Relight output module: same exclusive sequence/video rule and
+// container->codec matrix as Generate (OM_CODECS above).
+function renderRelightOutputModule() {
+  const mode = $("rel-output-mode").value;
+  document.querySelectorAll("[data-rom]").forEach((el) => {
+    el.hidden = el.dataset.rom !== mode;
+  });
+  const container = $("rel-container").value;
+  [...$("rel-codec").options].forEach((o) => {
+    o.disabled = !OM_CODECS[container].includes(o.value);
+  });
+  if (!OM_CODECS[container].includes($("rel-codec").value))
+    $("rel-codec").value = OM_CODECS[container][0];
+  const codec = $("rel-codec").value;
+  $("rel-crf").disabled = codec === "prores";
+  const ext = { png: "png", jpeg: "jpg", tiff: "tif" }[$("rel-imgfmt").value];
+  let files = mode === "sequence" ? `relit/frame_0000.${ext} …`
+    : `relit.${container} (no sequence folder left behind)`;
+  let warn = "";
+  if (mode === "sequence" && $("rel-imgfmt").value === "jpeg")
+    warn = " JPEG is lossy 8-bit — PNG/TIFF for compositing.";
+  if (mode === "video" && codec === "prores")
+    warn = " ProRes quality is fixed by profile; CRF does not apply.";
+  $("rel-om-hint").textContent = `Will produce: ${files}.${warn}`;
+}
+["rel-output-mode", "rel-imgfmt", "rel-container", "rel-codec"].forEach(
+  (id) => $(id).addEventListener("change", renderRelightOutputModule));
+renderRelightOutputModule();
+// Persist the Relight output module like Generate's, so closing the
+// app keeps sequence/video + container/codec/CRF choices. An empty
+// CRF is not saved (Number("") is 0 = silently lossless).
+["rel-output-mode", "rel-imgfmt", "rel-container", "rel-codec",
+ "rel-crf"].forEach((id) =>
+  $(id).addEventListener("change", () => {
+    const crf = $("rel-crf").value;
+    if (!isWholeCrf(crf)) {
+      $("rel-status").textContent =
+        "Quality (CRF) must be a whole number 0-51 — " +
+        "that change was not saved.";
+      return;
+    }
+    saveSettings({
+      relight_output_mode: $("rel-output-mode").value,
+      relight_image_format: $("rel-imgfmt").value,
+      relight_video_container: $("rel-container").value,
+      relight_video_codec: $("rel-codec").value,
+      relight_video_crf: Number(crf) }).catch((e) => {
+      $("rel-status").textContent =
+        "Could not save Relight output settings: " + e.message;
+    });
+  }));
 async function renderRelight(preset) {
+  if (relJobBusy) { relJobBusyNote(); return; }
+  const job = $("rel-job").value.trim();
+  if (!job) {
+    $("rel-status").textContent =
+      "Error: pick a generated AMVFX job folder first — relighting " +
+      "needs its passes.";
+    return;
+  }
+  // Empty CRF: Number("") === 0 would silently render lossless
+  // (Generate already refuses this; Relight did not).
+  const crfRaw = $("rel-crf").value;
+  if (!isWholeCrf(crfRaw)) {
+    $("rel-status").textContent =
+      "Error: Quality (CRF) must be a whole number 0-51 " +
+      "(0 = lossless, 18 is " +
+      "the default) — fix it before rendering.";
+    return;
+  }
+  // A filled custom-name field saves (and, on a name clash,
+  // overwrites) that preset on every Render, not just Save preset.
+  const saveName = preset ? "" : $("rel-custom-name").value.trim();
+  const existingPreset = existingCustomName(state.custom_presets,
+    saveName);
+  if (existingPreset &&
+      !confirmReplaceCustom("preset", existingPreset)) {
+    $("rel-status").textContent =
+      `Render cancelled — existing preset “${existingPreset}” ` +
+      "kept. Clear the custom name to render without saving.";
+    return;
+  }
+  setRelJobBusy(true);
+  try {
   $("rel-status").textContent = "Relighting with all passes…";
-  const body = { job_dir: $("rel-job").value };
+  const body = { job_dir: job,
+    output_mode: $("rel-output-mode").value,
+    image_format: $("rel-imgfmt").value,
+    video_container: $("rel-container").value,
+    video_codec: $("rel-codec").value,
+    video_crf: Number($("rel-crf").value) };
   if (preset) body.preset = preset; else body.settings = sliderSettings();
   const name = $("rel-custom-name").value.trim();
   if (!preset && name) body.save_custom_preset = name;
   const r = await runJob("relight", body, "rel-progress")
     .catch((e) => ({ error: e.message }));
+  if (body.save_custom_preset && !r.error)
+    // Fire-and-forget used to be an unhandled rejection when the
+    // engine hiccuped; the render result below is the truth that
+    // matters, and the preset list refreshes on the next status.
+    refreshStatus().catch(() => {});
+  if ($("rel-job").value.trim() !== job) {
+    // The render is real and on disk in the old job folder, but
+    // painting its status/result over the job now on screen would
+    // attribute it to the wrong clip.
+    $("rel-status").textContent = r.error
+      ? `Relight of ${job} failed: ${r.error} (the job changed ` +
+        "while rendering)"
+      : `Relit ${r.frames} frame(s) in ${job} — but the job changed ` +
+        "while rendering, so its result was not shown.";
+    return;
+  }
   if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
   $("rel-status").textContent =
     `Relit ${r.frames} frame(s) using passes: ${(r.used_passes || []).join(", ")}` +
-    ((r.derived || []).length ? ` · derived: ${r.derived.join(", ")}` : "");
+    ((r.derived || []).length ? ` · derived: ${r.derived.join(", ")}` : "") +
+    (r.output_mode === "video" ? ` · video: ${r.relit_video} @ ${r.fps} fps`
+                               : ` · sequence: ${r.relit_dir}`) +
+    ((r.warnings || []).length
+      ? ` · ⚠ ${r.warnings.join("; ")}` : "") +
+    (r.saved_custom_preset
+      ? (r.replaced_custom_preset
+          ? ` · replaced custom preset “${r.replaced_custom_preset}”`
+          : ` · saved custom preset “${r.saved_custom_preset}”`)
+      : "");
   if (r.first_frame) {
     const img = $("rel-result");
-    img.src = await fileUrl(r.first_frame); img.hidden = false;
+    const url = await fileUrl(r.first_frame);
+    if ($("rel-job").value.trim() === job) {
+      img.src = url; img.hidden = false;
+    }
   }
-  if (body.save_custom_preset) refreshStatus();
+  } finally { setRelJobBusy(false); }
 }
 $("rel-render").addEventListener("click", () => renderRelight(null));
-$("rel-save-custom").addEventListener("click", () => {
-  if (!$("rel-custom-name").value.trim()) {
+// Save preset used to run a full relight render: it demanded a job
+// folder and a valid CRF, overwrote the job's relit output, and if
+// the render failed the preset was never saved.  Save the slider
+// settings directly -- no job, no render, nothing overwritten.
+$("rel-save-custom").addEventListener("click", async () => {
+  if (relJobBusy) { relJobBusyNote(); return; }
+  const name = $("rel-custom-name").value.trim();
+  if (!name) {
     $("rel-status").textContent = "Name your custom preset first.";
     return;
   }
-  renderRelight(null);
+  const existing = existingCustomName(state.custom_presets, name);
+  if (existing && !confirmReplaceCustom("preset", existing)) {
+    $("rel-status").textContent =
+      `Save cancelled — existing preset “${existing}” kept.`;
+    return;
+  }
+  setRelJobBusy(true);
+  try {
+    const r = await api("POST", "/api/custom-preset",
+      { name, settings: sliderSettings() })
+      .catch((e) => ({ error: e.message }));
+    if (!r || r.error || !Array.isArray(r.custom_presets)) {
+      $("rel-status").textContent = "Save failed: " +
+        ((r && r.error) || "engine returned no preset list");
+      return;
+    }
+    state.custom_presets = r.custom_presets; renderPresets();
+    $("rel-status").textContent =
+      (r.replaced
+        ? `Replaced custom preset “${r.replaced}”`
+        : `Saved custom preset “${r.saved || name}”`) +
+      " — kept across updates, apply it from the Presets list." +
+      ((r.adjustments || []).length
+        ? ` · ⚠ settings adjusted: ${r.adjustments.join("; ")}` : "");
+  } finally { setRelJobBusy(false); }
 });
 
 // ---- updates ----
@@ -520,14 +1237,18 @@ refreshStatus().then(checkUpdates).catch((e) => {
 
 // ---- full preview player (video file OR frame sequence) ----
 function fmtTime(t) {
-  if (!isFinite(t)) t = 0;
-  const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, "0");
+  if (!isFinite(t) || t < 0) t = 0;
+  // Round in centiseconds so 59.999 carries to 1:00.00, not 0:60.00.
+  const cs = Math.round(t * 100);
+  const m = Math.floor(cs / 6000);
+  const s = ((cs % 6000) / 100).toFixed(2).padStart(5, "0");
   return `${m}:${s}`;
 }
 class Player {
   constructor(prefix, onFrame) {
     this.pre = prefix; this.onFrame = onFrame || (() => {});
     this.mode = "none"; this.frames = []; this.fps = 24;
+    this.fpsKnown = false;
     this.frame = 0; this.playing = false; this.timer = null;
     this.loadToken = 0;
     this.video = $(prefix + "-video");
@@ -575,10 +1296,16 @@ class Player {
     this.playing = on;
     $(this.pre + "-play").textContent = on ? "⏸" : "▶";
   }
-  async loadVideo(path) {
+  async loadVideo(path, fps) {
     const token = ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
     this.mode = "video"; this.frames = [];
+    // Frame stepping/readout need the clip's real rate; never keep
+    // the previous clip's. Unknown rate falls back to 24 and the
+    // readout marks the frame number approximate until probed.
+    const sane = Number(fps);
+    this.fpsKnown = isFinite(sane) && sane > 0 && sane <= 240;
+    this.fps = this.fpsKnown ? sane : 24;
     this.img.hidden = true; this.overlay.hidden = true;
     this.video.hidden = false;
     $(this.pre + "-empty").hidden = true;
@@ -589,12 +1316,29 @@ class Player {
     this.video.play().then(() => this.setPlaying(true))
       .catch(() => this.setPlaying(false));
   }
+  clear() {
+    // A failed/empty job load must not keep the previous clip (or its
+    // relit overlay) on screen while the path points elsewhere.
+    ++this.loadToken;
+    clearInterval(this.timer); this.setPlaying(false);
+    this.mode = "none"; this.frames = []; this.frame = 0;
+    this.fpsKnown = false;
+    this.video.pause(); this.video.removeAttribute("src");
+    this.video.hidden = true;
+    this.img.hidden = true; this.overlay.hidden = true;
+    $(this.pre + "-empty").hidden = false;
+    this.seek.value = 0;
+    $(this.pre + "-time").textContent = "0:00.00 / 0:00.00 · frame 0";
+  }
   async loadSequence(frames, fps) {
     ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
     this.mode = "sequence"; this.frames = frames || [];
-    this.fps = fps || 24;
+    const saneFps = Number(fps);
+    this.fpsKnown = isFinite(saneFps) && saneFps > 0 && saneFps <= 240;
+    this.fps = this.fpsKnown ? saneFps : 24;
     this.video.hidden = true; this.video.pause();
+    this.overlay.hidden = true; // previous job's relit frame is stale
     this.img.hidden = false;
     $(this.pre + "-empty").hidden = this.frames.length > 0;
     await this.showFrame(0);
@@ -620,7 +1364,8 @@ class Player {
     if (v.duration) this.seek.value = Math.round(1000 * v.currentTime / v.duration);
     const frame = Math.floor(v.currentTime * this.fps);
     $(this.pre + "-time").textContent =
-      `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)} · frame ${frame}`;
+      `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)} · frame ` +
+      (this.fpsKnown ? frame : "~" + frame);
     if (frame !== this.frame) { this.frame = frame; this.onFrame(frame); }
   }
   playSeq() {
@@ -676,28 +1421,79 @@ class Player {
 
 const genPlayer = new Player("gen");
 let relightBusy = false, relightQueued = false;
+// Live-relight failures were swallowed whole ("keep playing"), so a
+// job with missing/corrupt passes just never previewed and nothing
+// said why. Surface each distinct failure once per job; a success
+// (or a job switch) re-arms it.
+let lastLiveRelightError = "";
+function noteLiveRelightError(job, message) {
+  const key = job + "\n" + message;
+  if (key === lastLiveRelightError) return;
+  lastLiveRelightError = key;
+  if ($("rel-job").value.trim() === job.trim())
+    $("rel-status").textContent =
+      "Live relight preview unavailable: " + message +
+      " — fix that, or render the full clip to see the same error.";
+}
 async function liveRelight() {
   if (!$("rel-live").checked || !$("rel-job").value) return;
   if (relightBusy) { relightQueued = true; return; }
   relightBusy = true;
+  const wantedJob = $("rel-job").value, wantedFrame = relPlayer.frame;
   try {
     const r = await api("POST", "/api/relight-frame", {
-      job_dir: $("rel-job").value, frame: relPlayer.frame,
+      job_dir: wantedJob, frame: wantedFrame,
       settings: sliderSettings() });
-    if (r.path) {
+    // Drop a response for a job/frame the user has already left --
+    // applying it would paint the old job's relight over the new clip.
+    const stillCurrent = $("rel-job").value === wantedJob &&
+      relPlayer.frame === wantedFrame && $("rel-live").checked;
+    if (r.error) noteLiveRelightError(wantedJob, r.error);
+    else if (r.path) lastLiveRelightError = "";
+    // A clamped preview frame (player past the job's end) is named,
+    // not silently shown as the frame that was asked for.
+    if (!r.error && r.warnings && r.warnings.length && stillCurrent)
+      $("rel-status").textContent =
+        "Live relight preview: " + r.warnings.join("; ") + ".";
+    if (r.path && stillCurrent) {
       relPlayer.overlay.src =
         (await fileUrl(r.path)) + "&t=" + Date.now();
-      relPlayer.overlay.hidden = false;
+      if ($("rel-job").value === wantedJob &&
+          relPlayer.frame === wantedFrame)
+        relPlayer.overlay.hidden = false;
+    } else if (r.path && !stillCurrent) {
+      relightQueued = true; // render the frame actually on screen
     }
-  } catch (e) { /* keep playing */ }
+  } catch (e) { noteLiveRelightError(wantedJob, e.message); }
   relightBusy = false;
   if (relightQueued) { relightQueued = false; liveRelight(); }
 }
 const relPlayer = new Player("rel", () => liveRelight());
+// Relight slider value readouts: the sliders alone hid the exact
+// azimuth/elevation/intensity being rendered, so matching a look
+// across sessions meant guessing. Each range gets a numeric output
+// (degrees where the control is an angle), kept in sync on load and
+// on every input, including drag-the-light (it dispatches "input").
+const RELIGHT_SLIDERS = ["rel-az", "rel-el", "rel-int", "rel-cel",
+  "rel-spec", "rel-shadow", "rel-glow", "rel-end-az", "rel-end-el",
+  "rel-end-int", "rel-mid-at", "rel-mid-az", "rel-mid-el",
+  "rel-mid-int"];
+function syncSliderValue(id) {
+  const input = $(id), out = $(id + "-value");
+  if (!input || !out) return;
+  const deg = /-(az|el)$/.test(id);
+  out.textContent = deg ? Math.round(Number(input.value)) + "\u00b0"
+    : String(Number(input.value));
+}
+RELIGHT_SLIDERS.forEach((id) => {
+  syncSliderValue(id);
+  $(id).addEventListener("input", () => syncSliderValue(id));
+});
+
 let liveTimer = null;
 ["rel-az", "rel-el", "rel-int", "rel-color", "rel-cel", "rel-spec",
  "rel-shadow", "rel-glow", "rel-style", "rel-anim", "rel-end-az",
- "rel-end-el", "rel-end-int", "rel-end-color", "rel-easing", "rel-loop",
+ "rel-end-el", "rel-end-int", "rel-end-color", "rel-easing", "rel-anim-loop",
  "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el", "rel-mid-int",
  "rel-mid-color"].forEach((id) =>
   $(id).addEventListener("input", () => {
@@ -758,14 +1554,53 @@ lightHandle.addEventListener("keydown", (e) => {
   $(id).addEventListener("input", syncLightHandle));
 syncLightHandle();
 
+let relLoadToken = 0;
 async function loadRelightSequence() {
-  const job = $("rel-job").value;
-  if (!job) return;
-  const r = await api("GET",
-    "/api/job-frames?job_dir=" + encodeURIComponent(job));
-  if (r.frames && r.frames.length) {
+  const job = $("rel-job").value.trim();
+  const token = ++relLoadToken;
+  // The previous job's relit result and preset thumbnails belong to
+  // that clip; leaving them up under a new job path invites applying
+  // a preset previewed on one clip to another.
+  $("rel-result").hidden = true;
+  $("rel-result").removeAttribute("src");
+  $("rel-previews").innerHTML = "";
+  lastLiveRelightError = "";
+  if (!job) { relPlayer.clear(); return; }
+  let r;
+  try {
+    r = await api("GET",
+      "/api/job-frames?job_dir=" + encodeURIComponent(job));
+  } catch (e) {
+    if (token !== relLoadToken) return;
+    relPlayer.clear();
+    $("rel-status").textContent =
+      "Could not load that job folder: " + e.message;
+    return;
+  }
+  if (token !== relLoadToken || $("rel-job").value.trim() !== job)
+    return; // a newer pick won; never paint the older job
+  if (r && r.frames && r.frames.length) {
     await relPlayer.loadSequence(r.frames, r.fps);
+    $("rel-status").textContent =
+      `Loaded ${r.count || r.frames.length} frame(s) @ ${r.fps} fps` +
+      (r.format ? ` (${r.format.toUpperCase()} sequence)` : "") +
+      " — live relight previews the frame on screen.";
     liveRelight();
+  } else if (r && r.video) {
+    // Video-mode job: no sequence on disk; play the per-pass movie.
+    await relPlayer.loadVideo(r.video, r.fps);
+    $("rel-status").textContent =
+      `Loaded per-pass movie (${(r.format || "video").toUpperCase()}` +
+      (r.count ? `, ${r.count} frame(s)` : "") + ` @ ${r.fps} fps).`;
+    liveRelight();
+  } else {
+    // Empty/missing/EXR-only: clear the previous clip instead of
+    // leaving it playing under the new path, and name the fix.
+    relPlayer.clear();
+    $("rel-status").textContent = (r && r.warning) ||
+      (r && r.error) ||
+      "No source frames or movie found in that folder — pick a " +
+      "generated AMVFX job folder.";
   }
 }
 $("rel-job").addEventListener("change", loadRelightSequence);
@@ -774,15 +1609,148 @@ $("rel-live").addEventListener("change", () => {
   else relPlayer.overlay.hidden = true; // never leave a stale relight up
 });
 
+
+// Probe the picked input with the same preflight Generate runs, so a
+// missing/corrupt file, unwritable output or odd frame rate surfaces
+// on pick -- not after clicking Generate -- and the preview player
+// steps frames at the source's real fps instead of a guess.
+let genProbeSeq = 0;
+async function probeGenerateInput(path, note) {
+  const seq = ++genProbeSeq;
+  // The status line claims readiness for the request Generate will
+  // run, so validate with the same rules as the Run handler first:
+  // bare Number("") === 0 probed a cleared trim/max-width as
+  // "whole clip / source width" and painted "preflight OK" for a
+  // request Generate itself refuses; CRF/Export FPS likewise.
+  const range = readGenerateRange();
+  const crfRaw = $("gen-crf").value, fpsRaw = $("gen-fps").value;
+  const invalid = range.error ||
+    (!isWholeCrf(crfRaw)
+      ? "Quality (CRF) must be a whole number 0-51 — fix it " +
+        "before generating."
+      : (fpsRaw === "" ||
+         !(Number(fpsRaw) >= 0 && Number(fpsRaw) <= 240))
+        ? "Export FPS must be 0-240 (0 = source fps) — fix it " +
+          "before generating."
+        : "");
+  if (invalid) {
+    if (!$("gen-run").disabled &&
+        $("gen-input").value.trim() === path)
+      $("gen-status").textContent =
+        "Previewing " + path.split(/[\\/]/).pop() +
+        " — preflight: " + invalid + (note || "");
+    return;
+  }
+  let r;
+  try {
+    r = await api("POST", "/api/preflight", {
+      input: path, profile: $("gen-profile").value,
+      device: $("gen-device").value,
+      output_mode: $("gen-output-mode").value,
+      exr_companion: $("gen-exr-companion").checked,
+      image_format: $("gen-imgfmt").value,
+      video_container: $("gen-container").value,
+      video_codec: $("gen-codec").value,
+      start_frame: range.start,
+      end_frame: range.end,
+      max_width: range.maxWidth,
+      collision_policy: $("gen-collision").value });
+  } catch (e) { return; }  // preview already shown; Generate re-checks
+  if (seq !== genProbeSeq || $("gen-input").value.trim() !== path)
+    return;  // a newer pick won; never paint the old probe
+  const info = (r && r.info) || {};
+  if (genPlayer.mode === "video" && info.fps) {
+    genPlayer.fps = info.fps;
+    genPlayer.fpsKnown = !info.fps_fallback;
+    genPlayer.syncVideo();
+  }
+  if ($("gen-run").disabled) return;  // a generate owns the status line
+  const name = path.split(/[\\/]/).pop();
+  if (r && r.error) {
+    // A refused probe (e.g. invalid trim) must not paint
+    // "preflight OK" over a request Generate would reject.
+    $("gen-status").textContent =
+      "Previewing " + name + " — preflight: " + r.error + note;
+    return;
+  }
+  if (r && r.errors && r.errors.length) {
+    $("gen-status").textContent =
+      "Previewing " + name + " — preflight: " + r.errors.join("; ") +
+      note;
+    return;
+  }
+  const bits = [];
+  if (info.resolution)
+    bits.push(info.resolution[0] + "x" + info.resolution[1]);
+  if (info.kind === "video" && info.fps)
+    bits.push((Math.round(info.fps * 100) / 100) + " fps" +
+              (info.fps_fallback ? " (container rate implausible)" : ""));
+  if (info.source_frames && info.kind === "video")
+    bits.push(info.source_frames + " frames");
+  if (info.frames_estimate && info.source_frames &&
+      info.frames_estimate !== info.source_frames)
+    bits.push("trimmed to " + info.frames_estimate + " frames");
+  if (info.output_resolution && info.resolution &&
+      info.output_resolution.join("x") !== info.resolution.join("x"))
+    bits.push("output " + info.output_resolution.join("x"));
+  const preview = info.output_preview || {};
+  if (preview.output_dir)
+    bits.push("output -> " + preview.output_dir);
+  const warn = (r && r.warnings && r.warnings.length)
+    ? " Warning: " + r.warnings.join("; ") : "";
+  $("gen-status").textContent =
+    "Previewing " + name +
+    (bits.length ? " (" + bits.join(" · ") + ")" : "") +
+    " — preflight OK." + warn + note;
+}
+
 // generate: preview chosen clip immediately (browse, type, or drop)
+let genPreviewPath = null;
 function previewChosenClip(path) {
   path = (path || "").trim();
-  if (!path) return;
+  const cleared = invalidateGenerateResult(path);
+  let note = cleared
+    ? " Previous job previews cleared — they were for the old input."
+    : "";
+  // Trim belongs to the clip it was dialled for: carrying frame
+  // numbers onto a different clip would silently cut it (or trim
+  // past its end). Reset on a real input change and say so.
+  if (path && genPreviewPath && path !== genPreviewPath &&
+      (Number($("gen-start").value) || Number($("gen-end").value))) {
+    $("gen-start").value = 0;
+    $("gen-end").value = 0;
+    note += " Trim reset — it was set for the previous clip.";
+  }
+  if (!path) {
+    ++genProbeSeq;
+    genPreviewPath = null;
+    genPlayer.clear();
+    $("gen-status").textContent =
+      "Pick a clip to preview it here." + note;
+    return;
+  }
   if (/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(path)) {
+    genPreviewPath = path;
     genPlayer.loadVideo(path);
-    $("gen-status").textContent = "Previewing " + path.split(/[\\/]/).pop();
-  } else if (/\.(png|jpe?g|gif|webp|tiff?)$/i.test(path)) {
+    $("gen-status").textContent =
+      "Previewing " + path.split(/[\\/]/).pop() + "." + note;
+    probeGenerateInput(path, note);
+  } else if (/\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(path)) {
+    genPreviewPath = path;
     genPlayer.loadSequence([path], 24);
+    $("gen-status").textContent =
+      "Previewing " + path.split(/[\\/]/).pop() + "." + note;
+    probeGenerateInput(path, note);
+  } else {
+    // Never leave the previous clip playing under an input it is
+    // not: clear it and name what Generate accepts.
+    ++genProbeSeq;
+    genPreviewPath = null;
+    genPlayer.clear();
+    $("gen-status").textContent =
+      "Cannot preview " + path.split(/[\\/]/).pop() +
+      " — unsupported file type. Pick a video (MP4/MOV/MKV/WebM) " +
+      "or a still image (PNG/JPEG/WebP/BMP/TIFF)." + note;
   }
 }
 $("gen-input").addEventListener("change", () =>
@@ -793,6 +1761,30 @@ $("gen-input").addEventListener("input", () => {
   genInputTimer = setTimeout(() =>
     previewChosenClip($("gen-input").value), 600);
 });
+// The probe used to run only on pick: changing trim, max width,
+// profile/device or any Output Module control afterwards left the
+// old "preflight OK" (old trimmed estimate, old output folder) on
+// screen for a request Generate would run differently. Re-probe
+// the previewed input (debounced) whenever a control that feeds
+// the request changes; numeric fields also on input so a cleared
+// box is flagged as it is typed, not on blur.
+let genReprobeTimer = null;
+function scheduleGenerateReprobe() {
+  if (!genPreviewPath || $("gen-run").disabled) return;
+  clearTimeout(genReprobeTimer);
+  genReprobeTimer = setTimeout(() => {
+    if (genPreviewPath && !$("gen-run").disabled &&
+        $("gen-input").value.trim() === genPreviewPath)
+      probeGenerateInput(genPreviewPath, "");
+  }, 400);
+}
+["gen-profile", "gen-device", "gen-output-mode", "gen-exr-companion",
+ "gen-imgfmt", "gen-container", "gen-codec", "gen-crf", "gen-fps",
+ "gen-max-width", "gen-collision", "gen-start", "gen-end"]
+  .forEach((id) => {
+    $(id).addEventListener("change", scheduleGenerateReprobe);
+    $(id).addEventListener("input", scheduleGenerateReprobe);
+  });
 const genStage = $("gen-player");
 genStage.addEventListener("dragover", (e) => e.preventDefault());
 genStage.addEventListener("drop", (e) => {
@@ -805,6 +1797,10 @@ genStage.addEventListener("drop", (e) => {
     "Drop could not read that file's path — use Browse… instead.";
 });
 genPlayer.video.addEventListener("error", () => {
+  // A late error from the previous clip must not overwrite the
+  // status of the still/unsupported input now on screen.
+  if (genPlayer.mode !== "video" || !genPreviewPath ||
+      $("gen-input").value.trim() !== genPreviewPath) return;
   $("gen-status").textContent =
     "Preview could not play this file in-app (codec/container). " +
     "Generation still works; try MP4/H.264 for preview.";
@@ -817,6 +1813,9 @@ document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
   if (/INPUT|TEXTAREA|SELECT/.test(tag) || e.metaKey || e.ctrlKey ||
       e.altKey) return;
+  // Space on a focused button/link activates it natively; toggling
+  // playback here too would double-fire (e.g. Play cancels itself).
+  if (e.code === "Space" && (tag === "BUTTON" || tag === "A")) return;
   const active = document.querySelector(".section.active");
   const player = !active ? null
     : active.id === "section-generate" ? genPlayer
@@ -834,6 +1833,66 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---- model library ----
+// One model job at a time, visibly: every action button disables while
+// a download/remove/profile job runs (a second click used to hit the
+// job guard and surface as an "already running" alert), and re-renders
+// from the filter/refresh respect that. Discovery searches carry a
+// sequence number so a slow older response can never overwrite newer
+// results, and discovery cards stay truthful after install/remove.
+let modelsBusy = false;
+let discoverSeq = 0;
+let discoverResults = [];
+let discoverQuery = "";
+function setModelsBusy(busy) {
+  modelsBusy = busy;
+  document.querySelectorAll(
+    "[data-model],[data-prune-model],[data-remove-model],[data-discover]")
+    .forEach((b) => { b.disabled = busy; });
+  for (const id of ["models-install-lite", "models-install-gpu",
+                    "models-refresh"]) {
+    const el = $(id); if (el) el.disabled = busy;
+  }
+}
+async function runModelJob(kind, body, onDone) {
+  if (modelsBusy) return;
+  setModelsBusy(true);
+  let result = null;
+  let succeeded = false;
+  try {
+    result = await runJob(kind, body, "models-progress");
+    succeeded = true;
+  } catch (e) { alert(e.message); }
+  finally {
+    let refreshError = null;
+    try { await refreshStatus(); }
+    catch (e) { refreshError = e; }
+    syncDiscoverInstalled();
+    renderDiscover();
+    setModelsBusy(false);
+    // onDone runs after the refresh (which repaints the status
+    // line) and receives the job result, so a completion note
+    // built from it is not overwritten by the refresh.
+    if (succeeded && onDone) onDone(result);
+    if (refreshError)
+      // Silently keeping the last state after a successful install
+      // left the model showing "not installed" with no explanation.
+      noteModelsRefreshFailure(refreshError);
+  }
+}
+function noteModelsRefreshFailure(e) {
+  const el = $("models-status");
+  const note = `Refresh failed: ${e.message} — showing last known ` +
+    `state${lastStatusRefreshAt
+      ? " from " + lastStatusRefreshAt : ""}.`;
+  if (!el.textContent.includes("Refresh failed:"))
+    el.textContent = el.textContent
+      ? el.textContent + " · " + note : note;
+}
+function syncDiscoverInstalled() {
+  const byRepo = new Map((state.models || []).map((m) => [m.repo, m]));
+  for (const r of discoverResults)
+    if (byRepo.has(r.repo)) r.installed = !!byRepo.get(r.repo).installed;
+}
 function renderModels() {
   const all = state.models || [];
   const q = (($("models-filter") || {}).value || "").toLowerCase();
@@ -841,64 +1900,176 @@ function renderModels() {
     (m.name + " " + m.pass + " " + m.repo + " " + m.license)
       .toLowerCase().includes(q)) : all;
   const missingDeps = state.gpu_deps_missing || [];
+  const profiles = state.model_profiles || {};
+  const profileText = ["lite", "gpu"].filter((k) => profiles[k])
+    .map((k) => `${k} profile ${profiles[k].ready ? "ready"
+      : "not ready (" + [...(profiles[k].missing || []),
+        ...(profiles[k].partial || []).map((id) => id + " partial")]
+        .join(", ") + ")"}`).join(" · ");
+  const fmtSize = (n) => !n ? "" : n >= 1073741824
+    ? ` · ${(n / 1073741824).toFixed(2)} GB on disk`
+    : ` · ${Math.max(1, Math.round(n / 1048576))} MB on disk`;
   $("models-status").textContent =
     `${all.filter((m) => m.installed).length}/${all.length} models installed` +
+    (all.some((m) => m.state === "partial")
+      ? ` · ${all.filter((m) => m.state === "partial").length} partial (Repair resumes)` : "") +
+    (profileText ? ` · ${profileText}` : "") +
     (q ? ` · showing ${models.length} matching "${q}"` : "") +
     (missingDeps.length
       ? ` · GPU deps missing (${missingDeps.join(", ")}) — GPU generate installs them automatically`
-      : " · GPU deps ready");
-  $("model-list").innerHTML = models.length ? models.map((m) =>
-    `<div class="card"><div class="ext-head"><h3>${esc(m.name)}</h3>
-      <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : "not installed"}</span></div>
+      : " · GPU deps ready") +
+    (lastStatusRefreshAt
+      ? ` · refreshed ${lastStatusRefreshAt}` : "");
+  $("model-list").innerHTML = models.length ? models.map((m) => {
+    const action = m.state === "partial" ? "Repair (resume download)"
+      : m.installed ? "Reinstall / verify" : "Install";
+    return `<div class="card"><div class="ext-head"><h3>${esc(m.name)}</h3>
+      <span class="pill ${m.installed ? "on" : ""}">${m.state === "partial" ? "partial download" : m.installed ? (m.completeness_verified ? "installed · verified complete" : "installed") : "not installed"}</span></div>
      <p><b>${esc(m.pass)}</b> · ${esc(m.profile)} · ${esc(m.media)} · ${esc(m.license)}</p>
-     <p>${esc(m.notes)}</p><p class="hint">${esc(m.repo)}${m.wired ? "" : " · discoverable (not wired yet)"}</p>
-     <button data-model="${esc(m.id)}">${m.installed ? "Reinstall / verify" : "Install"}</button></div>`).join("")
+     <p>${esc(m.notes)}</p><p class="hint">${esc(m.repo)}${m.wired ? "" : " · discoverable (not wired yet)"}${fmtSize(m.size_bytes)}${m.detail ? " · " + esc(m.detail) : ""}</p>
+     <button${modelsBusy ? " disabled" : ""} data-model="${esc(m.id)}" data-force="${m.installed ? "1" : ""}" aria-label="${action} ${esc(m.name)}">${action}</button>
+     ${m.stale_incomplete_bytes ? `<button${modelsBusy ? " disabled" : ""} data-prune-model="${esc(m.id)}" aria-label="Clean up stale partials for ${esc(m.name)}">Clean up stale partials (${fmtSize(m.stale_incomplete_bytes).replace(" · ", "").replace(" on disk", "")})</button>` : ""}
+     ${m.state && m.state !== "missing" ? `<button${modelsBusy ? " disabled" : ""} data-remove-model="${esc(m.id)}" data-name="${esc(m.name)}" data-state="${esc(m.state)}" data-size="${Number(m.size_bytes) || 0}" data-linked="${esc(m.linked_target || "")}" aria-label="Remove ${esc(m.name)}">Remove</button>` : ""}</div>`;
+  }).join("")
     : "<div class='card'><p>No models match that filter.</p></div>";
   document.querySelectorAll("[data-model]").forEach((b) =>
+    b.addEventListener("click", () =>
+      runModelJob("install-model",
+                  { model: b.dataset.model, force: !!b.dataset.force })));
+  document.querySelectorAll("[data-prune-model]").forEach((b) =>
+    b.addEventListener("click", () =>
+      runModelJob("prune-model-incomplete",
+                  { model: b.dataset.pruneModel }, (result) => {
+        if (!result) return;
+        const freed = Number(result.freed_bytes) || 0;
+        const size = freed >= 1073741824
+          ? (freed / 1073741824).toFixed(2) + " GB"
+          : Math.max(1, Math.round(freed / 1048576)) + " MB";
+        const el = $("models-status");
+        el.textContent += ` · Cleaned ${result.removed_files} stale ` +
+          `partial(s), freed ${size}` +
+          (result.failed_files
+            ? `; ${result.failed_files} could not be removed ` +
+              `(locked or read-only) — close anything using the ` +
+              `model cache and try again`
+            : "");
+      })));
+  document.querySelectorAll("[data-remove-model]").forEach((b) =>
     b.addEventListener("click", async () => {
-      await runJob("install-model", { model: b.dataset.model },
-                   "models-progress").catch((e) => alert(e.message));
-      refreshStatus();
+      const what = b.dataset.state === "partial"
+        ? "partial download" : "installed model";
+      const size = fmtSize(Number(b.dataset.size) || 0);
+      if (!confirm(`Remove ${b.dataset.name || b.dataset.removeModel} ` +
+                   `(${what}${size}) from the local model cache? ` +
+                   (b.dataset.linked
+                     ? `Its folder is a link to ${b.dataset.linked}; ` +
+                       "that linked folder and the link are deleted. "
+                     : "") +
+                   "Generate will re-download it if needed. Settings, " +
+                   "presets and other models are untouched.")) return;
+      const modelName = b.dataset.name || b.dataset.removeModel;
+      await runModelJob("remove-model",
+                        { model: b.dataset.removeModel }, (result) => {
+        if (!result) return;
+        const freed = Number(result.freed_bytes) || 0;
+        const freedText = freed >= 1073741824
+          ? (freed / 1073741824).toFixed(2) + " GB"
+          : freed >= 1048576
+            ? Math.round(freed / 1048576) + " MB"
+            : freed + " bytes";
+        const el = $("models-status");
+        el.textContent += result.removed
+          ? ` · Removed ${modelName}, freed ${freedText}` +
+            (result.detail ? ` (${result.detail})` : "")
+          : ` · ${modelName}: ${result.detail || "nothing to remove"}`;
+      });
     }));
 }
-$("models-refresh").addEventListener("click", refreshStatus);
-$("models-filter").addEventListener("input", renderModels);
-$("models-install-lite").addEventListener("click", async () => {
-  await runJob("install-profile", { profile: "lite" }, "models-progress")
-    .catch((e) => alert(e.message));
-  refreshStatus();
-});
-$("models-install-gpu").addEventListener("click", async () => {
-  await runJob("install-profile", { profile: "gpu" }, "models-progress")
-    .catch((e) => alert(e.message));
-  refreshStatus();
-});
-$("discover-run").addEventListener("click", async () => {
-  const q = $("discover-q").value.trim() || $("discover-pass").value;
-  $("discover-list").innerHTML = "<div class='card'><p>Searching Hugging Face…</p></div>";
-  const r = await api("GET", "/api/models/discover?q=" +
-    encodeURIComponent(q));
-  if (r.error) {
-    $("discover-list").innerHTML =
-      `<div class="card"><p>Discovery failed: ${esc(r.error)}</p></div>`;
-    return;
+$("models-refresh").addEventListener("click", async () => {
+  // Bare refreshStatus as the handler meant: no busy guard (double
+  // clicks raced), an unhandled rejection on engine error (the old
+  // counts stayed up claiming to be current), and discovery cards
+  // never re-synced, so an externally installed/removed model kept
+  // its stale Install/Installed card after a manual refresh.
+  if (modelsBusy) return;
+  const btn = $("models-refresh");
+  btn.disabled = true;
+  btn.textContent = "Refreshing…";
+  try {
+    if (await refreshStatus()) {
+      syncDiscoverInstalled();
+      renderDiscover();
+    }
+  } catch (e) {
+    noteModelsRefreshFailure(e);
+  } finally {
+    btn.disabled = modelsBusy;
+    btn.textContent = "Refresh";
   }
-  const results = r.results || [];
-  $("discover-list").innerHTML = results.length ? results.map((m) =>
+});
+$("models-filter").addEventListener("input", renderModels);
+$("models-install-lite").addEventListener("click", () =>
+  runModelJob("install-profile", { profile: "lite" }));
+$("models-install-gpu").addEventListener("click", () =>
+  runModelJob("install-profile", { profile: "gpu" }));
+function renderDiscover() {
+  const results = discoverResults;
+  const head = discoverQuery
+    ? `<div class="card"><p>${results.length} result(s) for ` +
+      `"${esc(discoverQuery)}" on Hugging Face.</p></div>` : "";
+  $("discover-list").innerHTML = head + (results.length ? results.map((m) =>
     `<div class="card"><div class="ext-head"><h3>${esc(m.repo)}</h3>
       <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : (m.in_library ? "in library" : "discovered")}</span></div>
      <p>${(Number(m.downloads) || 0).toLocaleString()} downloads · ♥ ${Number(m.likes) || 0}` +
      `${m.license ? " · " + esc(m.license) : ""}${m.gated ? " · gated" : ""}</p>
      ${m.gated
-       ? `<button disabled title="Accept this model's licence on Hugging Face and sign in first">Gated — accept licence on HF first</button>`
-       : `<button data-discover="${esc(m.repo)}">Install</button>`}</div>`).join("")
-    : "<div class='card'><p>No models found — try another search.</p></div>";
+       ? `<button disabled aria-label="Install ${esc(m.repo)} (gated — accept its licence on Hugging Face first)" title="Accept this model's licence on Hugging Face and sign in first">Gated — accept licence on HF first</button>`
+       : m.installed
+       ? `<button disabled aria-label="${esc(m.repo)} is installed">Installed</button>`
+       : `<button${modelsBusy ? " disabled" : ""} data-discover="${esc(m.repo)}" aria-label="Install ${esc(m.repo)}">Install</button>`}</div>`).join("")
+    : discoverQuery
+      ? "<div class='card'><p>No models found — try another search.</p></div>"
+      : "");
   document.querySelectorAll("[data-discover]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      await runJob("install-model", { model: b.dataset.discover },
-                   "models-progress").catch((e) => alert(e.message));
-      refreshStatus();
-    }));
+    b.addEventListener("click", () =>
+      runModelJob("install-model", { model: b.dataset.discover }, () => {
+        const hit = discoverResults.find((r) => r.repo === b.dataset.discover);
+        if (hit) hit.installed = true;
+      })));
+}
+async function runDiscover() {
+  const q = $("discover-q").value.trim() || $("discover-pass").value;
+  const seq = ++discoverSeq;
+  $("discover-run").disabled = true;
+  $("discover-list").innerHTML =
+    `<div class="card"><p>Searching Hugging Face for "${esc(q)}"…</p></div>`;
+  try {
+    const r = await api("GET", "/api/models/discover?q=" +
+      encodeURIComponent(q));
+    if (seq !== discoverSeq) return;  // a newer search owns the list
+    if (r.error) {
+      discoverResults = []; discoverQuery = "";
+      $("discover-list").innerHTML =
+        `<div class="card"><p>Discovery failed for "${esc(q)}": ` +
+        `${esc(r.error)}</p></div>`;
+      return;
+    }
+    discoverResults = r.results || [];
+    discoverQuery = q;
+    renderDiscover();
+  } catch (e) {
+    if (seq !== discoverSeq) return;
+    discoverResults = []; discoverQuery = "";
+    $("discover-list").innerHTML =
+      `<div class="card"><p>Discovery failed for "${esc(q)}": ` +
+      `${esc(e.message)}</p></div>`;
+  } finally {
+    if (seq === discoverSeq) $("discover-run").disabled = false;
+  }
+}
+$("discover-run").addEventListener("click", runDiscover);
+$("discover-q").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") runDiscover();
 });
 
 
@@ -956,56 +2127,255 @@ function setLookSliders(look) {
     $("look-" + f + "-v").textContent = look[f];
   });
 }
-async function refreshLookOptions() {
+// Sequenced: overlapping refreshes (init, after save/import/delete)
+// raced with no guard, so a slower older reply could resurrect a
+// deleted look in the Stage picker and in customLookNames (which
+// drives the overwrite confirmation).  Failure returns false so the
+// caller can say the picker is stale instead of claiming success
+// over an out-of-date list.  selectName, when given, becomes the
+// Stage selection (a just-saved/imported look is ready to composite
+// with); otherwise the current selection is kept if it still exists.
+let lookOptionsSeq = 0;
+async function refreshLookOptions(selectName) {
+  const seq = ++lookOptionsSeq;
   const r = await api("GET", "/api/looks").catch(() => null);
-  if (!r || !r.looks) return;
+  if (seq !== lookOptionsSeq) return true;  // a newer refresh owns it
+  if (!r || !r.looks) return false;
+  customLookNames = r.looks.filter((l) => l.custom)
+    .map((l) => l.name);
   const sel = $("stage-look"), keep = sel.value;
   sel.innerHTML = '<option value="">None</option>' + r.looks.map((l) =>
     `<option value="${esc(l.name)}">${esc(l.name)}${l.custom ? " ★" : ""}</option>`).join("");
-  sel.value = keep;
+  const names = r.looks.map((l) => l.name);
+  sel.value = (selectName !== undefined && names.includes(selectName))
+    ? selectName
+    : (names.includes(keep) ? keep : "");
+  return true;
 }
 refreshLookOptions();
+// One busy guard for save/export/delete/import: only delete had one,
+// so a double-clicked Save/Import fired two writes and the slower
+// status line won, whatever actually landed last.
+let lookActionBusy = false;
+function beginLookAction() {
+  if (lookActionBusy) return false;
+  lookActionBusy = true;
+  ["look-save", "look-export", "look-delete", "look-import"]
+    .forEach((id) => { $(id).disabled = true; });
+  return true;
+}
+function endLookAction() {
+  lookActionBusy = false;
+  ["look-save", "look-export", "look-delete", "look-import"]
+    .forEach((id) => { $(id).disabled = false; });
+}
+const LOOK_REFRESH_WARN = " ⚠ Stage look picker could not refresh" +
+  " — it may be stale; reopen the tab or save again to re-sync.";
 async function pickInto(id) {
   if (!window.amvfx) return;
   const picked = await window.amvfx.pickFile();
-  if (picked) $(id).value = picked;
+  if (picked) {
+    $(id).value = picked;
+    // Programmatic picks invalidate stale results like typing does.
+    $(id).dispatchEvent(new Event("input"));
+  }
 }
+// Stage & Looks result truth: a displayed composite/strip belongs to
+// the exact inputs that produced it. Changing any input (typed,
+// picked, or copied from the Relight job) drops in-flight responses
+// and clears the old result instead of leaving it under new inputs.
+let stageRunToken = 0, stageBusy = false;
+function invalidateStageResult(announce) {
+  stageRunToken++;
+  const had = !$("stage-img").hidden || stageBusy;
+  stageBusy = false;
+  $("stage-run").disabled = false;
+  $("stage-save").disabled = false;
+  $("stage-img").hidden = true;
+  $("stage-img").removeAttribute("src");
+  if (announce && had)
+    $("stage-status").textContent =
+      "Inputs changed — composite again to preview the new setup.";
+}
+["stage-char", "stage-plate", "stage-frame", "stage-scale",
+ "stage-cx", "stage-by", "stage-look", "stage-shadow-opacity",
+ "stage-shadow-softness", "stage-rim"].forEach((id) =>
+  $(id).addEventListener("input", () => invalidateStageResult(true)));
+let looksPreviewToken = 0, looksApplyToken = 0, looksBusy = false;
+let looksApplyBusy = false;
+function invalidateLooksPreviews(announce) {
+  looksPreviewToken++;
+  looksApplyToken++;
+  looksApplyBusy = false;
+  const had = $("looks-strip").children.length > 0 || looksBusy;
+  looksBusy = false;
+  $("looks-previews").disabled = false;
+  $("looks-strip").innerHTML = "";
+  if (announce && had)
+    $("looks-status").textContent =
+      "Image/frame changed — preview looks again for the new frame.";
+}
+["looks-image", "looks-frame"].forEach((id) =>
+  $(id).addEventListener("input", () => invalidateLooksPreviews(true)));
 $("stage-char-pick").addEventListener("click", () => pickInto("stage-char"));
+$("stage-char-job").addEventListener("click", () => {
+  $("stage-char").value = $("rel-job").value;
+  $("stage-char").dispatchEvent(new Event("input")); });
+$("looks-job").addEventListener("click", () => {
+  $("looks-image").value = $("rel-job").value;
+  $("looks-image").dispatchEvent(new Event("input")); });
 $("stage-plate-pick").addEventListener("click", () => pickInto("stage-plate"));
 $("looks-pick").addEventListener("click", () => pickInto("looks-image"));
-$("stage-run").addEventListener("click", async () => {
+// Stage numbers: empty is NOT 0. Number("") === 0, so clearing
+// Centre X slammed the character to the left edge, clearing Feet Y
+// put its feet at the top, and clearing shadow/rim silently removed
+// them; typed-but-invalid text also reads as "" (validity.badInput
+// tells it apart from a genuinely empty Scale, which means auto).
+// Refuse by field name, with the default, before any request.
+function readStageNumbers() {
+  const fields = [["stage-cx", "Centre X", "0.5"],
+    ["stage-by", "Feet Y", "1"],
+    ["stage-shadow-opacity", "Shadow opacity", "0.55"],
+    ["stage-shadow-softness", "Shadow softness", "6"],
+    ["stage-rim", "Rim strength", "0.8"]];
+  const out = {};
+  for (const [id, label, dflt] of fields) {
+    const el = $(id);
+    if (el.value === "" || el.validity.badInput ||
+        !Number.isFinite(Number(el.value)))
+      return { error: `${label} must be a number ` +
+        `(default ${dflt}) — an empty field is not 0. ` +
+        "Fix it, or use Reset placement." };
+    out[id] = Number(el.value);
+  }
+  const frameEl = $("stage-frame");
+  if (frameEl.value === "" || frameEl.validity.badInput ||
+      !Number.isInteger(Number(frameEl.value)) ||
+      Number(frameEl.value) < 0)
+    return { error: "Job frame must be a whole number 0 or " +
+      "higher (0 = first frame) — fix it before compositing." };
+  out.frame = Number(frameEl.value);
+  const scaleEl = $("stage-scale");
+  if (scaleEl.validity.badInput ||
+      (scaleEl.value !== "" && !Number.isFinite(Number(scaleEl.value))))
+    return { error: "Scale must be a number, or empty for auto." };
+  if (scaleEl.value !== "") out.scale = Number(scaleEl.value);
+  return out;
+}
+$("stage-reset").addEventListener("click", () => {
+  $("stage-frame").value = "0";
+  $("stage-scale").value = "";
+  $("stage-cx").value = "0.5";
+  $("stage-by").value = "1";
+  $("stage-shadow-opacity").value = "0.55";
+  $("stage-shadow-softness").value = "6";
+  $("stage-rim").value = "0.8";
+  $("stage-look").value = "";
+  invalidateStageResult(false);
+  $("stage-status").textContent =
+    "Placement reset: centred, feet at plate bottom, auto scale, " +
+    "default shadow/rim, no finish look — composite again to preview.";
+});
+async function runStage(outPath) {
+  const nums = readStageNumbers();
+  if (nums.error) {
+    $("stage-status").textContent = "Error: " + nums.error;
+    return;
+  }
+  const token = ++stageRunToken;
+  stageBusy = true;
+  $("stage-run").disabled = true;
+  $("stage-save").disabled = true;
   $("stage-status").textContent = "Compositing…";
   const body = { character: $("stage-char").value,
     plate: $("stage-plate").value,
-    center_x: Number($("stage-cx").value),
-    bottom_y: Number($("stage-by").value),
-    shadow_opacity: Number($("stage-shadow-opacity").value),
-    shadow_softness: Number($("stage-shadow-softness").value),
-    rim_strength: Number($("stage-rim").value),
+    frame: nums.frame,
+    center_x: nums["stage-cx"],
+    bottom_y: nums["stage-by"],
+    shadow_opacity: nums["stage-shadow-opacity"],
+    shadow_softness: nums["stage-shadow-softness"],
+    rim_strength: nums["stage-rim"],
     look: $("stage-look").value || undefined };
-  if ($("stage-scale").value) body.scale = Number($("stage-scale").value);
+  if (nums.scale !== undefined) body.scale = nums.scale;
+  if (outPath) body.out = outPath;
   const r = await api("POST", "/api/stage", body).catch((e) => ({ error: e.message }));
+  if (token !== stageRunToken) return; // inputs changed / newer run won
+  stageBusy = false;
+  $("stage-run").disabled = false;
+  $("stage-save").disabled = false;
   if (!r || r.error) {
+    invalidateStageResult(false); // never leave the old composite up
     $("stage-status").textContent = "Error: " + ((r && r.error) || "failed");
     return;
   }
   $("stage-img").src = await fileUrl(r.path) + "&t=" + Date.now();
+  if (token !== stageRunToken) return;
+  $("stage-img").alt = "Stage composite preview";
   $("stage-img").hidden = false;
   const s = r.plate_sample || {};
+  const fi = r.frame_info;
   $("stage-status").textContent =
+    (fi ? `Job frame ${fi.frame + 1}/${fi.frame_count} · alpha: ` +
+      `${fi.alpha_from || "none (opaque)"} · depth: ` +
+      `${fi.depth_from || "none"} · ` : "") +
     `Plate light azimuth ${Math.round(s.azimuth_deg || 0)}° ` +
     `(confidence ${Math.round((s.direction_confidence || 0) * 100)}%) · ` +
-    `saved ${r.path}`;
+    ((r.warnings || []).join(" ") ? (r.warnings.join(" ") + " · ") : "") +
+    // A preview lands in the overwritten preview file; only an
+    // explicit Save composite path is a kept file. Say which.
+    (outPath ? `saved ${r.path}`
+             : `preview ${r.path} (Save composite… keeps a copy)`);
+}
+$("stage-run").addEventListener("click", () => runStage(""));
+$("stage-save").addEventListener("click", async () => {
+  if (stageBusy) return;
+  if (!window.amvfx || !window.amvfx.saveFile) {
+    $("stage-status").textContent =
+      "Save composite needs the desktop app's save dialog.";
+    return;
+  }
+  const outPath = await window.amvfx.saveFile("amvfx-stage.png")
+    .catch(() => "");
+  if (!outPath) {
+    $("stage-status").textContent = "Save cancelled — nothing written.";
+    return;
+  }
+  runStage(outPath);
 });
 $("looks-previews").addEventListener("click", async () => {
+  // Snapshot: thumbnails apply to THIS image/frame even if the fields
+  // are edited afterwards (editing also clears the strip).
+  const frameEl = $("looks-frame");
+  if (frameEl.value === "" || frameEl.validity.badInput ||
+      !Number.isInteger(Number(frameEl.value)) ||
+      Number(frameEl.value) < 0) {
+    $("looks-status").textContent = "Error: Frame must be a whole " +
+      "number 0 or higher (0 = first frame) — fix it before " +
+      "previewing looks.";
+    return;
+  }
+  const snapshot = { image: $("looks-image").value,
+    frame: Number(frameEl.value) };
+  const token = ++looksPreviewToken;
+  looksBusy = true;
+  $("looks-previews").disabled = true;
   $("looks-status").textContent = "Rendering looks on your image…";
-  const r = await api("POST", "/api/looks/previews",
-    { image: $("looks-image").value }).catch((e) => ({ error: e.message }));
+  const r = await api("POST", "/api/looks/previews", snapshot)
+    .catch((e) => ({ error: e.message }));
+  if (token !== looksPreviewToken) return; // newer preview/input won
+  looksBusy = false;
+  $("looks-previews").disabled = false;
   if (!r || r.error) {
+    invalidateLooksPreviews(false); // never leave the old strip up
     $("looks-status").textContent = "Error: " + ((r && r.error) || "failed");
     return;
   }
-  $("looks-status").textContent = "Click a look to apply it full-size + export its .cube.";
+  $("looks-status").textContent = (r.frame_info
+    ? `Job frame ${r.frame_info.frame + 1}/${r.frame_info.frame_count}. `
+    : "") + `${r.preview_count ?? (r.previews || []).length} look ` +
+    `previews (${r.custom_count ?? 0} custom ★) on your image. ` +
+    ((r.warnings || []).length ? `⚠ ${r.warnings.join("; ")}. ` : "") +
+    "Click a look to apply it full-size + export its .cube.";
   const strip = $("looks-strip");
   strip.innerHTML = "";
   for (const p of r.previews || []) {
@@ -1013,65 +2383,143 @@ $("looks-previews").addEventListener("click", async () => {
     b.className = "thumb";
     const img = document.createElement("img");
     img.src = await fileUrl(p.path) + "&t=" + Date.now();
-    img.alt = p.name;
+    if (token !== looksPreviewToken) return;
+    img.alt = p.name + " look preview";
     const label = document.createElement("span");
     label.textContent = p.name + (p.custom ? " ★" : "");
     b.append(img, label);
     b.addEventListener("click", async () => {
+      // Single-flight: two thumbnail clicks raced two applies
+      // writing the same output image/.cube; the token only
+      // decided which status line survived, not which file did.
+      if (looksApplyBusy) return;
+      looksApplyBusy = true;
+      const token = ++looksApplyToken;
       setLookSliders(p.look || {});
       $("look-name").value = p.custom ? p.name : "";
+      $("looks-status").textContent =
+        `Applying ${p.name} to frame ${snapshot.frame + 1} of ` +
+        `${snapshot.image}…`;
       const a = await api("POST", "/api/looks/apply",
-        { image: $("looks-image").value, look: p.name, export_cube: true })
+        { image: snapshot.image, look: p.name, export_cube: true,
+          frame: snapshot.frame })
         .catch((e) => ({ error: e.message }));
+      if (token !== looksApplyToken) return; // input changed mid-apply
+      looksApplyBusy = false;
       $("looks-status").textContent = (!a || a.error)
         ? "Error: " + ((a && a.error) || "failed")
-        : `Applied ${p.name}: ${a.out} · LUT ${a.exported_cube}`;
+        : `Applied ${p.name} (frame ${snapshot.frame + 1}): ` +
+          `${a.out} · LUT ${a.exported_cube}` +
+          ((a.warnings || []).length
+            ? ` · ⚠ ${a.warnings.join("; ")}` : "");
     });
     strip.appendChild(b);
   }
 });
 $("look-save").addEventListener("click", async () => {
   const look = { name: $("look-name").value.trim() };
-  LOOK_FIELDS.forEach(([f]) => { look[f] = Number($("look-" + f).value); });
-  const r = await api("POST", "/api/custom-look", { look })
-    .catch((e) => ({ error: e.message }));
-  $("looks-status").textContent = (!r || r.error)
-    ? "Error: " + ((r && r.error) || "failed")
-    : `Saved custom look “${look.name}” — kept across updates.`;
-  if (r && !r.error) refreshLookOptions();
+  const existing = existingCustomName(customLookNames, look.name);
+  if (existing && !confirmReplaceCustom("look", existing)) {
+    $("looks-status").textContent =
+      `Save cancelled — existing look “${existing}” kept.`;
+    return;
+  }
+  if (!beginLookAction()) return;
+  try {
+    LOOK_FIELDS.forEach(([f]) => { look[f] = Number($("look-" + f).value); });
+    const r = await api("POST", "/api/custom-look", { look })
+      .catch((e) => ({ error: e.message }));
+    if (!r || r.error) {
+      $("looks-status").textContent =
+        "Error: " + ((r && r.error) || "failed");
+      return;
+    }
+    const refreshed = await refreshLookOptions(r.saved || look.name);
+    $("looks-status").textContent = (r.replaced
+        ? `Replaced custom look “${r.replaced}” — kept across updates.`
+        : `Saved custom look “${r.saved || look.name}” — ` +
+          "kept across updates.") +
+      ((r.warnings || []).length
+        ? ` ⚠ ${r.warnings.join("; ")}` : "") +
+      (refreshed ? " Selected in Stage." : LOOK_REFRESH_WARN);
+  } finally { endLookAction(); }
 });
 
 $("look-export").addEventListener("click", async () => {
   const name = $("look-name").value.trim();
   if (!name) { $("looks-status").textContent =
     "Name your saved custom look first, then export it."; return; }
-  const r = await api("POST", "/api/custom-look", { export: name })
-    .catch((e) => ({ error: e.message }));
-  if (!r || r.error || !r.export) {
-    $("looks-status").textContent = "Error: " +
-      ((r && r.error) || "export failed (save the look first?)");
-    return;
-  }
-  downloadJson(r.export,
-    name.replace(/[^\w-]+/g, "-") + ".amvfx-look.json");
-  $("looks-status").textContent = "Exported look \u201c" + name + "\u201d as a shareable file.";
+  if (!beginLookAction()) return;
+  try {
+    const r = await api("POST", "/api/custom-look", { export: name })
+      .catch((e) => ({ error: e.message }));
+    if (!r || r.error || !r.export) {
+      $("looks-status").textContent = "Error: " +
+        ((r && r.error) || "export failed (save the look first?)");
+      return;
+    }
+    downloadJson(r.export,
+      name.replace(/[^\w-]+/g, "-") + ".amvfx-look.json");
+    $("looks-status").textContent = "Exported look \u201c" + name + "\u201d as a shareable file.";
+  } finally { endLookAction(); }
 });
-$("look-import").addEventListener("click", () =>
-  $("look-import-file").click());
+$("look-delete").addEventListener("click", async () => {
+  // The API could always delete a custom look, but the desktop
+  // offered no way to do it — a saved look was permanent unless
+  // the user hand-edited custom_looks.json.
+  const lookName = $("look-name").value.trim();
+  if (!lookName) { $("looks-status").textContent =
+    "Name the saved custom look to delete first."; return; }
+  if (!confirm(`Delete custom look “${lookName}”? ` +
+      "This cannot be undone — export it first if you want a copy."))
+    return;
+  if (!beginLookAction()) return;
+  try {
+    const r = await api("POST", "/api/custom-look",
+      { name: lookName, delete: true }).catch((e) => ({ error: e.message }));
+    if (!r || r.error) {
+      $("looks-status").textContent = "Delete failed: " +
+        ((r && r.error) || "failed");
+      return;
+    }
+    if ($("look-name").value.trim() === lookName) $("look-name").value = "";
+    const refreshed = await refreshLookOptions();
+    $("looks-status").textContent =
+      `Deleted custom look “${r.deleted || lookName}”.` +
+      (refreshed ? "" : LOOK_REFRESH_WARN);
+  } finally { endLookAction(); }
+});
+$("look-import").addEventListener("click", () => {
+  if (!lookActionBusy) $("look-import-file").click();
+});
 $("look-import-file").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   e.target.value = "";
-  if (!file) return;
+  if (!file || !beginLookAction()) return;
   try {
     const data = JSON.parse(await file.text());
+    const importName = data && data.look && data.look.name;
+    const existing = existingCustomName(customLookNames, importName);
+    if (existing && !confirmReplaceCustom("look", existing)) {
+      $("looks-status").textContent =
+        `Import cancelled — existing look “${existing}” kept.`;
+      return;
+    }
     const r = await api("POST", "/api/custom-look", { import: data });
     if (!r || r.error) throw new Error((r && r.error) || "import failed");
-    refreshLookOptions();
-    $("looks-status").textContent =
-      "Imported look — it now appears in previews and Stage.";
+    const refreshed = await refreshLookOptions(r.saved || importName);
+    $("looks-status").textContent = (r.replaced
+      ? `Replaced custom look “${r.replaced}” with the imported ` +
+        `“${r.saved || importName}” — it now appears in previews ` +
+        "and Stage."
+      : `Imported look “${r.saved || importName}” — it now ` +
+        "appears in previews and Stage.") +
+      ((r.warnings || []).length
+        ? ` ⚠ ${r.warnings.join("; ")}` : "") +
+      (refreshed ? " Selected in Stage." : LOOK_REFRESH_WARN);
   } catch (err) {
     $("looks-status").textContent = "Import failed: " + err.message;
-  }
+  } finally { endLookAction(); }
 });
 
 // ---- changelog: latest update + full archive ----

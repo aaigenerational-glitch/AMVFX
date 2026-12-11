@@ -87,7 +87,16 @@ class Look:
     cobwebs: float = 0.0      # spatial cobwebs 0..1
     moths: float = 0.0        # spatial moths 0..1
 
+    # Clamp notes from validated() ("gamma 99 is outside ...;
+    # using 3"), mirroring relight settings.adjustments. Not a
+    # dataclass field (no annotation), so to_dict()/asdict and the
+    # saved preset format are unchanged; validated() sets an
+    # instance list, unvalidated looks read this empty default.
+    adjustments = []
+
     def validated(self):
+        adjustments = []
+
         def num(v, lo, hi, field):
             # np.bool_ is not a bool subclass, so it slipped past
             # this guard and float(np.True_) silently became 1.0
@@ -111,12 +120,24 @@ class Look:
                 # preset) overflows float() — it is finite and far
                 # outside the range, so clamp by sign like any
                 # other out-of-range value instead of crashing.
-                return hi if v > 0 else lo
+                out = hi if v > 0 else lo
+                adjustments.append(
+                    f"{field} is far outside the allowed range "
+                    f"{lo:g}..{hi:g}; using {out:g}")
+                return out
             except (TypeError, ValueError):
                 raise ValueError(f"look {field} must be a number") from None
             if not math.isfinite(v):
                 raise ValueError(f"look {field} must be finite")
-            return max(lo, min(hi, v))
+            out = max(lo, min(hi, v))
+            if out != v:
+                # Imported/hand-edited values used to clamp
+                # silently, so the saved/rendered look differed
+                # from the numbers asked for with no explanation.
+                adjustments.append(
+                    f"{field} {v:g} is outside the allowed range "
+                    f"{lo:g}..{hi:g}; using {out:g}")
+            return out
         # A null/non-string name (e.g. "name": null in an imported
         # preset) used to become the literal name "None" (bytes
         # became "b'x'"); fall back to the plain default instead.
@@ -134,7 +155,7 @@ class Look:
                       for c in self.name) \
             if isinstance(self.name, str) else ""
         name = " ".join(raw.split())[:80].rstrip()
-        return Look(name=name or "Look",
+        look = Look(name=name or "Look",
                     lift=num(self.lift, -0.5, 0.5, "lift"),
                     gamma=num(self.gamma, 0.2, 3.0, "gamma"),
                     gain=num(self.gain, 0.0, 3.0, "gain"),
@@ -235,6 +256,8 @@ class Look:
                                 "cobwebs"),
                     moths=num(self.moths, 0.0, 1.0,
                               "moths"))
+        look.adjustments = adjustments
+        return look
 
     def to_dict(self):
         return asdict(self.validated())

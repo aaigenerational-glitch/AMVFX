@@ -39,14 +39,38 @@ def _as_gray(a, shape, name):
     return np.clip(a, 0.0, 1.0)
 
 
-def _finite(value, name, lo, hi):
+def _finite(value, name, lo, hi, adjustments=None):
+    # Same traps looks.Look.validated refuses: a bool/np.bool_ flag,
+    # a quoted "0.5" from an API/form body, bytes, or a 1-element
+    # array all float() silently into a real setting. Refuse them
+    # plainly instead of staging with a value nobody asked for.
+    if isinstance(value, (bool, np.bool_, str, bytes, bytearray,
+                          memoryview)) or (
+            isinstance(value, np.ndarray) and value.ndim > 0):
+        raise ValueError(f"{name} must be a number")
     try:
         v = float(value)
+    except OverflowError:
+        # A huge int (10**400 in a JSON API body) overflows float()
+        # and escaped as a raw OverflowError past the desktop
+        # handler's clean-400 catch. It is finite and far outside
+        # the range, so clamp by sign like any out-of-range value.
+        out = hi if value > 0 else lo
+        if adjustments is not None:
+            adjustments.append(
+                f"{name} is far outside the allowed range "
+                f"{lo:g}..{hi:g}; using {out:g}")
+        return out
     except (TypeError, ValueError):
         raise ValueError(f"{name} must be a number") from None
-    if isinstance(value, bool) or not math.isfinite(v):
+    if not math.isfinite(v):
         raise ValueError(f"{name} must be a finite number")
-    return max(lo, min(hi, v))
+    out = max(lo, min(hi, v))
+    if out != v and adjustments is not None:
+        adjustments.append(
+            f"{name} {v:g} is outside the allowed range "
+            f"{lo:g}..{hi:g}; using {out:g}")
+    return out
 
 
 def sample_plate(plate):
@@ -111,7 +135,7 @@ def _shift(a, dy, dx):
 
 
 def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
-                   light_azimuth_deg=0.0):
+                   light_azimuth_deg=0.0, adjustments=None):
     """Shadow alpha (0..1, multiply plate by 1-this) cast behind and
     under the character: the silhouette blurred, pushed away from the
     light and downward, weighted toward the feet (bottom of the alpha
@@ -125,9 +149,11 @@ def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
     if a.ndim != 2 or 0 in a.shape or not np.all(np.isfinite(a)):
         raise ValueError("alpha must be a finite 2-D map")
     a = np.clip(a, 0.0, 1.0)
-    opacity = _finite(opacity, "opacity", 0.0, 1.0)
-    softness = int(round(_finite(softness, "softness", 0, 64)))
-    azimuth = _finite(light_azimuth_deg, "light_azimuth_deg", -1e6, 1e6)
+    opacity = _finite(opacity, "shadow_opacity", 0.0, 1.0, adjustments)
+    softness = int(round(_finite(softness, "shadow_softness", 0, 64,
+                                 adjustments)))
+    azimuth = _finite(light_azimuth_deg, "light_azimuth_deg", -1e6, 1e6,
+                      adjustments)
     if not a.any() or opacity == 0.0:
         return np.zeros_like(a)
     near = 0.5
@@ -157,13 +183,13 @@ def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
 
 
 def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
-              strength=0.8, width=2):
+              strength=0.8, width=2, adjustments=None):
     """Add plate-matched rim/back light to the character's silhouette
     edge on the side facing the plate's light. Returns new RGB."""
     rgb = _as_rgb(character_rgb, "character")
     a = _as_gray(alpha, rgb.shape[:2], "alpha")
-    strength = _finite(strength, "strength", 0.0, 4.0)
-    width = int(round(_finite(width, "width", 1, 16)))
+    strength = _finite(strength, "rim_strength", 0.0, 4.0, adjustments)
+    width = int(round(_finite(width, "rim_width", 1, 16, adjustments)))
     color = np.asarray(bright_color, dtype=np.float32)
     if color.shape != (3,) or not np.all(np.isfinite(color)):
         raise ValueError("bright_color must be three finite numbers")
@@ -177,7 +203,8 @@ def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
         eroded = np.minimum(eroded, a)
     edge = np.clip(a - eroded, 0.0, 1.0)
     gy, gx = np.gradient(a)
-    rad = math.radians(_finite(azimuth_deg, "azimuth_deg", -1e6, 1e6))
+    rad = math.radians(_finite(azimuth_deg, "azimuth_deg", -1e6,
+                               1e6, adjustments))
     # Edge normal points outward (down alpha gradient); rim shows where
     # the outward normal faces the light direction.
     lx, ly = math.sin(rad), math.cos(rad)
@@ -186,10 +213,10 @@ def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
     return np.clip(rgb + rim[:, :, None] * color[None, None, :], 0.0, 1.0)
 
 
-def placement_for_depth(depth_value):
+def placement_for_depth(depth_value, adjustments=None):
     """Depth-aware placement hint: nearer characters sit larger and
     lower in frame. depth 1 = near, 0 = far."""
-    d = _finite(depth_value, "depth_value", 0.0, 1.0)
+    d = _finite(depth_value, "depth_value", 0.0, 1.0, adjustments)
     return {"scale": 0.55 + 0.65 * d, "y_offset_frac": 0.18 * d - 0.06}
 
 
@@ -201,6 +228,33 @@ def _resize_bilinear(a, out_h, out_w):
         return a
     ys = np.clip((np.arange(out_h) + 0.5) * h / out_h - 0.5, 0, h - 1)
     xs = np.clip((np.arange(out_w) + 0.5) * w / out_w - 0.5, 0, w - 1)
+    y0, x0 = ys.astype(int), xs.astype(int)
+    y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
+    fy = (ys - y0).reshape(-1, 1).astype(np.float32)
+    fx = (xs - x0).reshape(1, -1).astype(np.float32)
+    if a.ndim == 3:
+        fy, fx = fy[:, :, None], fx[:, :, None]
+    top = a[y0][:, x0] * (1 - fx) + a[y0][:, x1] * fx
+    bot = a[y1][:, x0] * (1 - fx) + a[y1][:, x1] * fx
+    return (top * (1 - fy) + bot * fy).astype(np.float32)
+
+
+def _resize_visible(a, full_h, full_w, dest_y, dest_x, out_h, out_w):
+    """Bilinear-resize only the visible window of a placed character.
+
+    ``a`` would be resized to (full_h, full_w) and pasted at
+    (dest_y, dest_x) on the plate; only the (out_h, out_w) window
+    starting at the plate origin intersection is ever seen. Sampling
+    uses the same global coordinates as resizing the whole character,
+    so pixels are identical — but a panoramic/tall character (or one
+    placed mostly off-plate) no longer allocates the full placed size
+    first: a 2x200000 character on a 100px plate tried to allocate
+    9 GiB and crashed Stage with MemoryError before clipping."""
+    h, w = a.shape[:2]
+    ys = np.clip((np.arange(dest_y, dest_y + out_h) + 0.5) * h / full_h
+                 - 0.5, 0, h - 1)
+    xs = np.clip((np.arange(dest_x, dest_x + out_w) + 0.5) * w / full_w
+                 - 0.5, 0, w - 1)
     y0, x0 = ys.astype(int), xs.astype(int)
     y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
     fy = (ys - y0).reshape(-1, 1).astype(np.float32)
@@ -224,23 +278,42 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
     plate's exact shape, distorting any mismatched aspect."""
     char = _as_rgb(character_rgb, "character")
     a = _as_gray(alpha, char.shape[:2], "alpha")
-    if len(plate_shape) != 2 or min(plate_shape) < 1:
-        raise ValueError(f"plate_shape must be (h, w), got {plate_shape}")
-    ph, pw = int(plate_shape[0]), int(plate_shape[1])
+    try:
+        ph_raw, pw_raw = plate_shape
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"plate_shape must be (h, w), got {plate_shape!r}") from None
+    dims = []
+    for v in (ph_raw, pw_raw):
+        if isinstance(v, bool):
+            raise ValueError(
+                f"plate_shape must be (h, w) of positive integers, "
+                f"got {plate_shape!r}")
+        try:
+            iv = int(v)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(
+                f"plate_shape must be (h, w) of positive integers, "
+                f"got {plate_shape!r}") from None
+        if iv != v or iv < 1:
+            raise ValueError(
+                f"plate_shape must be (h, w) of positive integers, "
+                f"got {plate_shape!r}")
+        dims.append(iv)
+    ph, pw = dims
+    adjustments = []
     y_offset = 0.0
     if scale is None:
         if depth_value is not None:
-            hint = placement_for_depth(depth_value)
+            hint = placement_for_depth(depth_value, adjustments)
             scale, y_offset = hint["scale"], hint["y_offset_frac"]
         else:
             scale = 0.9
-    scale = _finite(scale, "scale", 0.05, 4.0)
-    cx = _finite(center_x, "center_x", -1.0, 2.0)
-    by = _finite(bottom_y, "bottom_y", -1.0, 2.0) + y_offset
+    scale = _finite(scale, "scale", 0.05, 4.0, adjustments)
+    cx = _finite(center_x, "center_x", -1.0, 2.0, adjustments)
+    by = _finite(bottom_y, "bottom_y", -1.0, 2.0, adjustments) + y_offset
     out_h = max(1, int(round(ph * scale)))
     out_w = max(1, int(round(out_h * char.shape[1] / char.shape[0])))
-    rgb = _resize_bilinear(char, out_h, out_w)
-    alp = _resize_bilinear(a, out_h, out_w)
     x0 = int(round(cx * pw - out_w / 2))
     y0 = int(round(by * ph - out_h))
     canvas_rgb = np.zeros((ph, pw, 3), np.float32)
@@ -250,11 +323,24 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
     w = min(out_w - sx0, pw - dx0)
     h = min(out_h - sy0, ph - dy0)
     if w > 0 and h > 0:
-        canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = rgb[sy0:sy0 + h, sx0:sx0 + w]
-        canvas_a[dy0:dy0 + h, dx0:dx0 + w] = alp[sy0:sy0 + h, sx0:sx0 + w]
+        # Resize only what lands on the plate (see _resize_visible):
+        # the full placed size can be gigapixels for extreme-aspect
+        # characters even though the plate is small.
+        canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = _resize_visible(
+            char, out_h, out_w, sy0, sx0, h, w)
+        canvas_a[dy0:dy0 + h, dx0:dx0 + w] = _resize_visible(
+            a, out_h, out_w, sy0, sx0, h, w)
+        visible_box = [dx0, dy0, w, h]
+        visible_fraction = (w * h) / float(out_w * out_h)
+    else:
+        visible_box, visible_fraction = None, 0.0
     return {"rgb": canvas_rgb, "alpha": canvas_a,
             "placement": {"scale": scale, "center_x": cx,
-                          "bottom_y": by, "box": [x0, y0, out_w, out_h]}}
+                          "bottom_y": by, "box": [x0, y0, out_w, out_h],
+                          "visible_box": visible_box,
+                          "visible_fraction": visible_fraction,
+                          "clipped": visible_fraction < 1.0,
+                          "adjustments": adjustments}}
 
 
 def composite(character_rgb, alpha, plate, depth=None,
@@ -270,13 +356,15 @@ def composite(character_rgb, alpha, plate, depth=None,
                          "the character on the plate first")
     a = _as_gray(alpha, char.shape[:2], "alpha")
     sample = sample_plate(plate_rgb)
+    adjustments = []
     shadow = contact_shadow(a, depth=depth, opacity=shadow_opacity,
                             softness=shadow_softness,
-                            light_azimuth_deg=sample["azimuth_deg"])
+                            light_azimuth_deg=sample["azimuth_deg"],
+                            adjustments=adjustments)
     lit = rim_light(char, a, sample["bright_color"],
                     azimuth_deg=sample["azimuth_deg"],
-                    strength=rim_strength)
+                    strength=rim_strength, adjustments=adjustments)
     grounded = plate_rgb * (1.0 - shadow[:, :, None])
     image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
     return {"image": np.clip(image, 0.0, 1.0), "shadow": shadow,
-            "plate_sample": sample}
+            "plate_sample": sample, "adjustments": adjustments}

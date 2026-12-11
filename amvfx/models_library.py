@@ -98,11 +98,67 @@ def catalog_entry(model_id):
 
 
 def hf_cache_dir():
-    return (os.environ.get("HF_HUB_CACHE")
-            or os.path.join(os.environ.get("HF_HOME")
-                            or os.path.join(os.path.expanduser("~"),
-                                            ".cache", "huggingface"),
-                            "hub"))
+    """The cache huggingface_hub actually uses.
+
+    Mirrors hub resolution exactly - HF_HUB_CACHE, else HF_HOME/hub,
+    else $XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub,
+    with ``~`` expanded. The old version ignored XDG_CACHE_HOME and
+    left a literal ``~`` in HF_HOME, so on such machines installed
+    models read as missing, Remove removed nothing, and Generate
+    re-downloaded models that were already on disk.
+    """
+    hub = os.environ.get("HF_HUB_CACHE")
+    if hub:
+        return os.path.expanduser(hub)
+    home = os.environ.get("HF_HOME")
+    if home:
+        return os.path.join(os.path.expanduser(home), "hub")
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = os.path.expanduser(xdg) if xdg else os.path.join(
+        os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "huggingface", "hub")
+
+
+def _fmt_bytes(nbytes):
+    if nbytes >= 1073741824:
+        return f"{nbytes / 1073741824:.2f} GB"
+    if nbytes >= 1048576:
+        return f"{nbytes / 1048576:.0f} MB"
+    return f"{max(1, round(nbytes / 1024))} KB"
+
+
+def _incomplete_blobs(folder):
+    """Interrupted downloads in ``blobs/``: (active, stale) lists.
+
+    huggingface_hub writes ``blobs/<sha>.<etag>.incomplete`` while
+    downloading - never inside ``snapshots/`` - so scanning snapshots
+    alone missed every real interrupted download. An incomplete file
+    whose finished blob also exists is a stale leftover (the download
+    completed via another path): reclaimable disk, not a partial
+    install. Only an incomplete with no finished blob is partial.
+    """
+    active, stale = [], []
+    blobs = os.path.join(folder, "blobs")
+    try:
+        names = os.listdir(blobs)
+    except OSError:
+        return active, stale
+    for name in names:
+        if not name.endswith(".incomplete"):
+            continue
+        path = os.path.join(blobs, name)
+        try:
+            nbytes = os.path.getsize(path)
+        except OSError:
+            continue
+        finished = os.path.join(blobs, name.split(".", 1)[0])
+        try:
+            done = os.path.isfile(finished) \
+                and os.path.getsize(finished) > 0
+        except OSError:
+            done = False
+        (stale if done else active).append((path, nbytes))
+    return active, stale
 
 
 _REPO_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
@@ -132,39 +188,429 @@ def _count(value):
     return int(value)
 
 
-def is_installed(repo):
+_WEIGHT_EXTS = (".onnx", ".onnx_data", ".safetensors", ".bin",
+                ".pth", ".pt", ".ckpt", ".gguf", ".npz", ".h5",
+                ".msgpack")
+
+
+def _repo_folder(repo):
+    return os.path.join(hf_cache_dir(),
+                        "models--" + repo.replace("/", "--"))
+
+
+def _folder_entry(folder):
+    """What sits at a model's cache-folder path.
+
+    Returns (kind, target): "missing" (nothing there), "dir" (a real
+    folder), "link" (a symlink/junction to a folder - moving models
+    to a bigger drive and linking back is a common setup), or
+    "blocking" (a broken link, a link to a file, or a stray file:
+    reads as not-downloaded yet blocks every install). ``target`` is
+    the resolved link destination, else "".
+    """
+    if os.path.islink(folder):
+        target = os.path.realpath(folder)
+        return ("link", target) if os.path.isdir(folder) \
+            else ("blocking", target)
+    if os.path.isdir(folder):
+        return "dir", ""
+    if os.path.lexists(folder):
+        return "blocking", ""
+    return "missing", ""
+
+
+def _blocking_detail(folder, target):
+    if target:
+        return (f"a broken link at {folder} (pointing at {target}, "
+                "which does not exist) blocks this model's folder - "
+                "Repair clears it and downloads, Remove clears it "
+                "only")
+    return (f"a file at {folder} blocks this model's folder - "
+            "Repair clears it and downloads, Remove clears it only")
+
+
+# Written into the repo cache folder at install time: the repo file
+# list Hugging Face reported, so completeness can be checked offline
+# forever after. One weight file is NOT a whole model - an interrupted
+# snapshot_download leaves the first files with no .incomplete blob
+# for the files that never started (ONNX graph without its external
+# data, Marigold with 1 of many safetensors), and that used to read
+# "installed" until Generate failed inside the model loader.
+_EXPECTED_MARKER = ".amvfx-expected.json"
+
+
+def _safe_relpaths(files):
+    """Repo-relative file paths safe to look for inside a snapshot."""
+    out = []
+    if not isinstance(files, list):
+        return out
+    for name in files[:10000]:
+        if not isinstance(name, str) or not name \
+                or name.startswith(("/", "\\")) or "\\" in name \
+                or ".." in name.split("/"):
+            continue
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _load_expected(folder):
+    """Expected repo files recorded at install, or None (legacy)."""
+    try:
+        with open(os.path.join(folder, _EXPECTED_MARKER),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    files = _safe_relpaths(
+        data.get("files") if isinstance(data, dict) else None)
+    return files or None
+
+
+def _write_expected(folder, repo, files):
+    files = _safe_relpaths(files)
+    if not files:
+        return False
+    tmp = os.path.join(folder, _EXPECTED_MARKER + f".tmp{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"repo": repo, "files": files}, fh)
+        os.replace(tmp, os.path.join(folder, _EXPECTED_MARKER))
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _missing_from_snapshots(present_by_rev, expected):
+    """Expected files missing from the most-complete single snapshot.
+
+    Files split across revision snapshots never combine: the loader
+    reads one snapshot, so one snapshot must hold everything.
+    """
+    if not expected:
+        return []
+    best = min(
+        (sorted(set(expected) - present)
+         for present in present_by_rev.values()),
+        key=len, default=sorted(expected))
+    return best
+
+
+def model_state(repo):
+    """Truthful install state for one repo in the HF cache.
+
+    ``installed`` requires real weight files: a snapshot holding only
+    README/config (an interrupted download), a ``.incomplete`` blob,
+    a zero-byte weight, or a snapshot link whose blob was deleted is
+    ``partial`` - generating on it would fail, so it must never read
+    as installed. ``missing`` means nothing usable is on disk.
+    """
     try:
         repo = validate_repo_id(repo)
     except ValueError:
-        return False
-    folder = os.path.join(hf_cache_dir(),
-                          "models--" + repo.replace("/", "--"))
+        return {"state": "missing", "installed": False, "size_bytes": 0,
+                "files": 0, "weight_files": 0, "detail": "bad repo id",
+                "incomplete_files": 0, "incomplete_bytes": 0,
+                "stale_incomplete_files": 0,
+                "stale_incomplete_bytes": 0,
+                "completeness_verified": False, "expected_files": 0,
+                "missing_files": [], "linked_target": ""}
+    folder = _repo_folder(repo)
+    entry_kind, linked_target = _folder_entry(folder)
     snapshots = os.path.join(folder, "snapshots")
-    if not os.path.isdir(snapshots):
-        return False
-    for root, _dirs, files in os.walk(snapshots):
-        for name in files:
-            if name.endswith((".incomplete", ".lock")):
-                continue  # a partial download is not an install
-            path = os.path.join(root, name)
-            try:
+    active_inc, stale_inc = _incomplete_blobs(folder)
+    incomplete_bytes = sum(n for _p, n in active_inc)
+    stale_bytes = sum(n for _p, n in stale_inc)
+    files = weights = incomplete = broken = 0
+    size = 0
+    seen = set()
+    present_by_rev = {}
+    if os.path.isdir(snapshots):
+        for root, _dirs, names in os.walk(snapshots):
+            for name in names:
+                path = os.path.join(root, name)
+                if name.endswith(".incomplete"):
+                    incomplete += 1
+                    continue
+                if name.endswith(".lock"):
+                    continue
+                is_weight = name.lower().endswith(_WEIGHT_EXTS)
                 # isfile follows symlinks: a snapshot link whose blob
-                # was deleted (or a zero-byte placeholder) is broken,
-                # not installed - generating would fail on it.
-                if os.path.isfile(path) and os.path.getsize(path) > 0:
-                    return True
+                # was deleted is broken, not installed.
+                if not os.path.isfile(path):
+                    if is_weight or os.path.islink(path):
+                        broken += 1
+                    continue
+                try:
+                    nbytes = os.path.getsize(path)
+                except OSError:
+                    broken += 1
+                    continue
+                files += 1
+                if nbytes > 0 or not is_weight:
+                    rel = os.path.relpath(path, snapshots)
+                    rev, _sep, inner = rel.partition(os.sep)
+                    present_by_rev.setdefault(rev, set()).add(
+                        inner.replace(os.sep, "/"))
+                real = os.path.realpath(path)
+                if real not in seen:  # snapshots share blobs
+                    seen.add(real)
+                    size += nbytes
+                if is_weight:
+                    if nbytes > 0:
+                        weights += 1
+                    else:
+                        broken += 1  # zero-byte placeholder weight
+    incomplete += len(active_inc)
+    expected = _load_expected(folder)
+    missing = _missing_from_snapshots(present_by_rev, expected)
+    if weights and not incomplete and not broken and not missing:
+        state = "installed"
+        detail = f"{weights} weight file(s) on disk"
+        detail += ("; completeness verified against the repo file "
+                   "list" if expected else
+                   "; completeness not verified - Reinstall / verify "
+                   "checks every repo file")
+    elif files or incomplete or broken or stale_inc or missing:
+        reasons = []
+        if missing:
+            shown = ", ".join(missing[:3]) + (
+                f" +{len(missing) - 3} more" if len(missing) > 3
+                else "")
+            reasons.append(
+                f"missing {len(missing)} of {len(expected)} repo "
+                f"file(s): {shown}")
+        if not weights:
+            reasons.append("no weight files yet")
+        if incomplete:
+            reasons.append(
+                f"{incomplete} incomplete download(s)"
+                + (f" ({_fmt_bytes(incomplete_bytes)} downloaded)"
+                   if incomplete_bytes else ""))
+        if broken:
+            reasons.append(f"{broken} broken/empty file(s)")
+        state = "partial"
+        detail = "partial download: " + ", ".join(reasons) \
+            + " - Repair resumes it"
+    else:
+        state, detail = "missing", "not downloaded"
+    if entry_kind == "blocking":
+        # Not plain "missing": the entry at the folder path makes
+        # Install/Repair fail, and the desktop only offers Remove
+        # for non-missing models - so this must read partial, with
+        # the fix named, or the model is stuck with no way out.
+        state = "partial"
+        detail = _blocking_detail(folder, linked_target)
+    elif entry_kind == "link":
+        detail += f"; folder is a link to {linked_target}"
+    if stale_inc:
+        detail += (f"; {len(stale_inc)} stale incomplete file(s) "
+                   f"({_fmt_bytes(stale_bytes)}) can be cleaned up")
+    return {"state": state, "installed": state == "installed",
+            "size_bytes": size, "files": files,
+            "weight_files": weights, "detail": detail,
+            "incomplete_files": incomplete,
+            "incomplete_bytes": incomplete_bytes,
+            "stale_incomplete_files": len(stale_inc),
+            "stale_incomplete_bytes": stale_bytes,
+            "completeness_verified": bool(expected) and not missing,
+            "expected_files": len(expected) if expected else 0,
+            "missing_files": missing,
+            "linked_target": linked_target}
+
+
+def _missing_expected(repo, expected):
+    """Expected repo files absent from every single snapshot."""
+    expected = _safe_relpaths(expected)
+    if not expected:
+        return []
+    snapshots = os.path.join(_repo_folder(repo), "snapshots")
+    present_by_rev = {}
+    try:
+        revs = os.listdir(snapshots)
+    except OSError:
+        revs = []
+    for rev in revs:
+        present = set()
+        for name in expected:
+            path = os.path.join(snapshots, rev, *name.split("/"))
+            try:
+                if os.path.isfile(path) and (
+                        os.path.getsize(path) > 0
+                        or not name.lower().endswith(_WEIGHT_EXTS)):
+                    present.add(name)
             except OSError:
-                continue
-    return False
+                pass
+        present_by_rev[rev] = present
+    return _missing_from_snapshots(present_by_rev, expected)
+
+
+def is_installed(repo):
+    return model_state(repo)["installed"]
 
 
 def library():
     out = []
     for entry in CATALOG:
         item = dict(entry)
-        item["installed"] = is_installed(entry["repo"])
+        item.update(model_state(entry["repo"]))
         out.append(item)
     return out
+
+
+def profile_readiness():
+    """Per-profile readiness: ready only when every model is whole."""
+    out = {}
+    for profile, ids in PROFILE_MODELS.items():
+        missing, partial = [], []
+        for mid in ids:
+            state = model_state(catalog_entry(mid)["repo"])["state"]
+            if state == "missing":
+                missing.append(mid)
+            elif state == "partial":
+                partial.append(mid)
+        out[profile] = {"ready": not missing and not partial,
+                        "missing": missing, "partial": partial}
+    out["gpu"]["deps_missing"] = gpu_deps_missing()
+    out["gpu"]["ready"] = out["gpu"]["ready"] \
+        and not out["gpu"]["deps_missing"]
+    return out
+
+
+def remove_model(model_id_or_repo, progress=None):
+    """Delete one model's cache folder - and nothing else.
+
+    The target is derived from the validated repo id inside the HF
+    cache, so a crafted id cannot reach outside it. Other models,
+    settings and presets are untouched.
+    """
+    import shutil
+    entry = catalog_entry(model_id_or_repo)
+    repo = entry["repo"] if entry else validate_repo_id(model_id_or_repo)
+    folder = _repo_folder(repo)
+    cache = os.path.abspath(hf_cache_dir())
+    if os.path.dirname(os.path.abspath(folder)) != cache:
+        raise ValueError(f"refusing to remove outside the model "
+                         f"cache: {folder}")
+    kind, target = _folder_entry(folder)
+    if kind == "missing":
+        return {"repo": repo, "removed": False, "freed_bytes": 0,
+                "detail": "not downloaded - nothing to remove"}
+    if kind == "blocking":
+        # A broken link / stray file at the folder path: removing
+        # that single entry is the whole job (it blocked installs
+        # while reading as "not downloaded").
+        freed = 0 if target else os.lstat(folder).st_size
+        os.remove(folder)
+        detail = ("removed the broken link blocking "
+                  f"{folder}" if target else
+                  f"removed the file blocking {folder}")
+        if progress:
+            progress(f"Removed {repo}", 1.0)
+        return {"repo": repo, "removed": True,
+                "freed_bytes": freed, "detail": detail}
+    delete_root, detail = folder, f"removed {folder}"
+    if kind == "link":
+        # rmtree refuses a symlink outright, so a model moved to
+        # another drive and linked back could never be removed.
+        # Delete the linked folder only when it is recognisably a
+        # model cache folder (blobs/ or snapshots/ inside) and is
+        # not an ancestor of the cache itself - a link pointing at
+        # e.g. Documents must refuse, deleting nothing.
+        cache_real = os.path.realpath(cache)
+        try:
+            contains_cache = os.path.commonpath(
+                [target, cache_real]) == target
+        except ValueError:
+            contains_cache = False
+        hf_shaped = any(os.path.isdir(os.path.join(target, sub))
+                        for sub in ("blobs", "snapshots"))
+        if contains_cache or not hf_shaped:
+            raise ValueError(
+                f"refusing to remove {repo}: its cache folder is a "
+                f"link to {target}, which is not a model cache "
+                "folder (no blobs/ or snapshots/ inside) - nothing "
+                "was deleted; remove the link or the folder "
+                "manually if that is really the model")
+        delete_root = target
+        detail = f"removed linked model folder {target} and its link"
+    # Freed = bytes actually inside this folder. lstat, never stat:
+    # snapshot/blob symlinks can point into a shared content-addressed
+    # store outside the folder, and following them claimed gigabytes
+    # freed that Remove never deletes. Real blobs inside the folder
+    # are walked in blobs/ and counted once (inode dedupe).
+    freed, seen = 0, set()
+    for root, _dirs, names in os.walk(delete_root):
+        for name in names:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                freed += st.st_size
+    if progress:
+        progress(f"Removing {repo}…", 0.5)
+    shutil.rmtree(delete_root)
+    if kind == "link":
+        os.remove(folder)
+    if progress:
+        progress(f"Removed {repo}", 1.0)
+    return {"repo": repo, "removed": True, "freed_bytes": freed,
+            "detail": detail}
+
+
+def prune_stale_incomplete(model_id_or_repo, progress=None):
+    """Delete stale ``.incomplete`` leftovers - and nothing else.
+
+    Only incomplete files whose finished blob already exists are
+    removed; an active partial download (no finished blob) is kept
+    so Repair can still resume it. Installed weights, snapshots,
+    settings and other models are untouched.
+    """
+    entry = catalog_entry(model_id_or_repo)
+    repo = entry["repo"] if entry else validate_repo_id(model_id_or_repo)
+    folder = _repo_folder(repo)
+    cache = os.path.abspath(hf_cache_dir())
+    if os.path.dirname(os.path.abspath(folder)) != cache:
+        raise ValueError(f"refusing to clean outside the model "
+                         f"cache: {folder}")
+    _active, stale = _incomplete_blobs(folder)
+    freed = 0
+    removed = 0
+    failed = 0
+    for path, nbytes in stale:
+        try:
+            os.remove(path)
+            freed += nbytes
+            removed += 1
+        except OSError:
+            # Locked/read-only stale file (common on Windows while
+            # another process holds it): it stays on disk, so it
+            # must not be counted as cleaned -- the old code
+            # reported every stale file removed and the Clean up
+            # button came straight back with no explanation.
+            failed += 1
+    if failed and not removed:
+        raise RuntimeError(
+            f"could not remove {failed} stale incomplete file(s) "
+            f"for {repo} - they may be locked by another process "
+            f"or read-only; close anything using the model cache "
+            f"and try Clean up again.")
+    if progress:
+        progress(f"Cleaned {removed} stale incomplete file(s) "
+                 f"for {repo}"
+                 + (f"; {failed} could not be removed (locked or "
+                    f"read-only)" if failed else ""), 1.0)
+    return {"repo": repo, "removed_files": removed,
+            "failed_files": failed, "freed_bytes": freed}
 
 
 def verify_repo(repo, timeout=20):
@@ -197,23 +643,88 @@ def verify_repo(repo, timeout=20):
             if isinstance(card, dict) else None}
 
 
-def install_model(model_id_or_repo, progress=None):
+def _check_cancel(cancel_event, where):
+    if cancel_event is not None and cancel_event.is_set():
+        from .pipeline import CancelledError
+        raise CancelledError(f"model install cancelled at {where}")
+
+
+def install_model(model_id_or_repo, progress=None, force=False,
+                  cancel_event=None):
+    """Install, repair a partial download, or (force) re-verify.
+
+    A partial download is never short-circuited as "already
+    installed": snapshot_download resumes/repairs it. ``force``
+    re-checks even a whole install against the repo (the desktop
+    Reinstall / verify button used to do nothing at all).
+    """
+    _check_cancel(cancel_event, "install start")
     entry = catalog_entry(model_id_or_repo)
     repo = entry["repo"] if entry else validate_repo_id(model_id_or_repo)
     if progress:
         progress(f"Verifying {repo} on Hugging Face…", 0.05)
     info = verify_repo(repo)
-    if is_installed(repo):
+    before = model_state(repo)
+    # Completeness against the live repo file list, not just "some
+    # weight exists": a legacy partial (graph without external data,
+    # no marker, no .incomplete) repairs instead of short-circuiting.
+    missing_before = _missing_expected(repo, info["files"])
+    if before["installed"] and not missing_before and not force:
+        recorded = _write_expected(_repo_folder(repo), repo,
+                                   info["files"])
         if progress:
             progress(f"{repo} already installed", 1.0)
-        return {"repo": repo, "installed": True, "already": True}
+        return {"repo": repo, "installed": True, "already": True,
+                "state": "installed",
+                "completeness_verified": bool(info["files"]),
+                "expected_recorded": recorded}
+    verb = ("Repairing" if before["state"] == "partial"
+            or missing_before
+            else "Re-verifying" if force else "Downloading")
     if progress:
-        progress(f"Downloading {repo} ({len(info['files'])} files)…", 0.2)
+        progress(f"{verb} {repo} ({len(info['files'])} files)…", 0.2)
+    # snapshot_download has no cancel hook: a transfer already in
+    # progress finishes, then this checkpoint stops before the
+    # install is recorded complete. Partial files stay in the
+    # cache and Repair resumes them.
+    _check_cancel(cancel_event, "download start")
+    folder = _repo_folder(repo)
+    kind, target = _folder_entry(folder)
+    if kind == "blocking":
+        # snapshot_download cannot create the repo folder while a
+        # broken link / stray file sits at its path; clear that
+        # single blocking entry (never a real folder or a working
+        # link to one) so Repair actually repairs.
+        if progress:
+            progress(f"Clearing the entry blocking {folder}…", 0.25)
+        os.remove(folder)
     from huggingface_hub import snapshot_download
     path = snapshot_download(repo)
+    _check_cancel(cancel_event, "download finish")
+    missing_after = _missing_expected(repo, info["files"])
+    if missing_after:
+        shown = ", ".join(missing_after[:3]) + (
+            f" +{len(missing_after) - 3} more"
+            if len(missing_after) > 3 else "")
+        raise RuntimeError(
+            f"{repo} download finished but {len(missing_after)} repo "
+            f"file(s) are still missing: {shown} - check disk space "
+            "and try Repair again.")
+    recorded = _write_expected(_repo_folder(repo), repo, info["files"])
+    after = model_state(repo)
+    if not after["installed"]:
+        raise RuntimeError(
+            f"{repo} download finished but is still "
+            f"{after['state']} ({after['detail']}) - check disk "
+            "space and try Repair again.")
     if progress:
         progress(f"Installed {repo}", 1.0)
-    return {"repo": repo, "installed": True, "path": path}
+    return {"repo": repo, "installed": True, "path": path,
+            "state": "installed",
+            "completeness_verified": bool(info["files"]),
+            "expected_recorded": recorded,
+            "repaired": before["state"] == "partial"
+            or bool(missing_before)}
 
 
 def missing_for_profile(profile):
@@ -235,8 +746,9 @@ def gpu_deps_missing():
     return missing
 
 
-def ensure_gpu_deps(progress=None):
+def ensure_gpu_deps(progress=None, cancel_event=None):
     """Lite install + GPU profile: install torch/diffusers into the venv."""
+    _check_cancel(cancel_event, "GPU dependency check")
     missing = gpu_deps_missing()
     if not missing:
         return {"installed": [], "already": True}
@@ -247,29 +759,65 @@ def ensure_gpu_deps(progress=None):
     req = os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "requirements.txt")
     cmd = [sys.executable, "-m", "pip", "install", "-r", req]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # Popen + poll, not subprocess.run: pip can run for many minutes
+    # and the install-profile job advertises Cancel, so a cancel
+    # must actually stop pip (the old run() ignored the event for
+    # the whole install). The poll also heartbeats elapsed time so
+    # a long install never looks like a hang.
+    import time
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    started = time.monotonic()
+    stderr = ""
+    while True:
+        try:
+            _out, stderr = proc.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                from .pipeline import CancelledError
+                raise CancelledError(
+                    "GPU dependency install cancelled - pip was "
+                    "stopped; run Install GPU profile again to "
+                    "resume (pip reuses what it already fetched).")
+            if progress:
+                progress(
+                    "Installing GPU dependencies into the venv: "
+                    + ", ".join(missing)
+                    + f" (one-time, large download; "
+                      f"{int(time.monotonic() - started)}s elapsed)…",
+                    0.1)
     if proc.returncode != 0:
         raise RuntimeError(
             "GPU dependency install failed. Run manually: "
-            f"{' '.join(cmd)}\n{proc.stderr[-800:]}")
+            f"{' '.join(cmd)}\n{(stderr or '')[-800:]}")
     if progress:
         progress("GPU dependencies installed", 0.5)
     return {"installed": missing}
 
 
-def ensure_profile_ready(profile, progress=None):
+def ensure_profile_ready(profile, progress=None, cancel_event=None):
     """Auto-install everything a generate needs before it starts."""
+    _check_cancel(cancel_event, "profile install start")
     if profile == "gpu":
-        ensure_gpu_deps(progress)
+        ensure_gpu_deps(progress, cancel_event=cancel_event)
     missing = missing_for_profile(profile)
     total = max(1, len(missing))
     for i, entry in enumerate(missing):
+        _check_cancel(cancel_event,
+                      f"model {i + 1}/{total} of profile install")
         if progress:
             progress(f"Installing model {i + 1}/{total}: "
                      f"{entry['name']}…", 0.05 + 0.2 * i / total)
         base = 0.05 + 0.2 * i / total
         install_model(
-            entry["id"],
+            entry["id"], cancel_event=cancel_event,
             progress=(lambda msg, frac, base=base: progress(
                 msg, base + 0.2 * frac / total)) if progress else None)
     return {"profile": profile,

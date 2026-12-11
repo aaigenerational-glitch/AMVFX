@@ -5,7 +5,8 @@ Builds a relightable plate from an AMVFX job folder (the output of
 
 * a plane with the source image/video aspect, and
 * an "AMVFX_PBR" shader node group that loads the source plate and every
-  generated pass (PNG sequences or per-pass MP4s) and wires them into a
+  generated pass (PNG/JPEG/TIFF sequences or per-pass movies in any
+  Output Module container) and wires them into a
   Principled BSDF the way a compositor expects:
 
       Source/ BaseColor -> Base Color   (x AO multiply when AO exists)
@@ -357,30 +358,172 @@ PASS_STYLE = {
     "ao": ("Non-Color", "AO"),
     "depth": ("Non-Color", "Depth (Z)"),
 }
-VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv")
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
+# Sequence formats the Output Module can write (amvfx/io_utils.py
+# IMAGE_FORMATS: png/jpeg/tiff -> .png/.jpg/.tif; the long spellings
+# are accepted too so a hand-renamed sequence still loads). The
+# add-on ships standalone and cannot import amvfx, so this table is
+# duplicated here and pinned to the engine's by
+# tests/test_blender_job_formats.py.
+SEQUENCE_FORMAT_EXTS = {"png": ".png", "jpeg": ".jpg", "tiff": ".tif"}
+SEQUENCE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 
 
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
 
-def _pass_files(job, pass_name):
+def _natural_key(name):
+    """Sort key where frame_9999 precedes frame_10000 (plain string
+    sort puts frame_10000 first, so a >9999-frame sequence loaded
+    starting at the wrong frame)."""
+    parts, num = [], ""
+    for ch in name:
+        if ch.isdigit():
+            num += ch
+        else:
+            if num:
+                parts.append((1, int(num), ""))
+                num = ""
+            parts.append((0, 0, ch.lower()))
+    if num:
+        parts.append((1, int(num), ""))
+    return parts
+
+
+def _job_manifest(job):
+    """The job's manifest.json as a dict; {} when absent/corrupt/not
+    a dict, so a damaged manifest degrades to filesystem detection
+    instead of crashing the operator."""
+    try:
+        with open(os.path.join(job, "manifest.json")) as f:
+            manifest = json.load(f)
+    except Exception:
+        return {}
+    return manifest if isinstance(manifest, dict) else {}
+
+
+def _manifest_frames(manifest):
+    frames = manifest.get("frames")
+    if isinstance(frames, bool) or not isinstance(frames, int):
+        return 1
+    return max(1, frames)
+
+
+def _manifest_passes(manifest):
+    passes = manifest.get("passes")
+    if not isinstance(passes, list):
+        return []
+    return [p for p in passes if p in PASS_STYLE]
+
+
+def _manifest_exports(manifest):
+    exports = manifest.get("exports")
+    return exports if isinstance(exports, dict) else {}
+
+
+def _pass_files(job, pass_name, manifest=None):
+    """Sequence frame files for a pass, in frame order.
+
+    The manifest's declared image_format wins; otherwise the format
+    with the most frames in the folder (a stale .png left beside a
+    fresh .jpg sequence must not split the sequence Blender loads).
+    """
     d = os.path.join(job, pass_name)
     if not os.path.isdir(d):
         return []
-    return sorted(os.path.join(d, f) for f in os.listdir(d)
-                  if f.lower().endswith(".png"))
+    by_ext = {}
+    for f in os.listdir(d):
+        ext = os.path.splitext(f)[1].lower()
+        if ext in SEQUENCE_EXTS:
+            by_ext.setdefault(ext, []).append(f)
+    if not by_ext:
+        return []
+    declared = SEQUENCE_FORMAT_EXTS.get(
+        _manifest_exports(manifest or {}).get("image_format"))
+    if declared in by_ext:
+        ext = declared
+    else:
+        ext = max(SEQUENCE_EXTS,
+                  key=lambda e: (len(by_ext.get(e, ())),
+                                 -SEQUENCE_EXTS.index(e)))
+    return [os.path.join(d, f)
+            for f in sorted(by_ext[ext], key=_natural_key)]
 
 
-def _load_pass_image(job, pass_name, frame_count, prefer_mp4):
-    """Load a pass as a movie clip or PNG sequence image datablock."""
-    if prefer_mp4:
-        mp4 = os.path.join(job, pass_name + ".mp4")
-        if os.path.isfile(mp4):
-            img = bpy.data.images.load(mp4)
-            img.source = "MOVIE"
-            return img
-    files = _pass_files(job, pass_name)
+def _pass_movie(job, pass_name, manifest=None):
+    """The per-pass movie file for a pass, or None.
+
+    Manifest first: exports.video_files names the exact container
+    (ProRes .mov, VP9 .webm/.mkv, H.264 .mp4); only plain filenames
+    inside the job folder are trusted. Filesystem fallback checks
+    every container, declared one first.
+    """
+    exports = _manifest_exports(manifest or {})
+    for name in exports.get("video_files") or []:
+        if not isinstance(name, str):
+            continue
+        if os.path.basename(name) != name:
+            continue
+        stem, ext = os.path.splitext(name)
+        if stem == pass_name and ext.lower() in VIDEO_EXTS:
+            path = os.path.join(job, name)
+            if os.path.isfile(path):
+                return path
+    declared = "." + str(exports.get("video_container") or "").lower()
+    exts = ((declared,) if declared in VIDEO_EXTS else ()) + VIDEO_EXTS
+    for ext in exts:
+        path = os.path.join(job, pass_name + ext)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _job_is_exr_only(job, manifest=None):
+    """True when the job's passes exist only as multi-layer EXR
+    layers. A shader Image Texture cannot pick a named layer out of
+    a multi-layer EXR, so the plate/camera/stage builders must say
+    so plainly instead of building an empty plate that claims the
+    manifest's passes."""
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    exports = _manifest_exports(manifest)
+    exr_dir = os.path.join(job, "exr")
+    has_exr = os.path.isdir(exr_dir) and any(
+        f.lower().endswith(".exr") for f in os.listdir(exr_dir))
+    if not has_exr:
+        return False
+    if exports.get("output_mode") == "exr":
+        return True
+    # No declared mode (older/hand-made job): EXR-only when neither a
+    # sequence nor a movie exists for the source pass.
+    return not _pass_files(job, "source", manifest) and \
+        not _pass_movie(job, "source", manifest)
+
+
+EXR_ONLY_MESSAGE = (
+    "This job's passes are multi-layer EXR only, and a shader image "
+    "texture cannot pick a named pass layer out of one. Re-export "
+    "the job as an image sequence or per-pass movies (Generate tab "
+    "Output Module), or use the EXR in the Compositor, where layers "
+    "can be selected.")
+
+
+def _load_pass_image(job, pass_name, frame_count, prefer_movie,
+                     manifest=None):
+    """Load a pass as a movie clip or image-sequence datablock.
+
+    ``prefer_movie`` only breaks the tie when both exist (older jobs
+    carry PNG sequences plus MP4s): a video-only job loads its movie
+    whatever the toggle says, and a JPEG/TIFF sequence loads like a
+    PNG one — the Output Module's exclusive modes must all import.
+    """
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    movie = _pass_movie(job, pass_name, manifest)
+    files = _pass_files(job, pass_name, manifest)
+    if movie and (prefer_movie or not files):
+        img = bpy.data.images.load(movie)
+        img.source = "MOVIE"
+        return img
     if not files:
         return None
     img = bpy.data.images.load(files[0])
@@ -630,11 +773,16 @@ class AMVFXProps(PropertyGroup):
     job_dir: StringProperty(
         name="AMVFX Job Folder",
         description="Folder produced by an AMVFX run (contains manifest.json "
-                    "and one subfolder per pass)",
+                    "plus pass sequences or per-pass movies)",
         subtype="DIR_PATH")
+    # Attribute name kept as prefer_mp4 so saved .blend files keep
+    # their setting; it now means any per-pass movie container.
     prefer_mp4: BoolProperty(
-        name="Use per-pass MP4s (video jobs)",
-        description="Load the <pass>.mp4 movie clips instead of PNG sequences",
+        name="Use per-pass movies (video jobs)",
+        description="When a job has both, load the per-pass movies "
+                    "(MP4/MOV/WebM/MKV) instead of the image sequences "
+                    "(PNG/JPEG/TIFF); video-only and sequence-only "
+                    "jobs load either way",
         default=True)
     z_depth_enabled: BoolProperty(
         name="Z-Displacement (Z-Depth)",
@@ -1273,8 +1421,13 @@ class AMVFXProps(PropertyGroup):
 # node graph construction
 # --------------------------------------------------------------------------
 
-def build_group(job, frame_count, props):
-    """Create (or replace) the AMVFX_PBR node group for a job folder."""
+def build_group(job, frame_count, props, manifest=None):
+    """Create (or replace) the AMVFX_PBR node group for a job folder.
+
+    Returns (node_group, loaded_pass_names) — loaded, not claimed:
+    a pass the manifest lists but whose files are missing must not
+    be reported as built.
+    """
     old = bpy.data.node_groups.get(GROUP_NAME)
     if old:
         bpy.data.node_groups.remove(old)
@@ -1306,11 +1459,14 @@ def build_group(job, frame_count, props):
 
     y = 420
     tex_nodes = {}
+    loaded = []
     for pass_name in ("source", "basecolor", "roughness", "metallic",
                       "specular", "normal", "alpha", "ao", "depth"):
-        img = _load_pass_image(job, pass_name, frame_count, props.prefer_mp4)
+        img = _load_pass_image(job, pass_name, frame_count,
+                               props.prefer_mp4, manifest)
         if img is None:
             continue
+        loaded.append(pass_name)
         colorspace, label = PASS_STYLE[pass_name]
         try:
             img.colorspace_settings.name = colorspace
@@ -1389,7 +1545,7 @@ def build_group(job, frame_count, props):
         links.new(gin.outputs["Z-Depth Strength"], disp.inputs["Scale"])
         links.new(gin.outputs["Z-Depth Midlevel"], disp.inputs["Midlevel"])
         links.new(disp.outputs["Displacement"], gout.inputs["Displacement"])
-    return ng
+    return ng, loaded
 
 
 def build_plate(context):
@@ -1398,25 +1554,20 @@ def build_plate(context):
     if not job or not os.path.isdir(job):
         return None, "Pick an AMVFX job folder first."
 
-    frame_count = 1
-    passes = []
-    manifest_path = os.path.join(job, "manifest.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path) as f:
-                manifest = json.load(f)
-            frame_count = int(manifest.get("frames", 1))
-            passes = manifest.get("passes", [])
-        except Exception:
-            pass
-    if not passes:
-        passes = [d for d in os.listdir(job)
-                  if os.path.isdir(os.path.join(job, d))]
+    manifest = _job_manifest(job)
+    if _job_is_exr_only(job, manifest):
+        return None, EXR_ONLY_MESSAGE
+    frame_count = _manifest_frames(manifest)
     if frame_count <= 1:
-        files = _pass_files(job, "source") or _pass_files(job, "depth")
+        files = _pass_files(job, "source", manifest) or \
+            _pass_files(job, "depth", manifest)
         frame_count = max(1, len(files))
 
-    ng = build_group(job, frame_count, props)
+    ng, passes = build_group(job, frame_count, props, manifest)
+    if not passes:
+        return None, ("No AMVFX passes found in that folder — pick a "
+                      "job folder with pass sequences (PNG/JPEG/TIFF) "
+                      "or per-pass movies (MP4/MOV/WebM/MKV).")
 
     # material: group node -> material output (surface + displacement)
     mat = bpy.data.materials.get(MAT_NAME) or \
@@ -1442,12 +1593,13 @@ def build_plate(context):
             except Exception:
                 pass
 
-    # plate object with the source aspect ratio
+    # plate object with the source aspect ratio (any sequence format
+    # or movie container, not just PNG)
     src_img = None
     for cand in ("source", "basecolor", "depth"):
-        files = _pass_files(job, cand)
-        if files:
-            src_img = bpy.data.images.load(files[0])
+        src_img = _load_pass_image(job, cand, frame_count,
+                                   props.prefer_mp4, manifest)
+        if src_img is not None:
             break
     aspect = 16.0 / 9.0
     if src_img and src_img.size[1]:
@@ -1518,31 +1670,23 @@ def build_camera(context):
     if not job or not os.path.isdir(job):
         return None, "Pick an AMVFX job folder first."
 
-    frame_count = 1
-    manifest_path = os.path.join(job, "manifest.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path) as f:
-                frame_count = int(json.load(f).get("frames", 1))
-        except Exception:
-            pass
+    manifest = _job_manifest(job)
+    if _job_is_exr_only(job, manifest):
+        return None, EXR_ONLY_MESSAGE
+    frame_count = _manifest_frames(manifest)
 
-    # plate image: prefer the per-pass movie, else the PNG sequence
+    # plate image: per-pass movie (any container) or sequence (any
+    # format), per the toggle when both exist
     img = None
-    if props.prefer_mp4:
-        mp4 = os.path.join(job, "source.mp4")
-        if os.path.isfile(mp4):
-            img = bpy.data.images.load(mp4)
-            img.source = "MOVIE"
+    for cand in ("source", "basecolor", "depth"):
+        img = _load_pass_image(job, cand, frame_count,
+                               props.prefer_mp4, manifest)
+        if img is not None:
+            break
     if img is None:
-        files = _pass_files(job, "source") or _pass_files(job, "basecolor") \
-            or _pass_files(job, "depth")
-        if not files:
-            return None, "No source plate found in the job folder."
-        img = bpy.data.images.load(files[0])
-        if len(files) > 1:
-            img.source = "SEQUENCE"
-            img.frame_duration = max(1, frame_count)
+        return None, "No source plate found in the job folder."
+    if img.source in ("SEQUENCE", "MOVIE") and frame_count > 1:
+        img.frame_duration = frame_count
     if not img.size[0] or not img.size[1]:
         return None, "Source plate has no size - cannot match a camera."
     width, height = img.size[0], img.size[1]
@@ -1702,25 +1846,24 @@ def build_depth_layers(context):
       distance, so the framing matches the original plate — a layer
       pushed back looks the same size, it just moves slower,
     * re-running clears the old layers first (no duplicates),
-    * needs the source + depth passes in the job folder (PNG sequence
-      or per-pass MP4; video jobs animate with the frame).
+    * needs the source + depth passes in the job folder (image
+      sequence or per-pass movie, any Output Module format; video
+      jobs animate with the frame).
     """
     props = context.scene.amvfx
     job = bpy.path.abspath(props.job_dir)
     if not job or not os.path.isdir(job):
         return None, "Pick an AMVFX job folder first."
 
-    frame_count = 1
-    manifest_path = os.path.join(job, "manifest.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path) as f:
-                frame_count = int(json.load(f).get("frames", 1))
-        except Exception:
-            pass
+    manifest = _job_manifest(job)
+    if _job_is_exr_only(job, manifest):
+        return None, EXR_ONLY_MESSAGE
+    frame_count = _manifest_frames(manifest)
 
-    src_img = _load_pass_image(job, "source", frame_count, props.prefer_mp4)
-    depth_img = _load_pass_image(job, "depth", frame_count, props.prefer_mp4)
+    src_img = _load_pass_image(job, "source", frame_count,
+                               props.prefer_mp4, manifest)
+    depth_img = _load_pass_image(job, "depth", frame_count,
+                                 props.prefer_mp4, manifest)
     if src_img is None:
         return None, "No source plate found in the job folder."
     if depth_img is None:

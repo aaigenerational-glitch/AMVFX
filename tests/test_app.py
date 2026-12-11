@@ -50,7 +50,7 @@ def test_note_exr_and_no_mp4():
     m = _manifest(exports={"mp4_per_pass": False, "multilayer_exr": True})
     note = app_module.format_job_note(m, "/tmp/out")
     assert "per-pass MP4s" not in note, note
-    assert "multi-layer EXRs" in note, note
+    assert "multi-layer EXR companion" in note, note
     assert note.endswith("Output folder: /tmp/out"), note
     print("PASS test_note_exr_and_no_mp4")
 

@@ -472,6 +472,6 @@ def test_drag_light_and_electron33_drop():
     # stale live overlay + duplicate-job + escaped discovery error
     assert "relPlayer.overlay.hidden = true" in js
     assert "runningBars" in js
-    assert "Discovery failed: ${esc(r.error)}" in js
+    assert 'Discovery failed for "${esc(q)}": ' in js and "${esc(r.error)}" in js
     css = read("desktop", "renderer", "styles.css")
     assert ".light-handle" in css and "touch-action:none" in css

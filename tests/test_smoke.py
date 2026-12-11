@@ -70,12 +70,14 @@ def test_lite_video_smoke():
                 png = os.path.join(pdir, f"frame_{i:04d}.png")
                 assert os.path.isfile(png), png
                 assert os.path.getsize(png) > 0, png
-        # per-pass MP4s when ffmpeg is available
-        if shutil.which("ffmpeg"):
-            assert manifest["exports"]["mp4_per_pass"] is True, manifest
-            for pname in pipeline.LITE_PASSES:
-                mp4 = os.path.join(out_dir, f"{pname}.mp4")
-                assert os.path.isfile(mp4), mp4
+        # exclusive output: sequence is the default primary, so no
+        # per-pass MP4s / EXR are silently produced alongside it
+        assert manifest["exports"]["output_mode"] == "sequence", manifest
+        assert manifest["exports"]["video_per_pass"] is False, manifest
+        assert manifest["exports"]["multilayer_exr"] is False, manifest
+        for pname in pipeline.LITE_PASSES:
+            assert not os.path.exists(
+                os.path.join(out_dir, f"{pname}.mp4")), pname
         # value sanity: the passes are real model output, not blank files
         import cv2
         alpha = cv2.imread(os.path.join(out_dir, "alpha", "frame_0000.png"),

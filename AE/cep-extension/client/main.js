@@ -259,11 +259,51 @@ $("sel").addEventListener("click", function () {
     } catch (e) { status("Selected-clip reply unreadable: " + raw, "err"); }
   });
 });
+
+/* Windows-safe default job-folder name, mirroring amvfx/naming.py:
+ * raw "<stem>_amvfx" made uncreatable folders for long stems
+ * (>255 component), illegal chars and whitespace/dot stems.
+ * Sanitised/truncated names carry an FNV-1a hash of the original so
+ * distinct clips never merge; safe names pass through unchanged. */
+function amvfxHash8(text) {
+  var utf8 = unescape(encodeURIComponent(text)), h = 0x811c9dc5, i;
+  for (i = 0; i < utf8.length; i++) {
+    h ^= utf8.charCodeAt(i);
+    /* 32-bit multiply without Math.imul (ExtendScript is ES3) and
+     * without float precision loss past 2^53. */
+    var lo = (h & 0xffff) * 0x01000193;
+    var hi = ((h >>> 16) * 0x01000193 & 0xffff) << 16;
+    h = (lo + hi) >>> 0;
+  }
+  var hex = h.toString(16);
+  while (hex.length < 8) hex = "0" + hex;
+  return hex;
+}
+function amvfxUtf8Len(text) {
+  return unescape(encodeURIComponent(text)).length;
+}
+function amvfxSafeJobName(stem) {
+  var original = String(stem) + "_amvfx";
+  try { original = original.normalize("NFC"); } catch (e) {}
+  var core = original.slice(0, original.length - 6)
+    .replace(/[<>:"\/\\|?*\u0000-\u001f\u007f]/g, "_")
+    .replace(/^[ .]+/, "").replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  var candidate = core + "_amvfx";
+  if (candidate === original && candidate.length <= 200 &&
+      amvfxUtf8Len(candidate) <= 200) return candidate;
+  var tag = "-" + amvfxHash8(original);
+  while (core.length && (core.length + tag.length + 6 > 200 ||
+         amvfxUtf8Len(core) + tag.length + 6 > 200))
+    core = core.slice(0, core.length - 1).replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  return core + tag + "_amvfx";
+}
 function outFolderFor(src) {
   var norm = src.replace(/\\/g, "/");
   var dir = norm.slice(0, norm.lastIndexOf("/"));
   var base = norm.slice(norm.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
-  return dir + "/" + base + "_amvfx";
+  return dir + "/" + amvfxSafeJobName(base);
 }
 $("gen").addEventListener("click", function () {
   var src = $("src").value.trim();
@@ -293,19 +333,47 @@ $("gen").addEventListener("click", function () {
 });
 
 /* ---------- import / library ---------- */
+/* Output Module modes: sequence (png/jpg/tif), per-pass video
+ * (mp4/mov/webm/mkv) or multi-layer EXR — the old PNG-or-.mp4 scan
+ * reported ProRes/VP9/JPEG/TIFF/EXR jobs as "no passes". */
+var SEQ_RE = /\.(png|jpe?g|tiff?|exr)$/i;
+var VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+function readManifest(jobDir) {
+  try {
+    return JSON.parse(node.fs.readFileSync(jobDir + "/manifest.json", "utf8"));
+  } catch (e) { return null; }
+}
+function seqFiles(dir) {
+  try {
+    return node.fs.readdirSync(dir)
+      .filter(function (f) { return SEQ_RE.test(f); }).sort();
+  } catch (e) { return []; }
+}
+function passMovie(jobDir, name, manifest) {
+  var declared = (manifest && manifest.exports &&
+                  manifest.exports.video_files) || [];
+  for (var i = 0; i < declared.length; i++)
+    if (declared[i].indexOf(name + ".") === 0 &&
+        exists(jobDir + "/" + declared[i]))
+      return jobDir + "/" + declared[i];
+  for (var j = 0; j < VID_EXTS.length; j++) {
+    var p = jobDir + "/" + name + "." + VID_EXTS[j];
+    if (exists(p)) return p;
+  }
+  return "";
+}
 function scanPasses(jobDir) {
   var found = [];
   if (!node || !jobDir) return found;
+  var manifest = readManifest(jobDir);
   PASSES.concat(["relit"]).forEach(function (name) {
     try {
-      var d = jobDir + "/" + name;
-      if (node.fs.existsSync(d) &&
-          node.fs.readdirSync(d).some(function (f) { return /\.png$/i.test(f); }))
-        found.push(name);
-      else if (node.fs.existsSync(jobDir + "/" + name + ".mp4"))
+      if (seqFiles(jobDir + "/" + name).length ||
+          passMovie(jobDir, name, manifest))
         found.push(name);
     } catch (e) {}
   });
+  if (seqFiles(jobDir + "/exr").length) found.push("exr");
   return found;
 }
 function setJobDir(p) {
@@ -319,10 +387,10 @@ function setJobDir(p) {
   }).join("");
   state.frameCount = 0;
   if (node && p) {
-    try {
-      state.frameCount = node.fs.readdirSync(p + "/source")
-        .filter(function (f) { return /\.png$/i.test(f); }).length;
-    } catch (e) {}
+    var manifest = readManifest(p);
+    state.frameCount = (manifest && manifest.frames) ||
+      seqFiles(p + "/source").length ||
+      seqFiles(p + "/exr").length;
   }
   $("frameScrub").max = Math.max(0, state.frameCount - 1);
   state.frame = Math.min(state.frame, Math.max(0, state.frameCount - 1));
@@ -344,8 +412,9 @@ function importJob(jobDir, relightComp) {
   var found = scanPasses(jobDir);
   if (!found.length) {
     status("No passes found in “" + jobDir + "”. Expected subfolders like " +
-           "source/ alpha/ depth/ (or per-pass .mp4 files). Generate " +
-           "passes first, or pick the …_amvfx folder.", "err"); return;
+           "source/ alpha/ depth/, per-pass movies (.mp4/.mov/.webm/.mkv) " +
+           "or an exr/ sequence. Generate passes first, or pick the " +
+           "…_amvfx folder.", "err"); return;
   }
   status("Importing " + found.join(", ") + "…");
   host(relightComp ? "amvfxImportRelightJson" : "amvfxImportFolderJson",
@@ -376,16 +445,26 @@ function loadLibrary() {
   entries.slice().reverse().forEach(function (en) {
     if (!en || !en.output) return;
     var card = document.createElement("div"); card.className = "libCard";
-    var thumb = en.output + "/relit/frame_0001.png";
-    if (!exists(thumb)) thumb = en.output + "/source/frame_0001.png";
-    var vid = en.output + "/source.mp4";
-    var media = exists(vid)
+    var manifest = readManifest(en.output);
+    var vid = passMovie(en.output, "source", manifest);
+    var thumb = "";
+    ["relit", "source"].forEach(function (d) {
+      if (thumb) return;
+      var files = seqFiles(en.output + "/" + d)
+        .filter(function (f) { return !/\.exr$/i.test(f); });
+      if (files.length) thumb = en.output + "/" + d + "/" + files[0];
+    });
+    var media = vid
       ? '<video muted loop preload="metadata" src="' + fileUrl(vid) + '"></video>'
-      : '<img src="' + fileUrl(thumb) + '">';
+      : thumb ? '<img src="' + fileUrl(thumb) + '">'
+      : '<div class="libNoThumb">EXR job</div>';
     card.innerHTML = media + '<div class="libMeta"><b></b><span></span></div>';
     card.querySelector("b").textContent = en.input || en.output;
+    var mode = manifest && manifest.exports &&
+               manifest.exports.output_mode;
     card.querySelector("span").textContent =
-      (en.frames || "?") + " frames · " + (en.resolution || "") + " · " +
+      (en.frames || (manifest && manifest.frames) || "?") + " frames · " +
+      (en.resolution || "") + (mode ? " · " + mode : "") + " · " +
       String(en.time || "").slice(0, 10);
     var v = card.querySelector("video");
     if (v) { card.addEventListener("mouseenter", function () { v.play(); });
@@ -443,8 +522,10 @@ function renderPreview() {
       status("Live preview failed: " +
         (err.split("\n").filter(Boolean).pop() || "engine error") +
         " (showing source frame)", "err");
-      $("stageImg").src = fileUrl(state.jobDir + "/source/frame_" +
-        String(state.frame + 1).padStart(4, "0") + ".png");
+      var srcFiles = seqFiles(state.jobDir + "/source");
+      if (srcFiles.length)
+        $("stageImg").src = fileUrl(state.jobDir + "/source/" +
+          srcFiles[Math.min(state.frame, srcFiles.length - 1)]);
       return;
     }
     try {

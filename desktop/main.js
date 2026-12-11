@@ -6,6 +6,7 @@
 const { app, BrowserWindow, ipcMain, dialog, Notification, shell } =
   require("electron");
 const { spawn } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
@@ -16,6 +17,11 @@ const APP_DIR = app.isPackaged
   ? process.resourcesPath
   : path.join(__dirname, "..");
 let apiPort = null;
+// Per-launch session token for the Python sidecar: binding 127.0.0.1
+// alone lets any local process / website that finds the port drive
+// generate, update-apply and /file. The token never leaves this
+// process + the trusted local renderer (for /file media URLs).
+const apiToken = crypto.randomBytes(32).toString("hex");
 let apiProc = null;
 let mainWindow = null;
 let updateTimer = null;
@@ -36,7 +42,8 @@ function startApi() {
       clearTimeout(timer); fn(v); } };
     apiProc = spawn(pythonCmd(),
       ["-m", "amvfx.desktop_api", "--port", "0"],
-      { cwd: APP_DIR });
+      { cwd: APP_DIR,
+        env: { ...process.env, AMVFX_API_TOKEN: apiToken } });
     let buf = "";
     apiProc.stdout.on("data", (chunk) => {
       buf += chunk.toString();
@@ -60,8 +67,10 @@ function api(method, route, body) {
     const data = body ? JSON.stringify(body) : null;
     const req = http.request(
       { host: "127.0.0.1", port: apiPort, path: route, method,
-        headers: data ? { "Content-Type": "application/json",
-                          "Content-Length": Buffer.byteLength(data) } : {} },
+        headers: { "X-AMVFX-Token": apiToken,
+                   ...(data ? { "Content-Type": "application/json",
+                                "Content-Length":
+                                  Buffer.byteLength(data) } : {}) } },
       (res) => {
         let buf = "";
         res.on("data", (c) => (buf += c));
@@ -136,6 +145,7 @@ function createWindow() {
 
 ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
 ipcMain.handle("api-port", () => apiPort);
+ipcMain.handle("api-token", () => apiToken);
 ipcMain.handle("pick-file", async () => {
   const r = await dialog.showOpenDialog(mainWindow, {
     properties: ["openFile"],
@@ -149,6 +159,13 @@ ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog(mainWindow,
     { properties: ["openDirectory"] });
   return r.canceled ? "" : r.filePaths[0];
+});
+ipcMain.handle("save-file", async (_e, defaultName) => {
+  const r = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: defaultName || "amvfx-stage.png",
+    filters: [{ name: "PNG image", extensions: ["png"] }],
+  });
+  return r.canceled ? "" : r.filePath;
 });
 ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
 ipcMain.handle("open-installer", () => {

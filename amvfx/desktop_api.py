@@ -7,6 +7,8 @@ loads job images through /file?path=... (restricted to image files).
 
 Endpoints:
   GET  /api/status            version, settings, presets, extensions
+  GET  /api/history           recent generate jobs (+ on-disk truth)
+  POST /api/history/clear     clear recent generate jobs
   POST /api/settings          save customization/update preferences
   POST /api/generate          {input, profile, passes} -> job + previews
   POST /api/preset-previews   {job_dir} -> presets on the user's clip
@@ -17,19 +19,126 @@ Endpoints:
   POST /api/update/apply      apply update, preserving user data
 """
 import argparse
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
+import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# ---- request guard ------------------------------------------------------
+# Binding 127.0.0.1 is not authentication: any local process, and any
+# website that finds/guesses the ephemeral port (simple cross-origin
+# POSTs need no preflight, DNS rebinding defeats the bind), could call
+# generate / update-apply / model-remove or read media through /file.
+# The Electron shell therefore mints a per-launch token, passes it via
+# AMVFX_API_TOKEN, and sends it as X-AMVFX-Token on every IPC-proxied
+# request; /file media elements cannot set headers, so they carry it as
+# a query parameter instead. Host/Origin checks run even without a
+# token (manual runs) to stop rebinding/CSRF from real websites, while
+# the trusted file:// renderer (Origin "null"/file://) and the shell's
+# header-less IPC requests still pass.
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _api_token():
+    return (os.environ.get("AMVFX_API_TOKEN") or "").strip()
+
+
+def _header(headers, name):
+    # email.message.Message.get is case-insensitive; a plain dict is
+    # not, so fall through to a scan when the direct get misses.
+    value = headers.get(name)
+    if value is None:
+        for key, val in dict(headers).items():
+            if str(key).lower() == name.lower():
+                value = val
+                break
+    return str(value).strip() if value is not None else ""
+
+
+def _host_name(value):
+    host = value.strip().lower()
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def request_rejection(headers, query=None, allow_query_token=False):
+    """None if the request may proceed, else a plain-language reason.
+
+    Pure and header-only so the guard is unit-testable without a socket;
+    Handler applies it to every GET/HEAD/POST before routing."""
+    host = _header(headers, "Host")
+    if host and _host_name(host) not in _LOCAL_HOSTS:
+        return ("request Host is not local -- the AMVFX engine only "
+                "answers its own desktop app")
+    origin = _header(headers, "Origin")
+    if origin and origin != "null":
+        parsed = urlparse(origin)
+        local = parsed.hostname in _LOCAL_HOSTS
+        if parsed.scheme not in ("file",) and not (
+                parsed.scheme in ("http", "https") and local):
+            return ("cross-origin request refused -- websites cannot "
+                    "drive the AMVFX engine; use the desktop app")
+    token = _api_token()
+    if token:
+        supplied = _header(headers, "X-AMVFX-Token")
+        if not supplied and query and allow_query_token:
+            supplied = str((query.get("token") or [""])[0] or "")
+        if not hmac.compare_digest(supplied, token):
+            return ("missing or wrong AMVFX session token -- restart "
+                    "the desktop app so shell and engine share a fresh "
+                    "token")
+    return None
+
 # Async jobs with progress bars: POST /api/job/start {kind, ...} ->
 # {job_id}; GET /api/job?id=... -> {status, percent, stage, result}.
 JOBS = {}
 _JOBS_LOCK = threading.Lock()
+# Cancel events live outside the job dict: GET /api/job returns the dict
+# as JSON and an Event is not serializable.
+_JOB_CANCEL = {}
+# Only kinds that actually check the cancel event may offer Cancel.
+# Before v0.165.0 every job showed a Cancel button, but
+# preset-previews / install-model / install-profile / update-apply /
+# remove-model / prune-model-incomplete never looked at the event:
+# the UI said "Cancelling..." while the job ran to completion.
+# Preset previews and model installs now checkpoint for real;
+# update-apply (half-applied update) and the short destructive
+# remove/prune stay deliberately non-cancellable and say so.
+CANCELLABLE_KINDS = frozenset({
+    "generate", "relight", "preset-previews",
+    "install-model", "install-profile"})
+_NON_CANCELLABLE_REASON = {
+    "update-apply": "an update that has started applying must "
+                    "finish, so the app is never left half-updated",
+    "remove-model": "removing a model from the cache is short and "
+                    "must finish so the cache is never half-deleted",
+    "prune-model-incomplete": "cleaning up a partial download is "
+                              "short and must finish so the cache "
+                              "is never half-deleted",
+}
+_CANCELLED_STAGE = {
+    "generate": "Cancelled — stopped at a frame checkpoint; "
+                "no manifest written, partial files incomplete",
+    "relight": "Cancelled — stopped at a frame checkpoint; "
+               "the previous render (if any) is untouched",
+    "preset-previews": "Cancelled — preset previews stopped; "
+                       "previews already written stay usable",
+    "install-model": "Cancelled — model install stopped at a "
+                     "checkpoint; any partial download stays in "
+                     "the cache for Repair to resume",
+    "install-profile": "Cancelled — profile install stopped at a "
+                       "checkpoint; models already installed stay, "
+                       "partial downloads can be repaired",
+}
 _STAGE_PERCENT = [("alpha", 15), ("depth", 35), ("normal", 55),
                   ("base", 70), ("rough", 78), ("specular", 84),
                   ("metal", 88), ("ao", 92), ("exr", 96),
@@ -44,20 +153,260 @@ def _stage_percent(message, fallback):
     return fallback
 
 
-def start_job(kind, body):
+def _default_out(src):
+    """Default job folder beside the source, Windows-safe and
+    length-bounded (amvfx.naming) -- the raw stem used to make
+    uncreatable folders for long/illegal/whitespace stems."""
+    from . import naming
+    return naming.default_job_dir(src)
+
+
+def _refuse_same_file(out, inputs, what):
+    """An export must never overwrite one of its own inputs (same
+    guard as the CLI stage/look commands)."""
+    if not out:
+        return
+    target = os.path.normcase(os.path.realpath(str(out)))
+    for label, path in inputs:
+        if path and target == os.path.normcase(
+                os.path.realpath(str(path))):
+            raise ValueError(
+                f"{what} output {out!r} is the {label} input itself "
+                "-- refusing to overwrite the source; choose a "
+                "different output path")
+
+
+# Job conflict guard: the renderer only disables the one progress bar
+# a job was started from, so Generate could run while Models removed
+# the model it was loading, a second Generate wrote the same job
+# folder, a relight rendered into a folder being regenerated, or an
+# update swapped the code under a running job. The engine is the
+# choke point every tab (and the legacy synchronous routes) share,
+# so conflicts are refused here with a plain reason.
+JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
+             "install-model", "prune-model-incomplete", "remove-model",
+             "install-profile"}
+_MODEL_KINDS = {"install-model", "prune-model-incomplete",
+                "remove-model", "install-profile"}
+_DIR_KINDS = {"generate", "preset-previews", "relight"}
+
+
+def _job_target(kind, body):
+    """What a job mutates: a normalised folder for dir jobs, the
+    model/profile name for model jobs, "" otherwise. A generate with
+    no explicit out targets its default job folder, so a relight of
+    that folder conflicts even before the folder exists."""
+    body = body if isinstance(body, dict) else {}
+    if kind == "generate":
+        out = body.get("out")
+        if not out and isinstance(body.get("input"), str) \
+                and body["input"]:
+            out = _default_out(body["input"])
+        return _norm_path(out)
+    if kind in ("preset-previews", "relight"):
+        return _norm_path(body.get("job_dir"))
+    if kind in _MODEL_KINDS:
+        return str(body.get("model") or body.get("profile") or "")
+    return ""
+
+
+def _norm_path(value):
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    # realpath, not abspath: the same job folder reached through a
+    # symlink/junction alias (linked jobs drive, synced folder,
+    # macOS /tmp -> /private/tmp) must compare equal, or the
+    # conflict guard and the sync Stage/Looks guard both miss it
+    # and two writers share one folder. realpath also resolves the
+    # existing parent of a not-yet-created job folder.
+    return os.path.normcase(os.path.realpath(value.strip()))
+
+
+def _elapsed_seconds(job):
+    started = job.get("started_at")
+    if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return 0
+    return max(0, int(time.time() - started))
+
+
+def _elapsed_text(job):
+    secs = _elapsed_seconds(job)
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m {secs % 60:02d}s"
+    return f"{secs // 3600}h {(secs % 3600) // 60:02d}m"
+
+
+def _job_conflict(kind, target, other):
+    """Plain reason `kind` may not start while `other` runs, or None.
+    Unknown kinds keep their legacy async-error path and never block
+    (or get blocked by) real work."""
+    other_kind = other.get("kind")
+    if kind not in JOB_KINDS or other_kind not in JOB_KINDS:
+        return None
+    if "update-apply" in (kind, other_kind):
+        return "an update replaces the app code in place"
+    if kind in _MODEL_KINDS and other_kind in _MODEL_KINDS:
+        return "both jobs change the local model cache"
+    if "generate" in (kind, other_kind) and (
+            kind in _MODEL_KINDS or other_kind in _MODEL_KINDS):
+        return ("Generate loads models from the cache the other job "
+                "is changing")
+    if kind == "generate" and other_kind == "generate":
+        return ("two Generate jobs would fight over GPU/RAM and may "
+                "write the same job folder")
+    if kind in _DIR_KINDS and other_kind in _DIR_KINDS and target \
+            and target == other.get("target"):
+        return f"both jobs write the same job folder ({target})"
+    return None
+
+
+def _register_job(kind, body):
+    """Register a running job or raise ValueError naming the running
+    job it conflicts with. Shared by async starts and the legacy
+    synchronous routes so neither can bypass the guard."""
     import uuid
-    job_id = uuid.uuid4().hex[:12]
-    job = {"id": job_id, "kind": kind, "status": "running",
-           "percent": 2, "stage": "Starting…", "result": None,
-           "error": None}
+    target = _job_target(kind, body)
     with _JOBS_LOCK:
+        for other in JOBS.values():
+            if other.get("status") != "running":
+                continue
+            reason = _job_conflict(kind, target, other)
+            if reason:
+                raise ValueError(
+                    f"cannot start {kind}: a {other['kind']} job is "
+                    f"already running for {_elapsed_text(other)} "
+                    f"({other.get('stage') or 'working'})"
+                    f" — {reason}; wait for it to finish or cancel it")
+        job_id = uuid.uuid4().hex[:12]
+        job = {"id": job_id, "kind": kind, "status": "running",
+               "percent": 2, "stage": "Starting…", "result": None,
+               "error": None, "target": target,
+               "cancellable": kind in CANCELLABLE_KINDS,
+               "cancel_requested": False,
+               "started_at": time.time()}
+        cancel_event = threading.Event()
         JOBS[job_id] = job
+        _JOB_CANCEL[job_id] = cancel_event
         # Bound the registry: a long session must not leak every job
         # (results can hold full manifests). Keep the newest 50.
         finished = [k for k, v in JOBS.items()
-                    if v["status"] in ("done", "error")]
+                    if v["status"] in ("done", "error", "cancelled")]
         for k in finished[:-50]:
             del JOBS[k]
+            _JOB_CANCEL.pop(k, None)
+    return job, cancel_event
+
+
+def _refuse_job_folder_busy(what, folders=(), write_paths=()):
+    """Refuse a synchronous Stage/Looks/relight-preview request that
+    reads passes from, or writes into, a folder a running Generate
+    is republishing. The job-conflict guard only covered job starts:
+    these sync routes had no check, so a Stage composite could mix
+    source/alpha/depth from two generations while publish moved new
+    pass files in one by one, and a look apply reported "saved"
+    into a folder being replaced under it. A running Relight never
+    replaces passes, so it does not block reads; a running update
+    swaps the app code, so it blocks sync writes like any job."""
+    wanted = {_norm_path(f) for f in folders if f}
+    wanted.discard("")
+    writes = [_norm_path(p) for p in write_paths if p]
+    with _JOBS_LOCK:
+        running = [dict(j) for j in JOBS.values()
+                   if j.get("status") == "running"]
+    for other in running:
+        if other.get("kind") == "update-apply":
+            raise ValueError(
+                f"cannot {what}: an update-apply job is already "
+                f"running for {_elapsed_text(other)} "
+                f"({other.get('stage') or 'working'}) — an "
+                "update replaces the app code in place; wait for it "
+                "to finish")
+        if other.get("kind") != "generate":
+            continue
+        target = other.get("target") or ""
+        if not target:
+            continue
+        hit = target in wanted or any(
+            w == target or w.startswith(target + os.sep)
+            for w in writes if w)
+        if hit:
+            raise ValueError(
+                f"cannot {what}: a generate job is already running "
+                f"for {_elapsed_text(other)} "
+                f"({other.get('stage') or 'working'}) and is "
+                f"republishing {target} — its passes are being "
+                "replaced, so reading or writing that folder now "
+                "could mix two generations; wait for it to finish "
+                "or cancel it")
+
+
+def _finish_sync_job(job, error=None):
+    with _JOBS_LOCK:
+        job["status"] = "error" if error else "done"
+        job["error"] = str(error) if error else None
+        job["percent"] = 100
+        job["stage"] = f"Error: {error}" if error else "Done"
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def _sync_job(kind, body):
+    """Register a legacy synchronous route as a running job so it
+    conflicts (and is conflicted with) exactly like an async job."""
+    job, _cancel = _register_job(kind, body)
+    try:
+        yield job
+    except BaseException as exc:
+        _finish_sync_job(job, exc)
+        raise
+    else:
+        _finish_sync_job(job)
+
+
+def _run_sync(kind, body):
+    """Run a legacy synchronous route through the SAME _run_job the
+    async job API uses. The sync routes used to carry their own
+    copies and had drifted: /api/generate ignored the Output
+    Module (a video request silently produced a PNG sequence),
+    trim, max_width (hardcoded 1024/48 frames), collision policy,
+    resume, preflight and settings persistence; /api/relight
+    dropped settings-adjustment warnings. One implementation, so
+    the two surfaces cannot drift again. Progress stages are
+    collected and returned as progress_log for API clients."""
+    stages = []
+
+    def progress(stage, percent=None):
+        stages.append({"stage": stage, "percent": percent})
+
+    with _sync_job(kind, body):
+        result = _run_job(kind, body, progress)
+    if isinstance(result, dict):
+        result = {**result, "progress_log": stages}
+    return result
+
+
+def running_jobs():
+    """Snapshot of running jobs for /api/status (QA/support truth:
+    which tab's work is holding the engine, and since when)."""
+    with _JOBS_LOCK:
+        return [{"id": j["id"], "kind": j["kind"],
+                 "target": j.get("target", ""),
+                 "percent": j.get("percent", 0),
+                 "stage": j.get("stage", ""),
+                 "cancellable": bool(j.get("cancellable")),
+                 "cancel_requested": bool(j.get("cancel_requested")),
+                 "started_at": j.get("started_at"),
+                 "elapsed_seconds": _elapsed_seconds(j)}
+                for j in JOBS.values() if j.get("status") == "running"]
+
+
+def start_job(kind, body):
+    job, cancel_event = _register_job(kind, body)
+    job_id = job["id"]
 
     def progress(message, fraction=None):
         with _JOBS_LOCK:
@@ -70,63 +419,349 @@ def start_job(kind, body):
 
     def run():
         try:
-            job["result"] = _run_job(kind, body, progress)
+            job["result"] = _run_job(kind, body, progress,
+                                     cancel_event=cancel_event)
             job["status"] = "done"
             job["percent"] = 100
             job["stage"] = "Done"
         except Exception as exc:
-            job["status"] = "error"
-            job["error"] = str(exc)
-            job["stage"] = f"Error: {exc}"
+            from .pipeline import CancelledError
+            if isinstance(exc, CancelledError):
+                job["status"] = "cancelled"
+                job["error"] = str(exc)
+                job["stage"] = _CANCELLED_STAGE.get(
+                    kind, "Cancelled — stopped at a checkpoint")
+            else:
+                job["status"] = "error"
+                job["error"] = str(exc)
+                job["stage"] = f"Error: {exc}"
 
     threading.Thread(target=run, daemon=True).start()
     return job_id
 
 
-def _run_job(kind, body, progress):
+def _generate_numbers(body):
+    """Validate the numeric generate fields once, before preflight.
+
+    The old inline coercions silently produced wrong output:
+    ``int(body.get("video_crf") or 18)`` turned an explicit CRF 0
+    (lossless, the UI minimum) into 18, ``int(True)`` made
+    max_width=1, a negative trim start passed preflight and only
+    failed in the pipeline AFTER model installs, and export_fps
+    accepted NaN / 10000 (the settings schema caps it at 240).
+    Returns a dict; raises ValueError naming the field and fix.
+    """
+    import math
+
+    def _int_field(name, default, lo, hi, fix):
+        value = body.get(name, default)
+        if value is None:
+            value = default
+        if isinstance(value, str):
+            try:
+                value = float(value.strip())
+            except ValueError:
+                raise ValueError(
+                    f"{name} must be a whole number {lo}-{hi} "
+                    f"({fix}), got {value!r}")
+        # Huge-int safe: math.isfinite(10**400) raises OverflowError;
+        # an int is finite by construction and the range check below
+        # compares it exactly.
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or (isinstance(value, float)
+                    and not math.isfinite(value))
+                or int(value) != value):
+            raise ValueError(
+                f"{name} must be a whole number {lo}-{hi} "
+                f"({fix}), got {value!r}")
+        value = int(value)
+        if not lo <= value <= hi:
+            raise ValueError(
+                f"{name} must be {lo}-{hi} ({fix}), got {value}")
+        return value
+
+    nums = {
+        "start_frame": _int_field("start_frame", 0, 0, 10 ** 9,
+                                  "0 = from the first frame"),
+        "end_frame": _int_field("end_frame", 0, 0, 10 ** 9,
+                                "0 = to the end, exclusive"),
+        "max_frames": _int_field("max_frames", 0, 0, 10 ** 9,
+                                 "0 = no limit"),
+        "max_width": _int_field("max_width", 0, 0, 10 ** 9,
+                                "0 = source width"),
+        "video_crf": _int_field("video_crf", 18, 0, 51,
+                                "0 = lossless, lower = better"),
+    }
+    if nums["end_frame"] and nums["end_frame"] <= nums["start_frame"]:
+        raise ValueError(
+            f"end_frame ({nums['end_frame']}) must be greater than "
+            f"start_frame ({nums['start_frame']}) -- widen the trim "
+            "range or set end_frame to 0 for 'to the end'")
+    fps = body.get("export_fps", 0)
+    if fps is None:
+        fps = 0
+    if isinstance(fps, str):
+        try:
+            fps = float(fps.strip())
+        except ValueError:
+            raise ValueError(
+                f"export_fps must be 0-240 (0 = source fps), "
+                f"got {fps!r}")
+    if (isinstance(fps, bool) or not isinstance(fps, (int, float))
+            or (isinstance(fps, float) and not math.isfinite(fps))
+            or not 0 <= fps <= 240):
+        raise ValueError(
+            f"export_fps must be 0-240 (0 = source fps), got {fps!r}")
+    nums["export_fps"] = float(fps)
+    return nums
+
+
+def _alpha_quality(body, profile):
+    """Strict alpha_quality from a request body.
+
+    ``bool(body.get("alpha_quality"))`` made the string "false" (and
+    0-length anything truthy) switch ON the 1024 alpha model while
+    the UI said off -- and the resume fingerprint recorded the lie.
+    Absent/None defaults on for the gpu profile (it installs the
+    1024 model); anything present must be a real boolean.
+    """
+    value = body.get("alpha_quality")
+    if value is None:
+        return profile == "gpu"
+    if not isinstance(value, bool):
+        raise ValueError("alpha_quality must be true or false, "
+                         f"got {value!r}")
+    return value
+
+
+def _persist_generate_settings(profile, requested_mode, om, nums):
+    """Save the Generate choices so a restart restores them.
+
+    settings.py has carried output_mode/container/codec/crf/fps
+    since the Output Module landed, but desktop generate never
+    wrote them and the renderer never restored them -- every
+    launch silently reset to sequence/PNG/MP4/H.264/CRF18.
+    ``requested_mode`` (not om["mode"]) is stored: a still image
+    forces sequence for that job only and must not overwrite the
+    user's standing video preference.
+    """
+    from . import settings as user_settings
+    return user_settings.update_settings({
+        "profile": profile,
+        "output_mode": requested_mode,
+        "exr_companion": om["exr_companion"],
+        "image_format": om["image_format"],
+        "video_container": om["video_container"],
+        "video_codec": om["video_codec"],
+        "video_crf": nums["video_crf"],
+        "export_fps": round(nums["export_fps"]),
+        "max_width": nums.get("max_width", 0),
+    })
+
+
+def _record_generate_history(src, profile, manifest, out):
+    """Record a finished desktop generate in job history.
+
+    Only the Gradio app recorded history before v0.131.0, so the
+    desktop app -- the main surface -- had no accurate recent-jobs
+    list at all (last_job_dir remembered exactly one folder).
+    Best-effort: a history failure never breaks a finished job.
+    Returns (entry_or_None, annotated_recent_entries)."""
+    from . import history
+    manifest = manifest if isinstance(manifest, dict) else {}
+    exports = manifest.get("exports")
+    exports = exports if isinstance(exports, dict) else {}
+    try:
+        entry = history.record_job(
+            src, profile, manifest.get("passes") or [], out,
+            manifest.get("frames"), manifest.get("resolution"),
+            output_mode=exports.get("output_mode") or "",
+            resumed=bool(manifest.get("resumed")))
+    except Exception:
+        entry = None
+    try:
+        recent = history.annotate_history(history.load_history())
+    except Exception:
+        recent = []
+    return entry, recent
+
+
+def _history_payload():
+    from . import history
+    return {"history": history.annotate_history(history.load_history())}
+
+
+def _run_job(kind, body, progress, cancel_event=None):
     from . import relight, settings as user_settings, updater
     if kind == "generate":
-        from . import models_library
-        from .pipeline import run
-        progress("Checking models for this profile…", 0.02)
-        models_library.ensure_profile_ready(
-            body.get("profile", "lite"), progress=progress)
+        from . import models_library, preflight
+        from .pipeline import run, validate_request, _check_cancel
         src = body["input"]
-        out = body.get("out") or os.path.join(
-            os.path.dirname(os.path.abspath(src)),
-            os.path.splitext(os.path.basename(src))[0] + "_amvfx")
-        manifest = run(src, out, profile=body.get("profile", "lite"),
+        out = body.get("out") or _default_out(src)
+        profile = body.get("profile", "lite")
+        # Preflight FIRST: before v0.116.0 a missing/undecodable input
+        # or unwritable output was discovered only after profile models
+        # had been installed/downloaded.
+        progress("Preflight: checking input, output, device, deps…", 0.01)
+        chosen = validate_request(
+            profile, body.get("passes") or None,
+            device=body.get("device", "auto"))
+        # Output Module validated before preflight/model installs: an
+        # invalid container/codec pair or video mode on a still must
+        # fail in seconds, not after downloads + generation.
+        from . import output_module
+        om = output_module.resolve(
+            src, output_mode=body.get("output_mode") or "sequence",
+            exr_companion=bool(body.get("exr_companion")),
+            image_format=body.get("image_format", "png"),
+            video_container=body.get("video_container", "mp4"),
+            video_codec=body.get("video_codec", "h264"))
+        nums = _generate_numbers(body)
+        saved_settings = _persist_generate_settings(
+            profile, body.get("output_mode") or "sequence", om, nums)
+        progress(output_module.summary(om, chosen), 0.015)
+        # Collision policy before preflight/model installs: 'fail'
+        # refuses an existing job folder and 'version' picks its _2
+        # sibling now, not after downloads; preflight then checks the
+        # folder that will actually be written.
+        from .pipeline import ALL_PASSES
+        collision_policy = output_module.validate_collision_policy(
+            body.get("collision_policy") or "overwrite")
+        out = output_module.resolve_output_dir(
+            out, collision_policy, ALL_PASSES)
+        report = preflight.check_generate(
+            src, out, profile=profile, passes=chosen,
+            device=body.get("device", "auto"),
+            export_video=om["mode"] == "video",
+            export_exr=om["mode"] == "exr" or om["exr_companion"],
+            start_frame=nums["start_frame"],
+            end_frame=nums["end_frame"],
+            max_frames=nums["max_frames"],
+            max_width=nums["max_width"],
+            output=om)
+        if not report["ok"]:
+            raise RuntimeError("preflight failed: "
+                               + "; ".join(report["errors"]))
+        progress(preflight.summary_line(report), 0.03)
+        # The gpu profile installs the 1024 alpha model; before
+        # v0.115.0 desktop generate never passed alpha_quality, so it
+        # was downloaded but never used. Default it on for gpu, let
+        # the UI override explicitly either way.
+        alpha_quality = _alpha_quality(body, profile)
+        # Resume hit => no model installs either: re-checking/downloading
+        # models for a job that will not run was pure waste (and could
+        # fail an otherwise-complete job on a network hiccup).
+        resume = body.get("resume", True)
+        if not isinstance(resume, bool):
+            raise ValueError(f"resume must be true or false, "
+                             f"got {resume!r}")
+        resumed = False
+        if resume and collision_policy == "overwrite":
+            from .pipeline import check_resume, request_fingerprint
+            fingerprint = request_fingerprint(
+                src, profile=profile, passes=chosen,
+                alpha_quality=alpha_quality, marigold_steps=4,
+                normal_format="opengl", normal_backend="auto",
+                alpha_backend="birefnet", key_color="green",
+                key_similarity=0.25, key_smoothness=0.15,
+                max_frames=nums["max_frames"],
+                max_width=nums["max_width"],
+                start_frame=nums["start_frame"],
+                end_frame=nums["end_frame"],
+                output_mode=om["mode"],
+                exr_companion=om["exr_companion"],
+                image_format=om["image_format"],
+                video_container=om["video_container"],
+                video_codec=om["video_codec"],
+                video_crf=nums["video_crf"],
+                export_fps=nums["export_fps"],
+                device=body.get("device", "auto"))
+            cached, reason = check_resume(out, fingerprint)
+            resumed = cached is not None
+            if resumed:
+                progress(f"Resume: {reason} — skipping model check "
+                         "and generate", 0.9)
+        _check_cancel(cancel_event, "model check")
+        if not resumed:
+            progress("Checking models for this profile…", 0.02)
+            models_library.ensure_profile_ready(
+                profile, progress=progress, cancel_event=cancel_event)
+        _check_cancel(cancel_event, "generate start")
+        manifest = run(src, out, profile=profile,
                        passes=body.get("passes") or None,
-                       max_frames=int(body.get("max_frames") or 0),
-                       max_width=int(body.get("max_width") or 0),
-                       start_frame=int(body.get("start_frame") or 0),
-                       end_frame=int(body.get("end_frame") or 0),
-                       image_format=body.get("image_format", "png"),
-                       video_container=body.get("video_container", "mp4"),
-                       video_codec=body.get("video_codec", "h264"),
-                       video_crf=int(body.get("video_crf") or 18),
-                       export_fps=float(body.get("export_fps") or 0),
+                       alpha_quality=alpha_quality,
+                       device=body.get("device", "auto"),
+                       max_frames=nums["max_frames"],
+                       max_width=nums["max_width"],
+                       start_frame=nums["start_frame"],
+                       end_frame=nums["end_frame"],
+                       output_mode=om["mode"],
+                       exr_companion=om["exr_companion"],
+                       image_format=om["image_format"],
+                       video_container=om["video_container"],
+                       video_codec=om["video_codec"],
+                       video_crf=nums["video_crf"],
+                       export_fps=nums["export_fps"],
+                       cancel_event=cancel_event,
+                       preflight_report=report,
+                       collision_policy=collision_policy,
+                       resume=resume,
                        progress=progress)
+        out = manifest.get("output_dir") or out
         settings = user_settings.load_settings()
         settings["last_job_dir"] = out
         user_settings.save_settings(settings)
+        history_entry, recent = _record_generate_history(
+            src, profile, manifest, out)
         progress("Rendering preset previews on your clip…", 0.97)
         return {"job_dir": out, "manifest": manifest,
+                "settings": saved_settings,
+                "history_entry": history_entry, "history": recent,
                 "preset_previews": relight.preset_previews(
-                    out, progress=progress)}
+                    out, progress=progress, cancel_event=cancel_event)}
     if kind == "preset-previews":
         return {"preset_previews": relight.preset_previews(
-            body["job_dir"], progress=progress)}
+            body["job_dir"], progress=progress,
+            cancel_event=cancel_event)}
     if kind == "relight":
         settings = None
         if body.get("settings"):
             settings = relight.RelightSettings.from_dict(body["settings"])
-        record = relight.relight_job(body["job_dir"], settings=settings,
-                                     preset=body.get("preset"),
-                                     progress=progress)
+        elif body.get("preset"):
+            # Custom presets resolve by stored name here: relight_job
+            # only knows built-ins, so a saved preset applied by name
+            # used to raise "unknown relight preset" -- saved presets
+            # could be exported/deleted but never actually used.
+            stored = user_settings.existing_custom_preset_name(
+                body["preset"])
+            if stored is not None:
+                settings = relight.RelightSettings.from_dict(
+                    user_settings.load_custom_presets()[stored])
+        record = relight.relight_job(
+            body["job_dir"], settings=settings,
+            preset=body.get("preset"), progress=progress,
+            output_mode=body.get("output_mode") or "sequence",
+            cancel_event=cancel_event,
+            image_format=body.get("image_format") or "png",
+            video_container=body.get("video_container") or "mp4",
+            video_codec=body.get("video_codec") or "h264",
+            video_crf=(18 if body.get("video_crf") is None
+                       else body.get("video_crf")))
+        if settings is not None and settings.adjustments:
+            # Imported/API settings pulled into the renderable
+            # range: say so in the status line instead of silently
+            # rendering a different look than the numbers asked for.
+            record["warnings"] = (
+                [f"settings adjusted: {a}"
+                 for a in settings.adjustments]
+                + list(record.get("warnings") or []))
         if body.get("save_custom_preset"):
-            user_settings.save_custom_preset(
-                body["save_custom_preset"], record["settings"])
+            _presets, saved_name, replaced = \
+                user_settings.save_custom_preset_reported(
+                    body["save_custom_preset"], record["settings"])
+            record["saved_custom_preset"] = saved_name
+            record["replaced_custom_preset"] = replaced
         return record
     if kind == "update-apply":
         progress("Checking for updates…", 0.1)
@@ -142,28 +777,50 @@ def _run_job(kind, body, progress):
                 "model_changes": info.get("model_changes", [])}
     if kind == "install-model":
         from . import models_library
-        return models_library.install_model(body["model"],
-                                            progress=progress)
+        return models_library.install_model(
+            body["model"], progress=progress,
+            force=bool(body.get("force")), cancel_event=cancel_event)
+    if kind == "prune-model-incomplete":
+        from . import models_library
+        return models_library.prune_stale_incomplete(
+            body["model"], progress=progress)
+    if kind == "remove-model":
+        from . import models_library
+        return models_library.remove_model(body["model"],
+                                           progress=progress)
     if kind == "install-profile":
         from . import models_library
-        return models_library.ensure_profile_ready(body["profile"],
-                                                   progress=progress)
+        return models_library.ensure_profile_ready(
+            body["profile"], progress=progress,
+            cancel_event=cancel_event)
     raise ValueError(f"unknown job kind {kind!r}")
 
 
 def status_payload():
-    from . import __version__, models_library, relight
+    from . import __version__, devices, models_library, relight
     from . import settings as user_settings
+    settings, settings_warnings = \
+        user_settings.load_settings_with_warnings()
     return {
         "version": __version__,
         "app_dir": APP_DIR,
-        "settings": user_settings.load_settings(),
+        "settings": settings,
+        "settings_warnings": settings_warnings,
         "presets": [{"id": n, "label": relight.preset_label(n)}
                     for n in relight.preset_names()],
         "custom_presets": list(user_settings.load_custom_presets()),
         "extensions": user_settings.list_extensions(APP_DIR),
         "models": models_library.library(),
+        "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
+        "devices": devices.device_report(),
+        "history": _history_payload()["history"],
+        # Truthful security posture for QA/support: never the token
+        # itself, just whether this engine requires one.
+        "running_jobs": running_jobs(),
+        "api_security": {"bind": "127.0.0.1",
+                         "token_required": bool(_api_token()),
+                         "host_origin_guard": True},
     }
 
 
@@ -174,64 +831,196 @@ def job_frames(job_dir, pass_name="source"):
     import glob
     if not _PASS_NAME_OK.match(str(pass_name)):
         raise ValueError(f"bad pass name {pass_name!r}")
-    frames = sorted(glob.glob(os.path.join(
-        job_dir, pass_name, "frame_*.png")))
-    fps = 24.0
+    # Sequence jobs may be PNG/JPEG/TIFF (Output Module) and video
+    # jobs have no sequence at all -- the player used to glob only
+    # frame_*.png, so a JPEG/TIFF/video job loaded as an empty player
+    # even though relight could read it. Prefer the manifest's
+    # declared format so stale frames of another format never mix in;
+    # fall back to any sequence extension, then to the per-pass movie.
+    manifest = {}
     try:
         with open(os.path.join(job_dir, "manifest.json")) as f:
-            raw_fps = float(json.load(f).get("fps") or 24.0)
+            manifest = json.load(f) or {}
+    except Exception:
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}  # corrupt/hand-edited manifest: never 500
+    exports = manifest.get("exports")
+    if not isinstance(exports, dict):
+        exports = {}
+    exts = [".png", ".jpg", ".jpeg", ".tif", ".tiff"]
+    declared = {".png": ".png", "png": ".png", "jpeg": ".jpg",
+                ".jpg": ".jpg", "jpg": ".jpg", "tiff": ".tif",
+                ".tif": ".tif", "tif": ".tif"}.get(str(
+                    exports.get("image_format") or "").lower())
+    fmt_name = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg",
+                ".tif": "tiff", ".tiff": "tiff"}
+    mode = str(exports.get("output_mode") or "").lower()
+    if mode not in ("sequence", "video", "exr"):
+        mode = None  # legacy/corrupt manifest: filesystem fallback
+    from .relight import natural_key
+
+    def seq(ext):
+        return sorted(glob.glob(os.path.join(
+            job_dir, pass_name, "frame_*" + ext)),
+            key=lambda p: natural_key(os.path.basename(p)))
+
+    def movie(ext):
+        candidate = os.path.join(job_dir, pass_name + ext)
+        return candidate if os.path.isfile(candidate) else None
+
+    frames, video, kind, fmt, warning = [], None, "none", None, None
+    exr_frames = sorted(glob.glob(os.path.join(
+        job_dir, "exr", "frame_*.exr")),
+        key=lambda p: natural_key(os.path.basename(p)))
+    if mode == "sequence" and declared:
+        # Manifest-strict: stale frames of another format must never
+        # stand in for the published sequence -- the player would
+        # preview frames the relighter does not read.
+        frames = seq(declared)
+        if frames:
+            kind, fmt = "sequence", fmt_name[declared]
+        else:
+            stale = [e for e in exts if e != declared and seq(e)]
+            warning = (
+                f"manifest declares a {fmt_name[declared].upper()} "
+                f"sequence but no {pass_name}/frame_*{declared} files "
+                "are on disk"
+                + (f" (stale {stale[0]} frames ignored -- re-generate "
+                   "or restore the declared format)" if stale else
+                   " -- re-generate the job or check the folder"))
+    elif mode == "video":
+        container = str(exports.get("video_container") or "").lower()
+        if container not in ("mp4", "mov", "mkv", "webm"):
+            container = "mp4"
+        video = movie("." + container)
+        if video:
+            kind, fmt = "video", container
+        else:
+            stale = [e for e in (".mp4", ".mov", ".mkv", ".webm")
+                     if e != "." + container and movie(e)]
+            warning = (
+                f"manifest declares {pass_name}.{container} but it is "
+                "not on disk"
+                + (f" (stale {pass_name}{stale[0]} ignored -- "
+                   "re-generate or restore the declared container)"
+                   if stale else
+                   " -- re-generate the job or check the folder"))
+    elif mode == "exr":
+        if exr_frames:
+            kind, fmt = "exr", "exr"
+            warning = ("multi-layer EXR job: the player cannot scrub "
+                       "EXR frames directly, but Anime Relight can "
+                       "render it -- or re-generate as a sequence/"
+                       "video job to preview frames here")
+        else:
+            warning = ("manifest declares a multi-layer EXR job but "
+                       "no exr/frame_*.exr files are on disk -- "
+                       "re-generate the job or check the folder")
+    else:
+        for ext in exts:
+            frames = seq(ext)
+            if frames:
+                kind, fmt = "sequence", fmt_name[ext]
+                break
+        if not frames:
+            for ext in (".mp4", ".mov", ".mkv", ".webm"):
+                video = movie(ext)
+                if video:
+                    kind, fmt = "video", ext[1:]
+                    break
+        if not frames and not video and exr_frames:
+            kind, fmt = "exr", "exr"
+            warning = ("multi-layer EXR job: the player cannot scrub "
+                       "EXR frames directly, but Anime Relight can "
+                       "render it")
+    if kind == "none" and warning is None:
+        warning = (f"no {pass_name} sequence, per-pass movie or EXR "
+                   "frames found in that folder -- pick a generated "
+                   "AMVFX job folder")
+    fps = 24.0
+    try:
+        raw_fps = manifest.get("fps")
+        if isinstance(raw_fps, bool):
+            raise ValueError("bool fps")
+        raw_fps = float(raw_fps or 24.0)
         # A corrupt manifest (NaN/inf/negative fps) must not break the
         # player's frame timing; fall back to 24 and clamp the rest.
         if raw_fps == raw_fps and 0 < raw_fps != float("inf"):
             fps = min(raw_fps, 240.0)
     except Exception:
         pass
+    count = len(frames)
+    if kind == "exr":
+        count = len(exr_frames)
+    if video and not count:
+        try:
+            raw_count = manifest.get("frames") or 0
+            if isinstance(raw_count, bool):
+                raise ValueError("bool frames")
+            count = max(0, int(raw_count))
+        except (TypeError, ValueError, OverflowError):
+            count = 0
     return {"job_dir": job_dir, "pass": pass_name, "fps": fps,
-            "frames": frames, "count": len(frames)}
+            "frames": frames, "count": count, "video": video,
+            "kind": kind, "format": fmt, "warning": warning,
+            "output_mode": exports.get("output_mode")}
 
 
 def relight_frame_preview(body):
     """Relight ONE frame fast for the live player overlay."""
     from . import io_utils, relight
     job_dir = body["job_dir"]
-    raw_index = body.get("frame") or 0
-    if isinstance(raw_index, bool) or not isinstance(
-            raw_index, (int, float)) or raw_index != int(raw_index):
-        raise ValueError(f"bad frame index {raw_index!r}")
-    index = int(raw_index)
+    _refuse_job_folder_busy("preview a relight frame",
+                            folders=[job_dir])
+    index = _frame_index(body)
     settings = None
     if body.get("settings"):
         settings = relight.RelightSettings.from_dict(body["settings"])
     elif body.get("preset"):
         settings = relight.preset_settings(body["preset"])
     settings = settings or relight.RelightSettings()
-    source = relight._read_pass_frames(job_dir, "source")
-    if not source:
+    # One frame only: this used to decode every frame of every pass
+    # per slider move, so scrubbing a long job re-read the whole job.
+    count = relight.pass_frame_count(job_dir, "source")
+    requested = index
+    index = max(0, min(index, count - 1)) if count else max(0, index)
+    # Name a clamped frame like Stage/Looks previews do: asking for
+    # frame 99 of a 3-frame job previewed the last frame silently.
+    warnings = []
+    note = _frame_clamp_warning(requested, index, count)
+    if note:
+        warnings.append(note)
+    source = relight.read_pass_frame(job_dir, "source", index)
+    if source is None:
         raise RuntimeError("no source frames - generate passes first")
-    index = max(0, min(index, len(source) - 1))
     settings = relight.interpolated_settings(
-        settings, index / (len(source) - 1) if len(source) > 1 else 0.0)
+        settings, index / (count - 1) if count > 1 else 0.0)
     passes = {}
     for name in relight.PASS_NAMES:
         if name == "source":
             continue
-        frames = relight._read_pass_frames(job_dir, name)
-        if frames:
-            arr = frames[min(index, len(frames) - 1)]
-            if arr.shape[:2] != source[index].shape[:2]:
+        arr = relight.read_pass_frame(job_dir, name, index)
+        if arr is not None:
+            if arr.shape[:2] != source.shape[:2]:
                 import cv2
-                arr = cv2.resize(arr, (source[index].shape[1],
-                                       source[index].shape[0]))
+                arr = cv2.resize(arr, (source.shape[1], source.shape[0]))
             passes[name] = arr
-    img, comp = relight.relight_frame(source[index], passes, settings,
+    img, comp = relight.relight_frame(source, passes, settings,
                                       return_components=True)
     out = os.path.join(job_dir, "relit_preview.png")
-    tmp = out + f".tmp{os.getpid()}.png"
-    io_utils.save_png(tmp, img)
-    os.replace(tmp, out)  # atomic: player never reads a half PNG
-    return {"frame": index, "path": out,
+    # save_png is already atomic via a UNIQUE temp file. The old
+    # PID-only temp name was shared by every preview thread on the
+    # ThreadingHTTPServer engine: overlapping previews wrote the
+    # same temp, the first publish moved it, and the second died
+    # with FileNotFoundError (or published the other request's
+    # image under its own frame index).
+    io_utils.save_png(out, img)
+    return {"frame": index, "requested_frame": requested,
+            "frame_count": count, "path": out,
             "used_passes": comp["used_passes"],
-            "derived": comp["derived"]}
+            "derived": comp["derived"], "warnings": warnings,
+            "settings_warnings": list(settings.adjustments)}
 
 
 def _all_look_dicts():
@@ -250,23 +1039,119 @@ def _preview_dir():
     return path
 
 
+def _frame_index(body):
+    raw = body.get("frame")
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, str) and raw.strip().lstrip("+-").isdigit():
+        raw = int(raw)  # query-string / form values arrive as text
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+            or raw != raw or raw in (float("inf"), float("-inf")) \
+            or raw != int(raw):
+        raise ValueError(
+            f"bad frame index {raw!r} - use a whole frame number")
+    return int(raw)
+
+
+def _job_pass_frame(job_dir, name, index):
+    """(frame, clamped_index, count) for one pass of a generated job,
+    sequence or video mode alike; frame None when the pass is absent."""
+    from . import relight
+    count = relight.pass_frame_count(job_dir, name)
+    clamped = max(0, min(index, count - 1)) if count else max(0, index)
+    return relight.read_pass_frame(job_dir, name, clamped), clamped, count
+
+
+def _frame_clamp_warning(requested, clamped, count):
+    """Naming a clamped frame instead of silently showing another:
+    asking Stage/Looks for frame 99 of a 3-frame job used to preview
+    the last frame with nothing saying it was not frame 99."""
+    if requested == clamped:
+        return None
+    return (f"frame index {requested} is outside this job's "
+            f"{count} frame(s); showing frame index {clamped}")
+
+
+def _is_job_dir(path):
+    return bool(path) and os.path.isdir(str(path))
+
+
+
 def looks_previews(body):
     """Film-strip previews: every built-in + custom look rendered on
     the user's own image (downscaled), one PNG each."""
     from . import io_utils, looks, settings as user_settings
-    image_path = body["image"]
-    image = io_utils.load_image(image_path, max_width=480)
+    image_path = body.get("job_dir") or body.get("image")
+    if not image_path:
+        raise KeyError("image")
+    if _is_job_dir(image_path):
+        _refuse_job_folder_busy("preview looks on this job",
+                                folders=[image_path])
+    frame_info = None
+    warnings = []
+    if _is_job_dir(image_path):
+        # A generated job (sequence OR video mode) instead of a still:
+        # preview looks on that job frame. Before this, pasting a job
+        # folder failed with "Could not read image" even though the
+        # passes were right there.
+        requested = _frame_index(body)
+        image, clamped, count = _job_pass_frame(
+            image_path, "source", requested)
+        if image is None:
+            raise RuntimeError(
+                f"no source frames in job {image_path} - generate "
+                "passes first, or pick a still image")
+        note = _frame_clamp_warning(requested, clamped, count)
+        if note:
+            warnings.append(note)
+        if image.shape[1] > 480:
+            import cv2
+            image = cv2.resize(
+                image, io_utils.scaled_dimensions(
+                    image.shape[1], image.shape[0], 480),
+                interpolation=cv2.INTER_AREA)
+        frame_info = {"job_dir": image_path, "frame": clamped,
+                      "frame_count": count}
+    else:
+        image = io_utils.load_image(image_path, max_width=480)
     out_dir = _preview_dir()
     previews = []
     for entry in _all_look_dicts():
         look = looks.Look.from_dict(entry)
-        safe = "".join(c if c.isalnum() or c in "-_" else "_"
-                       for c in look.name)
-        out = os.path.join(out_dir, f"look_{safe}.png")
+        # Sanitizing alone collides: custom looks "Warm!" and "Warm?"
+        # (or emoji-only names) mapped to one file, so the later look
+        # overwrote the earlier thumbnail and both strip entries
+        # showed the same image. A short digest of the exact name +
+        # custom flag keeps every preview distinct and bounded, on
+        # Windows filename rules too (ASCII-only stem).
+        safe = "".join(c if c.isascii() and (c.isalnum() or c in "-_")
+                       else "_" for c in look.name).strip("_")[:48] \
+            or "look"
+        digest = hashlib.sha1(
+            f"{'custom' if entry['custom'] else 'builtin'}"
+            f"\0{look.name}".encode("utf-8")).hexdigest()[:8]
+        out = os.path.join(out_dir, f"look_{safe}-{digest}.png")
         io_utils.save_png(out, looks.apply_look(image, look))
         previews.append({"name": look.name, "custom": entry["custom"],
                          "path": out, "look": entry})
-    return {"image": image_path, "previews": previews}
+    # Previews of deleted/renamed looks (and pre-digest filenames)
+    # lingered forever in the previews folder; prune only our own
+    # look_*.png files that this render did not just produce.
+    current = {os.path.basename(p["path"]) for p in previews}
+    pruned = 0
+    for fn in os.listdir(out_dir):
+        if fn.startswith("look_") and fn.endswith(".png") \
+                and fn not in current:
+            try:
+                os.remove(os.path.join(out_dir, fn))
+                pruned += 1
+            except OSError:
+                pass  # a locked stale preview must not fail the strip
+    return {"image": image_path, "previews": previews,
+            "frame_info": frame_info, "warnings": warnings,
+            "preview_count": len(previews),
+            "custom_count": sum(1 for p in previews if p["custom"]),
+            "pruned_previews": pruned}
 
 
 def stage_preview(body):
@@ -275,14 +1160,112 @@ def stage_preview(body):
     placement; optional finishing look."""
     from . import character_stage, io_utils, looks
     from . import settings as user_settings
-    char, alpha = io_utils.load_image_rgba(body["character"])
-    plate = io_utils.load_image(body["plate"], max_width=1280)
+    import numpy as np
+    if body.get("out"):
+        _refuse_same_file(
+            body["out"],
+            [("character", body.get("character")),
+             ("plate", body.get("plate")),
+             ("alpha", body.get("alpha")),
+             ("depth", body.get("depth")),
+             ("shadow preview",
+              os.path.join(_preview_dir(), "stage_shadow.png"))],
+            "stage")
+    _refuse_job_folder_busy(
+        "composite this stage preview",
+        folders=[p for p in (body.get("job_dir"),
+                             body.get("character"),
+                             body.get("plate_job_dir"),
+                             body.get("plate"))
+                 if _is_job_dir(p)],
+        write_paths=[body.get("out")])
+    warnings = []
+    frame_info = None
+    job_dir = body.get("job_dir") or (
+        body.get("character") if _is_job_dir(body.get("character"))
+        else None)
+    depth = None
+    if job_dir:
+        # Character from a generated job: source + alpha + depth
+        # passes of ONE frame, sequence or video mode. Stage used to
+        # accept still files only, so a video-mode job (no PNG
+        # folders) could not be staged at all and its alpha/depth
+        # passes were never picked up automatically.
+        index = _frame_index(body)
+        char, clamped, count = _job_pass_frame(job_dir, "source", index)
+        if char is None:
+            raise RuntimeError(
+                f"no source frames in job {job_dir} - generate "
+                "passes first, or pick a character image")
+        note = _frame_clamp_warning(index, clamped, count)
+        if note:
+            warnings.append(note)
+        alpha_arr, _, _ = _job_pass_frame(job_dir, "alpha", clamped)
+        if alpha_arr is None:
+            alpha = np.ones(char.shape[:2], np.float32)
+            warnings.append(
+                "job has no alpha pass - character treated as fully "
+                "opaque; generate the alpha pass for a cut-out")
+            alpha_from = None
+        else:
+            alpha = alpha_arr[:, :, 0]
+            alpha_from = "alpha pass"
+            if alpha.shape != char.shape[:2]:
+                # Passes generated at a different size than the source
+                # (hand-assembled / partial job) used to hard-fail
+                # staging with a shape mismatch; resample like an
+                # explicit alpha file and say so.
+                warnings.append(
+                    f"alpha pass is {alpha.shape[1]}x{alpha.shape[0]} "
+                    f"but the source frame is {char.shape[1]}x"
+                    f"{char.shape[0]} - alpha resampled to match; "
+                    "regenerate the job for exact alignment")
+                alpha = character_stage._resize_bilinear(
+                    alpha, char.shape[0], char.shape[1])
+        depth_arr, _, _ = _job_pass_frame(job_dir, "depth", clamped)
+        if depth_arr is not None:
+            depth = depth_arr[:, :, 0]
+            if depth.shape != char.shape[:2]:
+                warnings.append(
+                    f"depth pass is {depth.shape[1]}x{depth.shape[0]} "
+                    f"but the source frame is {char.shape[1]}x"
+                    f"{char.shape[0]} - depth resampled to match; "
+                    "regenerate the job for exact alignment")
+                depth = character_stage._resize_bilinear(
+                    depth, char.shape[0], char.shape[1])
+        frame_info = {"job_dir": job_dir, "frame": clamped,
+                      "frame_count": count, "alpha_from": alpha_from,
+                      "depth_from": "depth pass" if depth is not None
+                      else None}
+    else:
+        char, alpha = io_utils.load_image_rgba(body["character"])
+    plate_job = body.get("plate_job_dir") or (
+        body.get("plate") if _is_job_dir(body.get("plate")) else None)
+    if plate_job:
+        plate, plate_clamped, plate_count = _job_pass_frame(
+            plate_job, "source",
+            _frame_index({"frame": body.get("plate_frame",
+                                            body.get("frame"))}))
+        if plate is None:
+            raise RuntimeError(
+                f"no source frames in plate job {plate_job}")
+        if plate.shape[1] > 1280:
+            import cv2
+            plate = cv2.resize(
+                plate, io_utils.scaled_dimensions(
+                    plate.shape[1], plate.shape[0], 1280),
+                interpolation=cv2.INTER_AREA)
+        if frame_info is not None:
+            frame_info["plate_job_dir"] = plate_job
+            frame_info["plate_frame"] = plate_clamped
+            frame_info["plate_frame_count"] = plate_count
+    else:
+        plate = io_utils.load_image(body["plate"], max_width=1280)
     if body.get("alpha"):
         alpha = io_utils.load_image(body["alpha"])[:, :, 0]
         if alpha.shape != char.shape[:2]:
             alpha = character_stage._resize_bilinear(
                 alpha, char.shape[0], char.shape[1])
-    depth = None
     depth_value = body.get("depth_value")
     if body.get("depth"):
         depth = io_utils.load_image(body["depth"])[:, :, 0]
@@ -295,6 +1278,17 @@ def stage_preview(body):
         char, alpha, plate.shape[:2],
         scale=body.get("scale"), center_x=body.get("center_x", 0.5),
         bottom_y=body.get("bottom_y", 1.0), depth_value=depth_value)
+    visible = placed["placement"]["visible_fraction"]
+    if visible == 0.0:
+        warnings.append(
+            "character is placed entirely off the plate - the preview "
+            "shows the plate only; move center_x/bottom_y or reduce "
+            "scale")
+    elif visible < 0.25:
+        warnings.append(
+            f"only {visible:.0%} of the character is on the plate - "
+            "the rest is clipped; move center_x/bottom_y or reduce "
+            "scale if that is not intended")
     placed_depth = None
     if depth is not None:
         # Re-place the depth map in the same box as the character.
@@ -312,9 +1306,18 @@ def stage_preview(body):
         shadow_softness=body.get("shadow_softness", 6),
         rim_strength=body.get("rim_strength", 0.8))
     image = result["image"]
+    # Out-of-range stage numbers clamp in the engine; say so in
+    # the status line (renderer shows warnings) instead of
+    # silently compositing with different values than asked.
+    adjustments = (list(placed["placement"].get("adjustments") or [])
+                   + list(result.get("adjustments") or []))
     if body.get("look"):
-        image = looks.apply_look(
-            image, user_settings.find_look(body["look"]))
+        look = user_settings.find_look(body["look"])
+        adjustments += list(look.adjustments)
+        image = looks.apply_look(image, look)
+    if adjustments:
+        warnings = [f"settings adjusted: {a}" for a in adjustments] \
+            + warnings
     out = body.get("out") or os.path.join(_preview_dir(),
                                           "stage_preview.png")
     io_utils.save_png(out, image)
@@ -323,6 +1326,7 @@ def stage_preview(body):
     return {"path": out, "shadow_path": shadow_out,
             "plate_sample": result["plate_sample"],
             "placement": placed["placement"],
+            "frame_info": frame_info, "warnings": warnings,
             "look": body.get("look") or None}
 
 
@@ -349,7 +1353,70 @@ def _handle(method, path, body=None):
         body = {k: (v[0] if isinstance(v, list) else v)
                 for k, v in body.items()}
     if method == "POST" and path == "/api/job/start":
-        return 202, {"job_id": start_job(body["kind"], body)}
+        job_id = start_job(body["kind"], body)
+        return 202, {"job_id": job_id, "kind": body["kind"],
+                     "cancellable": body["kind"] in CANCELLABLE_KINDS}
+    if method == "POST" and path == "/api/job/cancel":
+        job_id = body.get("id", "")
+        with _JOBS_LOCK:
+            job = JOBS.get(job_id)
+            event = _JOB_CANCEL.get(job_id)
+        if not job:
+            return 404, {"error": "unknown job"}
+        if job["status"] != "running":
+            return 200, {"id": job_id, "status": job["status"],
+                         "cancelling": False,
+                         "reason": f"job already {job['status']}"}
+        if job.get("kind") not in CANCELLABLE_KINDS:
+            return 200, {"id": job_id, "status": "running",
+                         "cancelling": False,
+                         "reason": _NON_CANCELLABLE_REASON.get(
+                             job.get("kind"),
+                             "this job cannot be cancelled safely")}
+        already = bool(job.get("cancel_requested"))
+        with _JOBS_LOCK:
+            job["cancel_requested"] = True
+        if event is not None:
+            event.set()
+        return 200, {"id": job_id, "status": "running",
+                     "cancelling": True, "already_requested": already,
+                     "note": "stops at the next checkpoint; a model "
+                             "download already transferring finishes "
+                             "that transfer first"}
+    if method == "POST" and path == "/api/preflight":
+        from . import output_module, preflight
+        from .pipeline import ALL_PASSES, validate_request
+        src = body["input"]
+        out = body.get("out") or _default_out(src)
+        profile = body.get("profile", "lite")
+        chosen = validate_request(profile, body.get("passes") or None,
+                                  device=body.get("device", "auto"))
+        # Resolve the Output Module + collision policy exactly as
+        # generate will, so the preview names the real folder/files
+        # (sanitised default, _2 version sibling) before anything runs.
+        om = output_module.resolve(
+            src, output_mode=body.get("output_mode") or "sequence",
+            exr_companion=bool(body.get("exr_companion")),
+            image_format=body.get("image_format", "png"),
+            video_container=body.get("video_container", "mp4"),
+            video_codec=body.get("video_codec", "h264"))
+        out = output_module.resolve_output_dir(
+            out, body.get("collision_policy") or "overwrite",
+            ALL_PASSES)
+        # Same numeric validation as generate, so the pick-probe
+        # estimates the trimmed/downscaled job that will actually
+        # run -- not the whole clip at source width.
+        nums = _generate_numbers(body)
+        return 200, preflight.check_generate(
+            src, out, profile=profile, passes=chosen,
+            device=body.get("device", "auto"),
+            export_video=om["mode"] == "video",
+            export_exr=om["mode"] == "exr" or om["exr_companion"],
+            start_frame=nums["start_frame"],
+            end_frame=nums["end_frame"],
+            max_frames=nums["max_frames"],
+            max_width=nums["max_width"],
+            output=om)
     if method == "GET" and path == "/api/job":
         with _JOBS_LOCK:
             job = JOBS.get(body.get("id", ""))
@@ -358,6 +1425,23 @@ def _handle(method, path, body=None):
             return 200, dict(job)
     if method == "GET" and path == "/api/status":
         return 200, status_payload()
+    if method == "GET" and path == "/api/history":
+        return 200, _history_payload()
+    if method == "POST" and path == "/api/history/clear":
+        from . import history
+        status, count = history.clear_history_status()
+        if status == "failed":
+            # Never report an empty list for a file that survived:
+            # the rows would reappear on reload after the UI said
+            # "cleared". Hand back the surviving rows with the error.
+            return 500, {"error": "could not delete the history file "
+                                  "(it may be locked or read-only); "
+                                  f"{count} job(s) are still listed",
+                         "cleared": False,
+                         "history": _history_payload()["history"]}
+        return 200, {"cleared": status == "cleared",
+                     "already_empty": status == "already_empty",
+                     "cleared_count": count, "history": []}
     if method == "POST" and path == "/api/settings":
         return 200, {"settings": user_settings.update_settings(body)}
     if method == "GET" and path == "/api/settings/export":
@@ -368,51 +1452,54 @@ def _handle(method, path, body=None):
         # "import"/"export" by key presence, not truthiness: an empty
         # or invalid file must say so, not fall through to save and
         # report a misleading missing-'name' error.
-        if "import" in body:
-            presets = user_settings.import_preset(body["import"])
+        replaced = saved_name = None
+        adjustments = []
+        if "duplicate" in body:
+            presets, saved_name = \
+                user_settings.duplicate_custom_preset(
+                    body["duplicate"])
+        elif "import" in body:
+            data = body["import"]
+            presets, saved_name, replaced = \
+                user_settings.import_preset_reported(data)
         elif "export" in body:
             return 200, {"export": user_settings.export_preset(
                 body["export"])}
         elif body.get("delete"):
             presets = user_settings.delete_custom_preset(body["name"])
+            return 200, {"custom_presets": list(presets),
+                         "deleted": body["name"],
+                         "saved": None, "replaced": None}
         else:
-            presets = user_settings.save_custom_preset(
-                body["name"], body.get("settings") or {})
-        return 200, {"custom_presets": list(presets)}
+            # Normalize like a render-save stored record["settings"]:
+            # raw slider/API dicts (junk numbers, named lights, no
+            # canonical light list) must not be what gets kept
+            # forever.  Adjustments are reported, not silent.
+            from . import relight
+            normalized = relight.RelightSettings.from_dict(
+                body.get("settings") or {})
+            adjustments = list(normalized.adjustments)
+            presets, saved_name, replaced = \
+                user_settings.save_custom_preset_reported(
+                    body["name"], normalized.to_dict())
+        return 200, {"custom_presets": list(presets),
+                     "saved": saved_name, "replaced": replaced,
+                     "adjustments": adjustments}
     if method == "POST" and path == "/api/extension/toggle":
         user_settings.set_extension_enabled(body["id"],
                                             body.get("enabled", True))
         return 200, {"extensions": user_settings.list_extensions(APP_DIR)}
     if method == "POST" and path == "/api/generate":
-        from .pipeline import run
-        src = body["input"]
-        out = body.get("out") or os.path.join(
-            os.path.dirname(os.path.abspath(src)),
-            os.path.splitext(os.path.basename(src))[0] + "_amvfx")
-        manifest = run(src, out, profile=body.get("profile", "lite"),
-                       passes=body.get("passes") or None,
-                       max_frames=48, max_width=1024)
-        settings = user_settings.load_settings()
-        settings["last_job_dir"] = out
-        user_settings.save_settings(settings)
-        return 200, {"job_dir": out, "manifest": manifest,
-                     "preset_previews": relight.preset_previews(out)}
+        return 200, _run_sync("generate", body)
     if method == "POST" and path == "/api/preset-previews":
-        return 200, {"preset_previews":
-                     relight.preset_previews(body["job_dir"])}
+        return 200, _run_sync("preset-previews", body)
     if method == "POST" and path == "/api/relight":
-        settings = None
-        if body.get("settings"):
-            settings = relight.RelightSettings.from_dict(body["settings"])
-        record = relight.relight_job(body["job_dir"], settings=settings,
-                                     preset=body.get("preset"))
-        if body.get("save_custom_preset"):
-            user_settings.save_custom_preset(
-                body["save_custom_preset"], record["settings"])
-        return 200, record
+        return 200, _run_sync("relight", body)
     if method == "GET" and path == "/api/models":
         from . import models_library
         return 200, {"models": models_library.library(),
+                     "model_profiles":
+                         models_library.profile_readiness(),
                      "gpu_deps_missing":
                          models_library.gpu_deps_missing()}
     if method == "GET" and path == "/api/models/discover":
@@ -435,13 +1522,48 @@ def _handle(method, path, body=None):
     if method == "POST" and path == "/api/looks/apply":
         from . import io_utils, looks
         look = user_settings.find_look(body["look"])
-        image = io_utils.load_image(body["image"])
-        out = body.get("out") or os.path.join(
-            os.path.dirname(os.path.abspath(body["image"])),
-            os.path.splitext(os.path.basename(body["image"]))[0]
-            + "_look.png")
+        apply_job = body.get("job_dir") or (
+            body.get("image") if _is_job_dir(body.get("image"))
+            else None)
+        if apply_job:
+            _refuse_job_folder_busy("apply this look",
+                                    folders=[apply_job])
+        frame_info = None
+        if apply_job:
+            image, clamped, count = _job_pass_frame(
+                apply_job, "source", _frame_index(body))
+            if image is None:
+                raise RuntimeError(
+                    f"no source frames in job {apply_job}")
+            frame_info = {"job_dir": apply_job, "frame": clamped,
+                          "frame_count": count}
+            default_out = os.path.join(
+                apply_job, f"look_frame_{clamped:04d}.png")
+        else:
+            image = io_utils.load_image(body["image"])
+            from . import naming
+            default_out = naming.default_look_path(body["image"])
+        out = body.get("out") or default_out
+        if not apply_job:
+            _refuse_same_file(out, [("image", body.get("image"))],
+                              "look")
+        if body.get("export_cube") and body["export_cube"] is not True:
+            _refuse_same_file(
+                body["export_cube"],
+                [("image", body.get("image")), ("output", out)],
+                "look .cube export")
+        _refuse_job_folder_busy(
+            "apply this look",
+            folders=[apply_job] if apply_job else [],
+            write_paths=[out, body.get("export_cube")
+                         if isinstance(body.get("export_cube"), str)
+                         else os.path.splitext(out)[0] + ".cube"
+                         if body.get("export_cube") else None])
         io_utils.save_png(out, looks.apply_look(image, look))
-        result = {"out": out, "look": look.to_dict()}
+        result = {"out": out, "look": look.to_dict(),
+                  "frame_info": frame_info,
+                  "warnings": [f"settings adjusted: {a}"
+                               for a in look.adjustments]}
         if body.get("export_cube"):
             cube = body["export_cube"]
             if cube is True:
@@ -451,17 +1573,42 @@ def _handle(method, path, body=None):
             result["exported_cube"] = cube
         return 200, result
     if method == "POST" and path == "/api/custom-look":
+        from . import looks
+        adjustments = []
+        deleted = None
+        replaced = saved_name = None
         if body.get("delete"):
             saved = user_settings.delete_custom_look(body["name"])
+            deleted = body["name"]
         elif "import" in body:
-            saved = user_settings.import_look(body["import"])
+            # Validate first so clamp notes survive: save stores
+            # only the clamped values, and an imported gamma=99
+            # used to become 3 with no explanation anywhere.
+            data = body["import"]
+            if isinstance(data, dict) and isinstance(
+                    data.get("look"), dict):
+                adjustments = list(
+                    looks.Look.from_dict(data["look"]).adjustments)
+            look_name = (data.get("look") or {}).get("name") \
+                if isinstance(data, dict) else None
+            saved, saved_name, replaced = \
+                user_settings.import_look_reported(data)
         elif "export" in body:
             return 200, {"export": user_settings.export_look(
                 body["export"])}
         else:
-            saved = user_settings.save_custom_look(body["look"])
+            adjustments = list(
+                looks.Look.from_dict(body["look"]).adjustments)
+            look_name = (body["look"] or {}).get("name") \
+                if isinstance(body.get("look"), dict) else None
+            saved, saved_name, replaced = \
+                user_settings.save_custom_look_reported(body["look"])
         return 200, {"custom_looks": list(saved),
-                     "looks": _all_look_dicts()}
+                     "looks": _all_look_dicts(),
+                     "deleted": deleted,
+                     "saved": saved_name, "replaced": replaced,
+                     "warnings": [f"settings adjusted: {a}"
+                                  for a in adjustments]}
     if method == "POST" and path == "/api/stage":
         return 200, stage_preview(body)
     if method == "GET" and path == "/api/ae-plugins/probe":
@@ -485,14 +1632,7 @@ def _handle(method, path, body=None):
     if method == "GET" and path == "/api/update/check":
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":
-        info = updater.check_for_update(APP_DIR)
-        if info.get("error"):
-            return 502, info
-        if not info["update_available"]:
-            return 200, {"updated": False, **info}
-        new = updater.apply_update(APP_DIR, log=lambda m: None)
-        return 200, {"updated": True, "version": new,
-                     "model_changes": info.get("model_changes", [])}
+        return 200, _run_sync("update-apply", body)
     return 404, {"error": f"no route {method} {path}"}
 
 
@@ -508,8 +1648,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _guard(self, parsed, head=False):
+        # Query tokens are for /file media elements only; API calls
+        # must use the header so tokens stay out of API URLs/logs.
+        reason = request_rejection(
+            self.headers, parse_qs(parsed.query),
+            allow_query_token=(parsed.path == "/file"))
+        if reason:
+            if head:  # HEAD answers carry no body
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(403, {"error": reason})
+            return False
+        return True
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if not self._guard(parsed):
+            return
         try:
             if parsed.path == "/file":
                 return self._serve_file(parse_qs(parsed.query))
@@ -521,12 +1679,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         # Media probes (Chromium) use HEAD; answer like GET, no body.
         parsed = urlparse(self.path)
+        if not self._guard(parsed, head=True):
+            return
         if parsed.path == "/file":
             return self._serve_file(parse_qs(parsed.query), head=True)
         self.send_response(404); self.end_headers()
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if not self._guard(parsed):
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -612,6 +1774,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="amvfx-desktop-api")
     ap.add_argument("--port", type=int, default=0)
     args = ap.parse_args(argv)
+    if not _api_token():
+        # Manual runs get a token too -- an open sidecar is never the
+        # default. The shell sets AMVFX_API_TOKEN itself and never
+        # reads this line; a human running the sidecar by hand copies
+        # the token from stdout into their client's header.
+        os.environ["AMVFX_API_TOKEN"] = secrets.token_urlsafe(32)
+        print(f"AMVFX_API_TOKEN={os.environ['AMVFX_API_TOKEN']}",
+              flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"AMVFX_API_PORT={server.server_address[1]}", flush=True)
     try:

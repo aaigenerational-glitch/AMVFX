@@ -50,12 +50,40 @@ def _write_image(path: str, img, params=None) -> None:
 
 
 def save_png(path: str, arr: np.ndarray) -> None:
-    """Save float [0,1] array (H,W) or (H,W,3) as 8-bit PNG (RGB order)."""
+    """Save float [0,1] array (H,W) or (H,W,3) as 8-bit PNG (RGB order).
+
+    Atomic: encode to a unique temp file beside the target and
+    os.replace it over, so a failed/interrupted write never truncates
+    the previous good PNG (stage/look exports, previews and pass
+    frames all share this). A symlinked target is written through, so
+    the link itself survives; an existing file's permission bits are
+    carried over.
+    """
     import cv2
+    import stat
+    import tempfile
     u8 = to_uint8(arr)
     if u8.ndim == 3:
         u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
-    _write_image(path, u8)
+    _ensure_parent(path)
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    parent = os.path.dirname(os.path.abspath(target))
+    fd, tmp = tempfile.mkstemp(prefix=".amvfx-", suffix=".png",
+                               dir=parent)
+    os.close(fd)
+    try:
+        _write_image(tmp, u8)
+        try:
+            os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
+        except OSError:
+            pass  # new file (or unstatable): default mode is fine
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def write_multilayer_exr(path: str, passes: dict) -> None:
@@ -106,6 +134,19 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
     out.close()
 
 
+def exr_channel_names(path: str):
+    """Channel names from the EXR header only (no pixel decode), so
+    callers can check which pass layers a file carries cheaply.
+    Raises RuntimeError without OpenEXR, OSError on a bad file."""
+    if not _HAS_EXR:
+        raise RuntimeError("OpenEXR python package not available")
+    f = OpenEXR.InputFile(path)
+    try:
+        return sorted(f.header()["channels"].keys())
+    finally:
+        f.close()
+
+
 def read_exr_layers(path: str):
     """Return (layer_names, {channel: (H,W) float32}) for verification."""
     if not _HAS_EXR:
@@ -123,8 +164,41 @@ def read_exr_layers(path: str):
     return sorted(out.keys()), out
 
 
+def scaled_dimensions(width, height, max_width=0):
+    """Output (w, h) for a max_width downscale, aspect-true.
+
+    Height rounds to nearest instead of truncating: int() turned a
+    1000x15 strip at max_width=100 into 100x1 (ideal 1.5px, a 33%
+    squash) and systematically shaved up to a row off every scaled
+    job. Shared by decode and preflight so the previewed output
+    resolution is the one actually generated.
+    """
+    width, height = int(width), int(height)
+    if not max_width or width <= max_width:
+        return width, height
+    return int(max_width), max(1, int(height * max_width / width + 0.5))
+
+
+# Containers sometimes report a timescale as fps (90000, 1000, ...).
+# Trusting it put an absurd fps in the manifest and asked ffmpeg to
+# encode at that rate. Real camera/screen rates live well under 240.
+MAX_PLAUSIBLE_FPS = 240.0
+FALLBACK_FPS = 24.0
+
+
+def sane_fps(reported):
+    """(fps_to_use, fell_back) for a container-reported frame rate."""
+    try:
+        fps = float(reported)
+    except (TypeError, ValueError):
+        return FALLBACK_FPS, True
+    if not np.isfinite(fps) or fps <= 0 or fps > MAX_PLAUSIBLE_FPS:
+        return FALLBACK_FPS, True
+    return fps, False
+
+
 def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
-                   start_frame: int = 0, end_frame: int = 0):
+                   start_frame: int = 0, end_frame: int = 0, info=None):
     """Decode a video to a list of RGB float frames [0,1] + fps.
 
     Uses OpenCV (already a hard dependency). Image inputs should be
@@ -135,51 +209,154 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
     timeline layer's in/out points instead of generating the whole file.
     Frames before start_frame are skipped by sequential decode, which
     stays exact on codecs where seeking lands on keyframes.
+
+    Some recordings change resolution mid-stream (adaptive capture,
+    window resizes). Passes must share one size, so later frames are
+    resized to the first kept frame's output size instead of failing
+    the whole job in generate() after a full decode. Pass a dict as
+    ``info`` to receive the decode report (reported vs used fps,
+    source resolutions seen, frames resized) for the manifest.
     """
     import cv2
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
-    if not np.isfinite(fps) or fps <= 0:
-        fps = 24.0
+    reported_fps = cap.get(cv2.CAP_PROP_FPS)
+    fps, fps_fallback = sane_fps(reported_fps)
     frames = []
     idx = 0
+    target = None          # (w, h) every kept frame is normalised to
+    source_sizes = []      # distinct [w, h] in decode order
+    resized = 0
     try:
         while True:
             ok, bgr = cap.read()
-            if not ok:
+            if not ok or bgr is None:
                 break
             if idx < start_frame:
                 idx += 1
                 continue
             if end_frame and idx >= end_frame:
                 break
-            if max_width and bgr.shape[1] > max_width:
-                scale = max_width / bgr.shape[1]
+            size = [int(bgr.shape[1]), int(bgr.shape[0])]
+            if size not in source_sizes and len(source_sizes) < 16:
+                source_sizes.append(size)
+            if target is None:
+                target = scaled_dimensions(size[0], size[1], max_width)
+            if (size[0], size[1]) != target:
+                shrinking = target[0] * target[1] < size[0] * size[1]
                 bgr = cv2.resize(
-                    bgr, (max_width, max(1, int(bgr.shape[0] * scale))),
-                    interpolation=cv2.INTER_AREA)
+                    bgr, target,
+                    interpolation=(cv2.INTER_AREA if shrinking
+                                   else cv2.INTER_LINEAR))
+                if len(source_sizes) > 1 or max_width:
+                    resized += 1
             frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0)
             idx += 1
             if max_frames and len(frames) >= max_frames:
                 break
     finally:
         cap.release()
+    if info is not None:
+        info.update({
+            "reported_fps": (float(reported_fps)
+                             if reported_fps is not None
+                             and np.isfinite(reported_fps) else None),
+            "fps": fps,
+            "fps_fallback": fps_fallback,
+            "source_resolutions": source_sizes,
+            "output_resolution": list(target) if target else None,
+            "frames_resized": resized,
+            "variable_resolution": len(source_sizes) > 1,
+        })
     return frames, float(fps)
+
+
+def normalise_decoded(raw, path="image"):
+    """(rgb, alpha, depth_label) float32 in [0, 1] from a cv2 decode.
+
+    One shared truth for every still-image entry point (Generate,
+    Stage character, Looks, relight pass frames, preflight). Before
+    this, each caller scaled by 255 unless uint16: a 32-bit float
+    TIFF -- a routine AE/Resolve export -- loaded near-black in
+    Stage/Relight (0.5 became 0.002), was refused outright by
+    Generate/preflight (IMREAD_COLOR cannot decode it), and a
+    32-bit integer TIFF crashed Stage with a raw cv2.error. 16-bit
+    sources were also silently quantised to 8-bit by IMREAD_COLOR.
+
+    Float values are display-referred [0, 1] here: NaN -> 0,
+    +inf/over-range -> 1, under-range -> 0 (HDR headroom is clipped,
+    and probe_image reports when that clipping will happen).
+    Unsupported pixel types raise a plain RuntimeError naming the
+    type and the fix instead of a cv2 assertion.
+    """
+    if raw is None:
+        raise RuntimeError(f"Could not read image: {path}")
+    a = np.asarray(raw)
+    if a.dtype == np.uint8:
+        f, depth = a.astype(np.float32) / 255.0, "8-bit"
+    elif a.dtype == np.uint16:
+        f, depth = a.astype(np.float32) / 65535.0, "16-bit"
+    elif a.dtype in (np.float32, np.float64):
+        f = np.clip(np.nan_to_num(a.astype(np.float64), nan=0.0,
+                                  posinf=1.0, neginf=0.0),
+                    0.0, 1.0).astype(np.float32)
+        depth = "32-bit float"
+    else:
+        raise RuntimeError(
+            f"unsupported pixel type {a.dtype} in {path} — re-export "
+            "as 8-bit, 16-bit or 32-bit float PNG/TIFF")
+    if f.ndim == 2:  # grayscale
+        return (np.repeat(f[:, :, None], 3, axis=2),
+                np.ones(f.shape, np.float32), depth)
+    if f.ndim != 3 or f.shape[2] not in (1, 2, 3, 4):
+        raise RuntimeError(
+            f"unsupported channel layout {a.shape} in {path} — "
+            "re-export as grayscale, RGB or RGBA")
+    if f.shape[2] == 1:
+        g = f[:, :, 0]
+        return (np.repeat(g[:, :, None], 3, axis=2),
+                np.ones(g.shape, np.float32), depth)
+    if f.shape[2] == 2:  # gray + alpha
+        g = f[:, :, 0]
+        return (np.repeat(g[:, :, None], 3, axis=2),
+                f[:, :, 1].copy(), depth)
+    rgb = np.ascontiguousarray(f[:, :, [2, 1, 0]])  # BGR(A) -> RGB
+    alpha = (f[:, :, 3].copy() if f.shape[2] == 4
+             else np.ones(f.shape[:2], np.float32))
+    return rgb, alpha, depth
+
+
+def probe_image(path: str) -> dict:
+    """Decode-check a still for preflight: size, depth, float range.
+
+    Raises the same plain RuntimeError load_image would, so preflight
+    and Generate can never disagree about whether an image works.
+    """
+    import cv2
+    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise RuntimeError(f"Could not read image: {path}")
+    _rgb, _alpha, depth = normalise_decoded(raw, path)
+    info = {"width": int(raw.shape[1]), "height": int(raw.shape[0]),
+            "depth": depth, "float_out_of_range": False}
+    if raw.dtype in (np.float32, np.float64):
+        finite = raw[np.isfinite(raw)]
+        info["float_out_of_range"] = bool(
+            finite.size != raw.size
+            or (finite.size and (finite.min() < 0.0
+                                 or finite.max() > 1.0)))
+    return info
 
 
 def load_image(path: str, max_width: int = 0) -> np.ndarray:
     import cv2
-    bgr = cv2.imread(path, cv2.IMREAD_COLOR)
-    if bgr is None:
-        raise RuntimeError(f"Could not read image: {path}")
-    if max_width and bgr.shape[1] > max_width:
-        scale = max_width / bgr.shape[1]
-        bgr = cv2.resize(
-            bgr, (max_width, max(1, int(bgr.shape[0] * scale))),
-            interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    rgb, _alpha, _depth = normalise_decoded(raw, path)
+    target = scaled_dimensions(rgb.shape[1], rgb.shape[0], max_width)
+    if target != (rgb.shape[1], rgb.shape[0]):
+        rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
+    return np.ascontiguousarray(rgb, dtype=np.float32)
 
 
 def load_image_rgba(path: str):
@@ -189,20 +366,64 @@ def load_image_rgba(path: str):
     Character Stage can accept either an RGBA cut-out or a plain
     character image plus a separate alpha pass."""
     import cv2
-    bgra = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if bgra is None:
-        raise RuntimeError(f"Could not read image: {path}")
-    scale = 65535.0 if bgra.dtype == np.uint16 else 255.0
-    if bgra.ndim == 2:  # grayscale
-        gray = bgra.astype(np.float32) / scale
-        return np.repeat(gray[:, :, None], 3, axis=2), np.ones_like(gray)
-    if bgra.shape[2] == 4:
-        rgb = cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB)
-        alpha = bgra[:, :, 3].astype(np.float32) / scale
-    else:
-        rgb = cv2.cvtColor(bgra[:, :, :3], cv2.COLOR_BGR2RGB)
-        alpha = np.ones(bgra.shape[:2], np.float32)
-    return rgb.astype(np.float32) / scale, alpha
+    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    rgb, alpha, _depth = normalise_decoded(raw, path)
+    return rgb, alpha
+
+
+# Last ffmpeg encode failure, for honest caller messages. The old
+# bool-only contract made every failure read "(is ffmpeg installed?)"
+# even when ffmpeg ran and rejected the job (e.g. odd dimensions).
+_last_encode_error = ""
+
+
+def last_encode_error() -> str:
+    """Why the most recent encode_video/encode_mp4 returned False."""
+    return _last_encode_error
+
+
+def _run_ffmpeg(cmd, out_path) -> bool:
+    global _last_encode_error
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        _last_encode_error = ("ffmpeg not found on PATH — install "
+                              "ffmpeg for video output")
+        return False
+    if r.returncode == 0 and os.path.exists(out_path) \
+            and os.path.getsize(out_path) > 0:
+        _last_encode_error = ""
+        return True
+    tail = [ln.strip() for ln in (r.stderr or "").splitlines()
+            if ln.strip()]
+    _last_encode_error = tail[-1] if tail else \
+        f"ffmpeg exited {r.returncode} without writing {out_path}"
+    return False
+
+
+# libx264/libx265 in yuv420p reject odd width OR height outright
+# ("width not divisible by 2"), so an 853x479 clip — or any max_width
+# scale landing on an odd height — generated every pass and then
+# produced no movie at all. Pad one black row/column (pixels stay
+# top-left aligned for compositing) instead of cropping picture.
+# ProRes/VP9 accept odd dimensions and keep the exact size.
+_EVEN_PAD = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+# libx265 additionally refuses frames under 16px on either side
+# ("Image size is too small"), so tiny inputs pad up to 16.
+_X265_PAD = "pad=max(ceil(iw/2)*2\\,16):max(ceil(ih/2)*2\\,16)"
+
+
+def video_resolution(width, height, codec):
+    """Actual movie dimensions for a codec: h264 pads odd sides up
+    by one, h265 also pads sides under 16px up to 16; prores/vp9
+    keep the exact frame size."""
+    codec = str(codec).lower()
+    w, h = int(width), int(height)
+    if codec == "h264":
+        return [w + w % 2, h + h % 2]
+    if codec == "h265":
+        return [max(w + w % 2, 16), max(h + h % 2, 16)]
+    return [w, h]
 
 
 def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
@@ -212,9 +433,9 @@ def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
     _ensure_parent(out_path)
     cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
            os.path.join(png_dir, "frame_%04d.png"),
+           "-vf", _EVEN_PAD,
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", out_path]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return r.returncode == 0 and os.path.exists(out_path)
+    return _run_ffmpeg(cmd, out_path)
 
 
 # ---------------------------------------------------------- export formats
@@ -259,12 +480,11 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     ProRes (MOV) is the editing-friendly intermediate AE/Resolve love;
     H.264/H.265 CRF controls quality/size; VP9 for WebM.
     """
-    container = str(container).lower()
-    codec = str(codec).lower()
-    if container not in VIDEO_CONTAINERS:
-        raise ValueError(f"container must be one of {VIDEO_CONTAINERS}")
-    if codec not in VIDEO_CODECS:
-        raise ValueError(f"codec must be one of {list(VIDEO_CODECS)}")
+    # Reject impossible pairs (ProRes in MP4, H.264 in WebM, VP9 in
+    # MOV) here too, not just in the pipeline: direct callers used to
+    # get a late ffmpeg failure for a combination that never works.
+    from . import output_module
+    container, codec = output_module.validate_video_combo(container, codec)
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError(f"fps must be positive, got {fps!r}")
     _ensure_parent(out_path)
@@ -276,10 +496,20 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     elif codec == "vp9":
         cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0"]
     else:
-        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf),
-                "-preset", "medium"]
+        # h264/h265 yuv420p needs even dimensions (see _EVEN_PAD);
+        # x265 also needs >=16px per side.
+        cmd += ["-vf", _X265_PAD if codec == "h265" else _EVEN_PAD,
+                "-pix_fmt", "yuv420p",
+                "-crf", str(crf), "-preset", "medium"]
         if container in ("mp4", "mov"):
             cmd += ["-movflags", "+faststart"]
+        if codec == "h265" and container in ("mp4", "mov"):
+            # hvc1 tag: QuickTime/AE refuse untagged HEVC in MP4/MOV.
+            cmd += ["-tag:v", "hvc1"]
+    # Tag the colour space we actually write (sRGB/BT.709 primaries,
+    # limited range yuv) instead of leaving hosts to guess -- an
+    # untagged pass movie gets interpreted differently per host.
+    cmd += ["-color_primaries", "bt709", "-color_trc", "bt709",
+            "-colorspace", "bt709", "-color_range", "tv"]
     cmd.append(out_path)
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return r.returncode == 0 and os.path.exists(out_path)
+    return _run_ffmpeg(cmd, out_path)

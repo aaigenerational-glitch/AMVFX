@@ -120,9 +120,9 @@
           </div>
           <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0">
           <div class="player-controls">
-            <button id="gen-play" title="Play/Pause (Space)">▶</button>
-            <button id="gen-prev" title="Previous frame (←, Shift = 10)">⏮</button>
-            <button id="gen-next" title="Next frame (→, Shift = 10)">⏭</button>
+            <button id="gen-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
+            <button id="gen-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
+            <button id="gen-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
             <span class="player-time" id="gen-time">0:00.00 / 0:00.00 · frame 0</span>
             <select id="gen-speed" title="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
@@ -130,44 +130,91 @@
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="gen-loop" checked> Loop</label>
-            <button id="gen-mute" title="Mute (M)">🔊</button>
-            <button id="gen-full" title="Fullscreen (F)">⛶</button>
+            <button id="gen-mute" title="Mute (M)" aria-label="Mute or unmute">🔊</button>
+            <button id="gen-full" title="Fullscreen (F)" aria-label="Fullscreen">⛶</button>
           </div>
         </div>
         <label>Profile</label>
-        <select id="gen-profile"><option value="lite">Lite (CPU, fast)</option>
-          <option value="gpu">GPU quality (Marigold)</option></select>
+        <select id="gen-profile"><option value="lite">Lite (ONNX depth/alpha)</option>
+          <option value="gpu">GPU quality (Marigold + 1024 alpha)</option></select>
+        <label>Device</label>
+        <select id="gen-device">
+          <option value="auto">Auto (GPU when available, else CPU)</option>
+          <option value="gpu">GPU (fall back to CPU with reason shown)</option>
+          <option value="cpu">CPU only</option></select>
+        <label class="check"><input type="checkbox" id="gen-alpha-quality">
+          High-quality alpha (BiRefNet 1024 — slower, finer edges)</label>
+        <p class="hint" id="gen-device-hint"></p>
 
         <div class="sliders">
-          <label>Image sequence format
+          <label>Trim start frame (0 = first)
+            <input type="number" id="gen-start" min="0" step="1" value="0"></label>
+          <label>Trim end frame (0 = to the end, exclusive)
+            <input type="number" id="gen-end" min="0" step="1" value="0"></label>
+          <label>Max width px (0 = source width)
+            <input type="number" id="gen-max-width" min="0" max="16384"
+              step="1" value="0"></label>
+        </div>
+        <p class="hint">Trim is per clip and resets when you pick a
+          different input; max width is remembered. Trimming a long
+          clip or capping width is the fastest way to a quicker
+          generate.</p>
+
+        <label>Output module (one primary output)</label>
+        <select id="gen-output-mode">
+          <option value="sequence">Image sequence (per pass)</option>
+          <option value="video">Video (per pass, video input only)</option>
+          <option value="exr">Multi-layer EXR only</option></select>
+        <label class="check"><input type="checkbox" id="gen-exr-companion">
+          Also write multi-layer EXR companion</label>
+        <div class="sliders">
+          <label data-om="sequence">Image sequence format
             <select id="gen-imgfmt"><option value="png">PNG</option>
               <option value="jpeg">JPEG</option>
               <option value="tiff">TIFF (16-bit)</option></select></label>
-          <label>Video container
+          <label data-om="video">Video container
             <select id="gen-container"><option value="mp4">MP4</option>
               <option value="mov">MOV</option><option value="mkv">MKV</option>
               <option value="webm">WebM</option></select></label>
-          <label>Video codec
+          <label data-om="video">Video codec
             <select id="gen-codec"><option value="h264">H.264</option>
               <option value="h265">H.265</option>
               <option value="prores">ProRes (MOV)</option>
               <option value="vp9">VP9 (WebM)</option></select></label>
-          <label>Quality (CRF, lower = better)
-            <input type="number" id="gen-crf" min="0" max="51" value="18"></label>
-          <label>Export FPS (0 = source)
-            <input type="number" id="gen-fps" min="0" max="240" value="0"></label>
+          <label data-om="video">Quality (CRF, lower = better)
+            <input type="number" id="gen-crf" min="0" max="51" step="1" value="18"></label>
+          <label data-om="video">Export FPS (0 = source, e.g. 23.976)
+            <input type="number" id="gen-fps" min="0" max="240" step="any" value="0"></label>
         </div>
-        <p class="hint">PNG/JPEG/TIFF sequences + MP4/MOV/MKV/WebM and
-          multi-layer EXR all import into After Effects, Blender and
-          DaVinci Resolve. Missing models for the profile install
+        <label>If the output folder already holds a job
+          <select id="gen-collision">
+            <option value="overwrite">Replace it (only AMVFX outputs; your other files stay)</option>
+            <option value="version">Keep it — write to a new _2 folder</option>
+            <option value="fail">Stop and warn me</option></select></label>
+        <label class="check"><input type="checkbox" id="gen-resume" checked>
+          Reuse a completed identical job in the output folder
+          (verified file by file; changed settings or missing files
+          regenerate)</label>
+        <p class="hint" id="gen-om-hint"></p>
+        <p class="hint" id="gen-settings-note"></p>
+        <p class="hint">Missing models for the profile install
           automatically when you generate.</p>
         <button class="primary big" id="gen-run">Generate passes</button>
         <div class="progress" id="gen-progress" hidden>
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
-        <p class="hint" id="gen-status"></p>
+        <p class="hint" id="gen-status" role="status" aria-live="polite"></p>
         <div id="gen-previews" class="thumb-grid"></div>
+      </div>
+      <div class="panel">
+        <h3>Recent jobs</h3>
+        <p class="hint">Finished desktop and Gradio generates, newest
+          first. Jobs whose folder was moved or deleted say so instead
+          of failing later in Relight.</p>
+        <div id="gen-history"></div>
+        <button id="gen-history-clear" type="button">Clear history</button>
+        <p class="hint" id="gen-history-status" role="status" aria-live="polite"></p>
       </div>
     </section>
 
@@ -191,9 +238,9 @@
           </div>
           <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0">
           <div class="player-controls">
-            <button id="rel-play" title="Play/Pause (Space)">▶</button>
-            <button id="rel-prev" title="Previous frame (←, Shift = 10)">⏮</button>
-            <button id="rel-next" title="Next frame (→, Shift = 10)">⏭</button>
+            <button id="rel-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
+            <button id="rel-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
+            <button id="rel-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
             <span class="player-time" id="rel-time">0:00.00 / 0:00.00 · frame 0</span>
             <select id="rel-speed" title="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
@@ -201,56 +248,78 @@
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="rel-loop" checked> Loop</label>
-            <button id="rel-mute" title="Mute (M)">🔊</button>
-            <button id="rel-full" title="Fullscreen (F)">⛶</button>
+            <button id="rel-mute" title="Mute (M)" aria-label="Mute or unmute">🔊</button>
+            <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen">⛶</button>
           </div>
         </div>
         <label class="check"><input type="checkbox" id="rel-live" checked>
           Live relight in player (updates while playing, dragging sliders, or dragging the ☀ light on the preview)</label>
         <div id="rel-previews" class="thumb-grid"></div>
         <div class="sliders">
-          <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"></label>
-          <label>Key elevation <input type="range" id="rel-el" min="-60" max="90" value="35"></label>
-          <label>Key intensity <input type="range" id="rel-int" min="0" max="3" step="0.05" value="1.4"></label>
+          <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"> <output class="slider-value" id="rel-az-value" for="rel-az"></output></label>
+          <label>Key elevation <input type="range" id="rel-el" min="-60" max="90" value="35"> <output class="slider-value" id="rel-el-value" for="rel-el"></output></label>
+          <label>Key intensity <input type="range" id="rel-int" min="0" max="3" step="0.05" value="1.4"> <output class="slider-value" id="rel-int-value" for="rel-int"></output></label>
           <label>Key colour <input type="color" id="rel-color" value="#ffd9a0"></label>
-          <label>Cel bands <input type="range" id="rel-cel" min="0" max="6" step="1" value="3"></label>
-          <label>Specular <input type="range" id="rel-spec" min="0" max="2" step="0.05" value="0.7"></label>
-          <label>Shadows <input type="range" id="rel-shadow" min="0" max="1" step="0.05" value="0.55"></label>
-          <label>Glow <input type="range" id="rel-glow" min="0" max="1" step="0.05" value="0.25"></label>
+          <label>Cel bands <input type="range" id="rel-cel" min="0" max="6" step="1" value="3"> <output class="slider-value" id="rel-cel-value" for="rel-cel"></output></label>
+          <label>Specular <input type="range" id="rel-spec" min="0" max="2" step="0.05" value="0.7"> <output class="slider-value" id="rel-spec-value" for="rel-spec"></output></label>
+          <label>Shadows <input type="range" id="rel-shadow" min="0" max="1" step="0.05" value="0.55"> <output class="slider-value" id="rel-shadow-value" for="rel-shadow"></output></label>
+          <label>Glow <input type="range" id="rel-glow" min="0" max="1" step="0.05" value="0.25"> <output class="slider-value" id="rel-glow-value" for="rel-glow"></output></label>
           <label>Style <select id="rel-style"><option value="anime">Anime</option>
             <option value="realistic">Realistic</option></select></label>
         </div>
         <label class="check"><input type="checkbox" id="rel-anim">
           Animate key light over the clip (start = sliders above, end = below; scrub the player to preview)</label>
         <div class="sliders">
-          <label>End azimuth <input type="range" id="rel-end-az" min="0" max="360" value="90"></label>
-          <label>End elevation <input type="range" id="rel-end-el" min="-60" max="90" value="20"></label>
-          <label>End intensity <input type="range" id="rel-end-int" min="0" max="3" step="0.05" value="1.4"></label>
+          <label>End azimuth <input type="range" id="rel-end-az" min="0" max="360" value="90"> <output class="slider-value" id="rel-end-az-value" for="rel-end-az"></output></label>
+          <label>End elevation <input type="range" id="rel-end-el" min="-60" max="90" value="20"> <output class="slider-value" id="rel-end-el-value" for="rel-end-el"></output></label>
+          <label>End intensity <input type="range" id="rel-end-int" min="0" max="3" step="0.05" value="1.4"> <output class="slider-value" id="rel-end-int-value" for="rel-end-int"></output></label>
           <label>End colour <input type="color" id="rel-end-color" value="#ffd9a0"></label>
           <label>Easing <select id="rel-easing"><option value="smooth">Smooth</option>
             <option value="linear">Linear</option></select></label>
-          <label>Loop <select id="rel-loop"><option value="once">Once (end on last frame)</option>
+          <label>Animation loop <select id="rel-anim-loop"><option value="once">Once (end on last frame)</option>
             <option value="pingpong">Ping-pong (out and back, seamless loop)</option></select></label>
         </div>
         <label class="check"><input type="checkbox" id="rel-mid">
           Add a mid keyframe (light passes through these values part-way, then continues to the end values)</label>
         <div class="sliders">
-          <label>Mid at (fraction) <input type="range" id="rel-mid-at" min="0.05" max="0.95" step="0.05" value="0.5"></label>
-          <label>Mid azimuth <input type="range" id="rel-mid-az" min="0" max="360" value="180"></label>
-          <label>Mid elevation <input type="range" id="rel-mid-el" min="-60" max="90" value="45"></label>
-          <label>Mid intensity <input type="range" id="rel-mid-int" min="0" max="3" step="0.05" value="2"></label>
+          <label>Mid at (fraction) <input type="range" id="rel-mid-at" min="0.05" max="0.95" step="0.05" value="0.5"> <output class="slider-value" id="rel-mid-at-value" for="rel-mid-at"></output></label>
+          <label>Mid azimuth <input type="range" id="rel-mid-az" min="0" max="360" value="180"> <output class="slider-value" id="rel-mid-az-value" for="rel-mid-az"></output></label>
+          <label>Mid elevation <input type="range" id="rel-mid-el" min="-60" max="90" value="45"> <output class="slider-value" id="rel-mid-el-value" for="rel-mid-el"></output></label>
+          <label>Mid intensity <input type="range" id="rel-mid-int" min="0" max="3" step="0.05" value="2"> <output class="slider-value" id="rel-mid-int-value" for="rel-mid-int"></output></label>
           <label>Mid colour <input type="color" id="rel-mid-color" value="#ffffff"></label>
         </div>
         <div class="row">
+          <label>Output <select id="rel-output-mode">
+            <option value="sequence">Image sequence (relit/frame_*)</option>
+            <option value="video">Video only (relit.&lt;container&gt;)</option>
+          </select></label>
           <button class="primary big" id="rel-render">Render relit clip</button>
           <input id="rel-custom-name" placeholder="Save as custom preset…">
           <button id="rel-save-custom">Save preset</button>
         </div>
+        <div class="sliders">
+          <label data-rom="sequence">Sequence format
+            <select id="rel-imgfmt"><option value="png">PNG</option>
+              <option value="jpeg">JPEG (lossy)</option>
+              <option value="tiff">TIFF (16-bit)</option></select></label>
+          <label data-rom="video">Video container
+            <select id="rel-container"><option value="mp4">MP4</option>
+              <option value="mov">MOV</option><option value="mkv">MKV</option>
+              <option value="webm">WebM</option></select></label>
+          <label data-rom="video">Video codec
+            <select id="rel-codec"><option value="h264">H.264</option>
+              <option value="h265">H.265</option>
+              <option value="prores">ProRes (MOV)</option>
+              <option value="vp9">VP9 (WebM)</option></select></label>
+          <label data-rom="video">Quality (CRF, lower = better)
+            <input type="number" id="rel-crf" min="0" max="51" step="1" value="18"></label>
+        </div>
+        <p class="hint" id="rel-om-hint"></p>
         <div class="progress" id="rel-progress" hidden>
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
-        <p class="hint" id="rel-status"></p>
+        <p class="hint" id="rel-status" role="status" aria-live="polite"></p>
         <img id="rel-result" class="result-img" alt="" hidden>
       </div>
     </section>
@@ -263,12 +332,16 @@
         <p class="hint">Place an alpha-isolated character on your background
           plate — auto shadow behind/under them, rim light matched to the
           plate. Aspect is preserved; scale is character height vs plate.</p>
-        <label>Character (RGBA cut-out)</label>
-        <div class="row"><input id="stage-char" placeholder="/path/to/character.png">
-          <button id="stage-char-pick">Browse…</button></div>
-        <label>Background plate</label>
-        <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png">
+        <label>Character (RGBA cut-out, or a generated job folder —
+          its source/alpha/depth passes are used)</label>
+        <div class="row"><input id="stage-char" placeholder="/path/to/character.png or job folder">
+          <button id="stage-char-pick">Browse…</button>
+          <button id="stage-char-job">Use Relight job</button></div>
+        <label>Background plate (image, or a job folder)</label>
+        <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png or job folder">
           <button id="stage-plate-pick">Browse…</button></div>
+        <div class="row"><label>Job frame <input type="number"
+          id="stage-frame" min="0" step="1" value="0"></label></div>
         <div class="row">
           <label>Scale <input type="number" id="stage-scale" min="0.05" max="4"
             step="0.05" placeholder="auto"></label>
@@ -288,7 +361,9 @@
             min="0" max="4" step="0.1" value="0.8"></label>
         </div>
         <button class="primary" id="stage-run">Composite preview</button>
-        <p class="hint" id="stage-status"></p>
+        <button id="stage-save">Save composite…</button>
+        <button id="stage-reset">Reset placement</button>
+        <p class="hint" id="stage-status" role="status" aria-live="polite"></p>
         <img id="stage-img" class="result-img" alt="" hidden>
       </div>
       <div class="panel">
@@ -296,17 +371,21 @@
         <p class="hint">Film-strip previews render every look on your own
           image. Click one to apply it full-size and export a shareable
           .cube LUT. Custom looks are saved forever, across updates.</p>
-        <label>Your image</label>
-        <div class="row"><input id="looks-image" placeholder="/path/to/frame.png">
+        <label>Your image (or a generated job folder)</label>
+        <div class="row"><input id="looks-image" placeholder="/path/to/frame.png or job folder">
           <button id="looks-pick">Browse…</button>
+          <button id="looks-job">Use Relight job</button>
+          <label>Frame <input type="number" id="looks-frame" min="0"
+            step="1" value="0"></label>
           <button class="primary" id="looks-previews">Preview looks</button></div>
-        <p class="hint" id="looks-status"></p>
+        <p class="hint" id="looks-status" role="status" aria-live="polite"></p>
         <div id="looks-strip" class="thumb-grid"></div>
         <h3>Make your own look</h3>
         <div class="sliders" id="look-sliders"></div>
         <div class="row"><input id="look-name" placeholder="My look name">
           <button id="look-save">Save custom look</button>
           <button id="look-export">Export look file</button>
+          <button id="look-delete">Delete custom look</button>
           <button id="look-import">Import look file…</button>
           <input type="file" id="look-import-file" accept=".json,application/json" hidden></div>
       </div>
@@ -328,7 +407,7 @@
     <!-- MODELS -->
     <section id="section-models" class="section">
       <h2>Model Library</h2>
-      <p class="hint" id="models-status"></p>
+      <p class="hint" id="models-status" role="status" aria-live="polite"></p>
       <div class="row">
         <button class="primary" id="models-install-lite">Install Lite models</button>
         <button id="models-install-gpu">Install GPU models + deps</button>

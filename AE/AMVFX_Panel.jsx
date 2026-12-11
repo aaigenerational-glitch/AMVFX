@@ -118,10 +118,53 @@
         var btnImp = pal.add("button", undefined,
             "2) Import Passes + Build Comp");
 
+
+/* Windows-safe default job-folder name, mirroring amvfx/naming.py:
+ * raw "<stem>_amvfx" made uncreatable folders for long stems
+ * (>255 component), illegal chars and whitespace/dot stems.
+ * Sanitised/truncated names carry an FNV-1a hash of the original so
+ * distinct clips never merge; safe names pass through unchanged. */
+function amvfxHash8(text) {
+  var utf8 = unescape(encodeURIComponent(text)), h = 0x811c9dc5, i;
+  for (i = 0; i < utf8.length; i++) {
+    h ^= utf8.charCodeAt(i);
+    /* 32-bit multiply without Math.imul (ExtendScript is ES3) and
+     * without float precision loss past 2^53. */
+    var lo = (h & 0xffff) * 0x01000193;
+    var hi = ((h >>> 16) * 0x01000193 & 0xffff) << 16;
+    h = (lo + hi) >>> 0;
+  }
+  var hex = h.toString(16);
+  while (hex.length < 8) hex = "0" + hex;
+  return hex;
+}
+function amvfxUtf8Len(text) {
+  return unescape(encodeURIComponent(text)).length;
+}
+function amvfxSafeJobName(stem) {
+  var original = String(stem) + "_amvfx";
+  try { original = original.normalize("NFC"); } catch (e) {}
+  var core = original.slice(0, original.length - 6)
+    .replace(/[<>:"\/\\|?*\u0000-\u001f\u007f]/g, "_")
+    .replace(/^[ .]+/, "").replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  var candidate = core + "_amvfx";
+  if (candidate === original && candidate.length <= 200 &&
+      amvfxUtf8Len(candidate) <= 200) return candidate;
+  var tag = "-" + amvfxHash8(original);
+  while (core.length && (core.length + tag.length + 6 > 200 ||
+         amvfxUtf8Len(core) + tag.length + 6 > 200))
+    core = core.slice(0, core.length - 1).replace(/[ .]+$/, "");
+  if (!core) core = "clip";
+  return core + tag + "_amvfx";
+}
         function outFolder() {
             var src = new File(srcPath.text);
-            var base = src.name.replace(/\.[^\.]+$/, "");
-            return new Folder(src.parent.fsName + "/" + base + "_amvfx");
+            var name = src.name;  // URI-encoded in ExtendScript
+            try { name = decodeURI(name); } catch (e) {}
+            var base = name.replace(/\.[^\.]+$/, "");
+            return new Folder(src.parent.fsName + "/" +
+                              amvfxSafeJobName(base));
         }
 
         btnGen.onClick = function () {
@@ -164,15 +207,29 @@
             var proj = app.project;
             var first = null, layers = [];
             function importPass(name) {
+                // Output Module modes: png/jpg/tif sequence OR
+                // mp4/mov/webm/mkv per-pass movie (was PNG/.mp4 only).
                 var f = null, seq = false;
-                var mp4 = new File(out.fsName + "/" + name + ".mp4");
                 var dir = new Folder(out.fsName + "/" + name);
                 if (dir.exists) {
-                    var files = dir.getFiles("*.png") || [];
+                    var files = [];
+                    var exts = ["png", "jpg", "jpeg", "tif", "tiff", "exr"];
+                    for (var ei = 0; ei < exts.length; ei++) {
+                        var got = dir.getFiles("*." + exts[ei]) || [];
+                        for (var gi = 0; gi < got.length; gi++)
+                            if (got[gi] instanceof File) files.push(got[gi]);
+                    }
                     files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
                     if (files.length) { f = files[0]; seq = files.length > 1; }
                 }
-                if (!f && mp4.exists) f = mp4;
+                if (!f) {
+                    var vexts = ["mp4", "mov", "webm", "mkv"];
+                    for (var vi = 0; vi < vexts.length && !f; vi++) {
+                        var movie = new File(out.fsName + "/" + name +
+                                             "." + vexts[vi]);
+                        if (movie.exists) f = movie;
+                    }
+                }
                 if (!f) return null;
                 var io = new ImportOptions(f);
                 if (seq && io.canImportAs(ImportAsType.FOOTAGE))
@@ -425,11 +482,26 @@
             pal.update();
             system.callSystem(cmd);
             var dir = new Folder(out.fsName + "/relit");
-            if (!dir.exists) { status.text = "Relight failed - check output."; return; }
+            var relitMovie = null;
+            var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
+                             "/relit.webm"];
+            for (var ri = 0; ri < relitExts.length; ri++) {
+                var cand = new File(out.fsName + relitExts[ri]);
+                if (cand.exists) { relitMovie = cand; break; }
+            }
+            if (!dir.exists && !relitMovie) {
+                status.text = "Relight failed - check output."; return;
+            }
             app.beginUndoGroup("AMVFX: import relit");
-            var files = dir.getFiles("*.png") || [];
+            var files = [];
+            if (dir.exists) {
+                var seqPats = ["*.png", "*.jpg", "*.jpeg", "*.tif",
+                               "*.tiff"];
+                for (var pi = 0; pi < seqPats.length; pi++)
+                    files = files.concat(dir.getFiles(seqPats[pi]) || []);
+            }
                     files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
-            var io = new ImportOptions(files[0]);
+            var io = new ImportOptions(files.length ? files[0] : relitMovie);
             if (files.length > 1) io.sequence = true;
             var item = app.project.importFile(io);
             item.name = "AMVFX_relit";

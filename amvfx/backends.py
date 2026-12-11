@@ -24,8 +24,19 @@ IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _SESSION_CACHE = {}
 
 
-def _onnx_session(repo_id: str, filename: str = None):
+def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
+    """Create (or reuse) an ONNX session on the selected device.
+
+    Returns (session, device_info). Provider choice is truthful: a GPU
+    provider is used only when the installed onnxruntime reports one,
+    and if session creation with it fails we retry on CPU and record
+    why in device_info["fallback_reason"] instead of dying or silently
+    pretending. The cache is keyed by provider list too, so switching
+    device never reuses a CPU session for a GPU job (or vice versa).
+    """
     import onnxruntime as ort
+    from . import devices as _devices
+    providers, info = _devices.select_onnx_providers(device)
     from huggingface_hub import hf_hub_download
     if filename is None:
         # onnx-community exports keep the graph under onnx/
@@ -45,9 +56,9 @@ def _onnx_session(repo_id: str, filename: str = None):
     # Gradio app) runs generate() once per job. Reusing the session
     # across jobs skips that cost; sessions are only ever used
     # sequentially here, never concurrently. Keyed by (repo, file).
-    key = (repo_id, filename)
+    key = (repo_id, filename, tuple(providers))
     if key in _SESSION_CACHE:
-        return _SESSION_CACHE[key]
+        return _SESSION_CACHE[key], info
     # Memory-frugal session: the default ORT arena can balloon RSS and get
     # the process OOM-killed on small machines (verified on a 7 GB VM with
     # the 1024px BiRefNet export).
@@ -55,10 +66,37 @@ def _onnx_session(repo_id: str, filename: str = None):
     opts.enable_cpu_mem_arena = False
     opts.enable_mem_pattern = False
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    sess = ort.InferenceSession(path, sess_options=opts,
-                                providers=["CPUExecutionProvider"])
+    try:
+        sess = ort.InferenceSession(path, sess_options=opts,
+                                    providers=providers)
+    except Exception as exc:
+        if providers == [_devices.CPU_PROVIDER]:
+            raise
+        # GPU provider present but unusable (driver/library mismatch):
+        # fall back to CPU loudly, never label it GPU.
+        info = dict(info, provider=_devices.CPU_PROVIDER, device="cpu",
+                    is_gpu=False,
+                    fallback_reason=(
+                        f"{providers[0]} session creation failed "
+                        f"({exc}) — fell back to CPU"))
+        providers = [_devices.CPU_PROVIDER]
+        key = (repo_id, filename, tuple(providers))
+        if key in _SESSION_CACHE:
+            return _SESSION_CACHE[key], info
+        sess = ort.InferenceSession(path, sess_options=opts,
+                                    providers=providers)
+    # Report what the session ACTUALLY uses, not what we asked for.
+    try:
+        actual = list(sess.get_providers())
+    except Exception:
+        actual = providers
+    info = dict(info, session_providers=actual)
+    if actual and actual[0] != info["provider"]:
+        label = dict(_devices.ONNX_GPU_PROVIDERS).get(actual[0], "cpu")
+        info.update(provider=actual[0], device=label,
+                    is_gpu=actual[0] != _devices.CPU_PROVIDER)
     _SESSION_CACHE[key] = sess
-    return sess
+    return sess, info
 
 
 def clear_session_cache():
@@ -81,8 +119,8 @@ class DepthAnythingOnnx:
 
     repo = "onnx-community/depth-anything-v2-small"
 
-    def __init__(self):
-        self.sess = _onnx_session(self.repo)
+    def __init__(self, device: str = "auto"):
+        self.sess, self.device_info = _onnx_session(self.repo, device=device)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape  # [1,3,H,W], may contain dynamic dims
         self.size = (int(shape[2]) if isinstance(shape[2], int) else 518,
@@ -104,13 +142,14 @@ class DepthAnythingOnnx:
 class BiRefNetOnnx:
     """Foreground alpha matte in [0,1]. MIT weights (BiRefNet family)."""
 
-    def __init__(self, quality: bool = False):
+    def __init__(self, quality: bool = False, device: str = "auto"):
+        self.quality = bool(quality)
         # Default is the 512x512 export: same MIT weights family, far lower
         # activation memory than the 1024px exports. quality=True uses the
         # full 1024px BiRefNet for machines with RAM/GPU headroom.
         self.repo = ("onnx-community/BiRefNet-ONNX" if quality
                      else "onnx-community/BiRefNet_512x512-ONNX")
-        self.sess = _onnx_session(self.repo)
+        self.sess, self.device_info = _onnx_session(self.repo, device=device)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape
         self.size = (int(shape[2]) if isinstance(shape[2], int) else 1024,
@@ -144,8 +183,16 @@ class MarigoldBackend:
 
     def __init__(self, device: str = None):
         import torch
+        from . import devices as _devices
         self.torch = torch
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        if device in (None, "auto", "cpu", "gpu"):
+            self.device, self.device_info = _devices.select_torch_device(
+                device or "auto")
+        else:  # explicit torch device string, e.g. "cuda:1"
+            self.device = device
+            self.device_info = {"requested": device, "device": device,
+                                "is_gpu": not str(device).startswith("cpu"),
+                                "fallback_reason": None}
         self.dtype = torch.float16 if self.device == "cuda" else torch.float32
         self._iid = None
         self._normals = None
@@ -169,7 +216,7 @@ class MarigoldBackend:
         from PIL import Image
         pipe = self._load_iid()
         img = Image.fromarray((np.clip(frame, 0, 1) * 255).astype(np.uint8))
-        res = 768 if self.device == "cuda" else 512
+        res = 768 if self.device in ("cuda", "mps") else 512
         out = pipe(img, num_inference_steps=steps, ensemble_size=1,
                    processing_resolution=res)
         vis = pipe.image_processor.visualize_intrinsics(
@@ -195,7 +242,7 @@ class MarigoldBackend:
         from PIL import Image
         pipe = self._load_normals()
         img = Image.fromarray((np.clip(frame, 0, 1) * 255).astype(np.uint8))
-        res = 768 if self.device == "cuda" else 512
+        res = 768 if self.device in ("cuda", "mps") else 512
         out = pipe(img, num_inference_steps=steps, ensemble_size=1,
                    processing_resolution=res)
         vis = pipe.image_processor.visualize_normals(out.prediction)
@@ -282,7 +329,8 @@ class MoGeBackend:
         import torch
         from moge.model.v2 import MoGeModel
         self.torch = torch
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        from . import devices as _devices
+        self.device, self.device_info = _devices.select_torch_device("auto")
         self.model = MoGeModel.from_pretrained(model_id).to(self.device).eval()
 
     def geometry(self, frame: np.ndarray):
