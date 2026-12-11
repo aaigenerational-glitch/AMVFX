@@ -22,6 +22,7 @@ DEFAULT_SETTINGS = {
     "nav_layout": "vertical",     # vertical | horizontal
     "density": "comfortable",     # comfortable | compact
     "animations": True,
+    "motion": "system",           # system | full | reduced (OS pref)
     "hero_media": "",             # user's own anime edit clip/gif for hero
     "auto_update": True,
     "update_interval_hours": 24,
@@ -135,12 +136,14 @@ BUILTIN_EXTENSIONS = [
      "install_hint": "Copy to Resolve's Scripts/Utility folder, run "
                      "from Workspace > Scripts."},
     {"id": "fusion", "name": "Fusion / Nuke Pass Layout",
-     "host": "Fusion / Nuke", "version": "1.0",
-     "description": "Multi-layer EXR passes with Beeble-style layer "
-                    "names for node compositing.",
-     "entry": "docs/COMPARISON.md",
-     "install_hint": "Import exr/frame_%04d.exr; layers are named "
-                     "Source/Alpha/Normal/Basecolor/Depth/..."},
+     "host": "Fusion / Nuke", "version": "1.1",
+     "description": "Generated node layouts for a job folder: Fusion "
+                    ".setting (Loader per pass) + Nuke .nk (Read per "
+                    "pass), plus multi-layer EXR passes.",
+     "entry": "amvfx/host_layout.py",
+     "install_hint": "amvfx.host_layout.write_layouts(job_dir) writes "
+                     "AMVFX_Fusion.setting + AMVFX_Nuke.nk into the "
+                     "job folder; paste/drag into your comp."},
 ]
 
 

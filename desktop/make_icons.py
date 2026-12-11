@@ -13,7 +13,10 @@ and Electron build call this to (re)create:
 
 Pure Pillow drawing, no font dependency: gradient rounded square,
 speedlines, crescent moon, gel-gradient "A" with a play-triangle
-counter, gold sparkle.
+counter, gold sparkle. Sizes <= 48px use the simplified small mark
+(assets/icon-small.svg: one bold flat A, no fine detail) so the
+favicon/taskbar icon stays legible at 16px instead of turning to
+mush; larger sizes keep the full artwork.
 """
 import os
 
@@ -91,9 +94,31 @@ def draw_icon(size=S):
     return img
 
 
+def draw_icon_small(size=256):
+    """Simplified mark for <=48px: flat bg, one bold A, big counter."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, S - 1, S - 1], radius=192,
+                        fill=(43, 16, 85, 255))
+    k = S / 512.0
+
+    def P(*pts):
+        return [(x * k, y * k) for x, y in pts]
+
+    d.polygon(P((256, 56), (456, 456), (348, 456), (256, 224),
+                (164, 456), (56, 456)), fill=(255, 46, 99, 255))
+    d.polygon(P((214, 356), (298, 356), (256, 252)),
+              fill=(20, 20, 43, 255))
+    d.polygon(P((236, 318), (280, 356), (236, 394)),
+              fill=(255, 255, 255, 255))
+    return img.resize((size, size), Image.LANCZOS)
+
+
 def make_icons():
     from PIL import Image
     os.makedirs(ASSETS, exist_ok=True)
+    os.makedirs(RENDERER, exist_ok=True)
     master = draw_icon()
     paths = {}
     for name, size in [("icon.png", 1024), ("icon-512.png", 512),
@@ -101,15 +126,19 @@ def make_icons():
         path = os.path.join(ASSETS, name)
         master.resize((size, size), Image.LANCZOS).save(path)
         paths[name] = path
+    # Multi-size ICO: simplified mark at small sizes, full art above.
+    small = [draw_icon_small(s) for s in (16, 24, 32, 48)]
+    large = [master.resize((s, s), Image.LANCZOS)
+             for s in (64, 128, 256)]
     ico = os.path.join(ASSETS, "icon.ico")
-    master.save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
-                            (64, 64), (128, 128), (256, 256)])
+    large[-1].save(ico, format="ICO", append_images=small + large[:-1])
     paths["icon.ico"] = ico
     fav_ico = os.path.join(RENDERER, "favicon.ico")
-    master.save(fav_ico, sizes=[(16, 16), (32, 32), (48, 48)])
+    small[3].save(fav_ico, format="ICO",
+                  append_images=[small[0], small[2]])
     paths["favicon.ico"] = fav_ico
     fav_png = os.path.join(RENDERER, "favicon.png")
-    master.resize((64, 64), Image.LANCZOS).save(fav_png)
+    draw_icon_small(64).save(fav_png)
     paths["favicon.png"] = fav_png
     return paths
 

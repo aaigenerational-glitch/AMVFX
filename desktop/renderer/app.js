@@ -61,16 +61,30 @@ document.querySelectorAll("#nav-items button").forEach((b) =>
 document.querySelectorAll("[data-goto]").forEach((b) =>
   b.addEventListener("click", () => goto(b.dataset.goto)));
 
+const THEME_ACCENTS = {
+  midnight: ["#ff2e63", "#08d9d6"], sakura: ["#ff7eb6", "#ffd166"],
+  neon: ["#00e5ff", "#ff2e63"], mono: ["#f4f1ff", "#8a8a8a"],
+  sunset: ["#ff7b00", "#ff2e63"], forest: ["#2ee66b", "#08d9d6"],
+};
+const reducedMotionQuery =
+  matchMedia("(prefers-reduced-motion: reduce)");
+function motionReduced(s) {
+  if (!s.animations) return true;
+  if (s.motion === "reduced") return true;
+  if (s.motion === "full") return false;
+  return reducedMotionQuery.matches; // "system" (default)
+}
 function applySettings(s) {
   document.body.dataset.theme = s.theme || "midnight";
   document.body.dataset.density = s.density || "comfortable";
-  document.body.classList.toggle("no-anim", !s.animations);
+  document.body.classList.toggle("no-anim", motionReduced(s));
   document.documentElement.style.setProperty("--accent", s.accent || "#ff2e63");
   document.documentElement.style.setProperty("--accent2", s.accent2 || "#08d9d6");
   $("app").className = "nav-" + (s.nav_layout || "vertical");
   $("set-accent").value = s.accent || "#ff2e63";
   $("set-accent2").value = s.accent2 || "#08d9d6";
   $("set-animations").checked = !!s.animations;
+  $("set-motion").value = s.motion || "system";
   $("set-hero").value = s.hero_media || "";
   $("upd-auto").checked = !!s.auto_update;
   $("upd-interval").value = s.update_interval_hours || 24;
@@ -307,7 +321,16 @@ if (window.amvfx && window.amvfx.onUpdateCountdown) {
 
 // ---- customize ----
 document.querySelectorAll("[data-theme]").forEach((b) =>
-  b.addEventListener("click", () => saveSettings({ theme: b.dataset.theme })));
+  b.addEventListener("click", () => {
+    const pair = THEME_ACCENTS[b.dataset.theme] || [];
+    saveSettings({ theme: b.dataset.theme,
+                   accent: pair[0], accent2: pair[1] });
+  }));
+document.querySelectorAll("[data-accent]").forEach((b) =>
+  b.addEventListener("click", () => saveSettings(
+    { accent: b.dataset.accent, accent2: b.dataset.accent2 })));
+reducedMotionQuery.addEventListener("change", () =>
+  applySettings(state.settings));
 document.querySelectorAll("[data-nav]").forEach((b) =>
   b.addEventListener("click", () => saveSettings({ nav_layout: b.dataset.nav })));
 document.querySelectorAll("[data-density]").forEach((b) =>
@@ -319,6 +342,7 @@ $("set-save").addEventListener("click", async () => {
   await saveSettings({
     accent: $("set-accent").value, accent2: $("set-accent2").value,
     animations: $("set-animations").checked,
+    motion: $("set-motion").value,
     hero_media: $("set-hero").value.trim(),
   });
   $("set-status").textContent = "Saved — kept across updates and reinstalls.";
@@ -339,7 +363,8 @@ $("set-save").addEventListener("click", async () => {
   resize(); addEventListener("resize", resize);
   (function frame() {
     requestAnimationFrame(frame);
-    if (document.body.classList.contains("no-anim")) return;
+    if (document.hidden ||
+        document.body.classList.contains("no-anim")) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     for (const p of parts) {
       p.y -= p.s; p.x += Math.sin(p.y / 40) * .4;

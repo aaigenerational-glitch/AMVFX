@@ -10,6 +10,20 @@
 body[data-theme="sakura"]{--bg:#1d0f1e;--panel:#2b1630;--panel2:#381c40;--accent:#ff7eb6;--accent2:#ffd166}
 body[data-theme="neon"]{--bg:#050a18;--panel:#0a1430;--panel2:#101d45;--accent:#00e5ff;--accent2:#ff2e63}
 body[data-theme="mono"]{--bg:#101010;--panel:#1a1a1a;--panel2:#242424;--accent:#f4f1ff;--accent2:#8a8a8a}
+body[data-theme="sunset"]{--bg:#1c0f14;--panel:#2c1620;--panel2:#3d1e2b;--accent:#ff7b00;--accent2:#ff2e63}
+body[data-theme="forest"]{--bg:#0a1712;--panel:#12261d;--panel2:#1a3428;--accent:#2ee66b;--accent2:#08d9d6}
+.swatch{width:44px;height:34px;padding:0;border-radius:10px}
+.swatch:focus-visible,button:focus-visible,input:focus-visible,
+select:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+/* Honour the OS reduced-motion preference: drop non-essential motion
+   (hero loop, bob/pulse/rise, hover lifts); progress stays readable. */
+@media (prefers-reduced-motion: reduce){
+  .brand-mark,.character,.moon,.speedlines line,.petals ellipse,
+  .section,.progress-fill::after{animation:none!important}
+  *{transition-duration:.01ms!important}
+  .card:hover,.thumb:hover,button:hover,
+  #nav-items button:hover{transform:none}
+}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
   font-family:"Segoe UI",system-ui,-apple-system,sans-serif;overflow:hidden}

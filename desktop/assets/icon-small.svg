@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Small-size variant (16-48px favicon / taskbar): one bold shape,
+       no speedlines/moon/sparkle, flat high-contrast colours so the
+       mark stays legible where the full icon would turn to mush. -->
+  <rect width="512" height="512" rx="96" fill="#2b1055"/>
+  <path d="M256 56 L456 456 L348 456 L256 224 L164 456 L56 456 Z" fill="#ff2e63"/>
+  <path d="M214 356 L298 356 L256 252 Z" fill="#14142b"/>
+  <path d="M236 318 L280 356 L236 394 Z" fill="#ffffff"/>
+</svg>

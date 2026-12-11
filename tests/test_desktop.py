@@ -219,3 +219,57 @@ def test_player_and_models_markup():
         assert marker in html
     js = open(os.path.join(root, "desktop", "renderer", "app.js")).read()
     assert "class Player" in js and "liveRelight" in js
+
+
+def test_small_icon_and_motion_customization(tmp_path, monkeypatch):
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location(
+        "make_icons2", os.path.join(root, "desktop", "make_icons.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "ASSETS", str(tmp_path / "assets"))
+    monkeypatch.setattr(module, "RENDERER", str(tmp_path / "renderer"))
+    paths = module.make_icons()
+    from PIL import Image
+    sizes = {s[0] for s in Image.open(paths["icon.ico"]).ico.sizes()}
+    assert {16, 24, 32, 48, 64, 128, 256} <= sizes
+    fav = {s[0] for s in Image.open(paths["favicon.ico"]).ico.sizes()}
+    assert {16, 32, 48} <= fav
+    small_svg = open(os.path.join(
+        root, "desktop", "assets", "icon-small.svg")).read()
+    assert "<line" not in small_svg and "<circle" not in small_svg
+    assert "#ff2e63" in small_svg
+    css = open(os.path.join(root, "desktop", "renderer",
+                            "styles.css")).read()
+    assert "prefers-reduced-motion" in css
+    assert 'data-theme="sunset"' in css
+    html = open(os.path.join(root, "desktop", "renderer",
+                             "index.html")).read()
+    assert "set-motion" in html and "data-accent" in html
+    js = open(os.path.join(root, "desktop", "renderer",
+                           "app.js")).read()
+    assert "motionReduced" in js and "document.hidden" in js
+    assert user_settings.DEFAULT_SETTINGS["motion"] == "system"
+
+
+def test_fusion_nuke_layouts(tmp_path):
+    from amvfx import host_layout
+    job = tmp_path / "my job"
+    for name in ("source", "alpha", "depth"):
+        (job / name).mkdir(parents=True)
+        for i in range(3):
+            (job / name / f"frame_{i:04d}.png").write_bytes(b"x")
+    fusion = host_layout.fusion_setting(str(job))
+    assert fusion.count("= Loader") == 3
+    assert "AMVFX_depth" in fusion and "frame_%04d.png" in fusion
+    assert "my job" in fusion  # spaces survive, quoted
+    nuke = host_layout.nuke_script(str(job))
+    assert nuke.count("Read {") == 3 and "last 2" in nuke
+    f_path, n_path = host_layout.write_layouts(str(job))
+    assert os.path.isfile(f_path) and os.path.isfile(n_path)
+    try:
+        host_layout.fusion_setting(str(tmp_path / "empty"))
+        raise AssertionError("empty job must raise")
+    except ValueError:
+        pass

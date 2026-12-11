@@ -317,6 +317,15 @@
           <button data-theme="sakura">Sakura</button>
           <button data-theme="neon">Neon City</button>
           <button data-theme="mono">Mono Ink</button>
+          <button data-theme="sunset">Sunset Gel</button>
+          <button data-theme="forest">Forest Stage</button>
+        </div>
+        <label>Accent presets</label>
+        <div class="row" id="accent-row">
+          <button class="swatch" data-accent="#ff2e63" data-accent2="#08d9d6" title="Gel pink / cyan" style="background:linear-gradient(90deg,#ff2e63,#08d9d6)"></button>
+          <button class="swatch" data-accent="#7b2ff7" data-accent2="#ffd166" title="Violet / gold" style="background:linear-gradient(90deg,#7b2ff7,#ffd166)"></button>
+          <button class="swatch" data-accent="#00e5ff" data-accent2="#2ee66b" title="Cyan / green" style="background:linear-gradient(90deg,#00e5ff,#2ee66b)"></button>
+          <button class="swatch" data-accent="#ff7eb6" data-accent2="#7b2ff7" title="Sakura / violet" style="background:linear-gradient(90deg,#ff7eb6,#7b2ff7)"></button>
         </div>
         <label>Accent <input type="color" id="set-accent" value="#ff2e63"></label>
         <label>Second accent <input type="color" id="set-accent2" value="#08d9d6"></label>
@@ -332,6 +341,12 @@
         </div>
         <label class="check"><input type="checkbox" id="set-animations" checked>
           Animations &amp; hero loop</label>
+        <label>Motion
+          <select id="set-motion">
+            <option value="system">Follow system (reduced-motion)</option>
+            <option value="full">Full motion</option>
+            <option value="reduced">Reduced motion</option>
+          </select></label>
         <label>Your hero media (anime edit clip / GIF, optional)</label>
         <div class="row"><input id="set-hero" placeholder="/path/to/your-edit.mp4">
           <button id="set-hero-pick">Browse…</button></div>

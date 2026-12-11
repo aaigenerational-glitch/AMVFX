@@ -204,6 +204,22 @@ it fits the passes workflow - in that order.
 
 ## Done
 
+- **2026-12-10 (v0.33.0, evening bundle)** - **Small-size icon,
+  motion customization, Fusion/Nuke layouts**: icon sizes <=48px
+  now use a simplified flat mark (`desktop/assets/icon-small.svg`,
+  one bold A, no speedlines/moon/sparkle — research: detailed marks
+  turn to mush at 16px) baked into the multi-size ICO/favicon by
+  `make_icons.py`, full artwork above 48px. Customize gains Sunset
+  Gel + Forest Stage themes, one-click accent preset swatches
+  (theme buttons now also set their accent pair — inline accents
+  used to override the theme), and a Motion setting
+  (system/full/reduced): system honours the OS
+  `prefers-reduced-motion` preference in CSS + JS, the hero
+  particle loop pauses when the window is hidden, focus rings
+  added. Extensions: `amvfx/host_layout.py` generates a Fusion
+  `.setting` (Loader per pass) and a Nuke `.nk` (Read per pass)
+  from a job folder — only passes on disk, space-safe quoted
+  paths; registry entry updated. Tests in `tests/test_desktop.py`.
 - **2026-12-10 (v0.26.0)** - **Blender add-on: rig master dimmer**
   (camera-rig track, twenty-third stone): one exposure slider in
   the Scene Planning box (0-2.0, default 1.0, live update) scaling
