@@ -44,6 +44,12 @@ def _open_browser():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    try:
+        sys.path.insert(0, os.path.join(HERE, "desktop"))
+        import make_icons
+        make_icons.ensure_icons()
+    except Exception:
+        pass
     if "--web" not in args:
         cmd = electron_cmd()
         if cmd:

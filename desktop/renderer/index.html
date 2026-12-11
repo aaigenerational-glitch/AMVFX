@@ -3,13 +3,16 @@
 <head>
 <meta charset="utf-8">
 <title>AMVFX</title>
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="apple-touch-icon" href="favicon.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div id="app" class="nav-vertical">
   <aside id="nav">
     <div class="brand">
-      <div class="brand-mark">A</div>
+      <img class="brand-mark" src="../assets/icon.svg" alt="AMVFX">
       <div><div class="brand-name">AMVFX</div>
       <div class="brand-sub" id="version">v…</div></div>
     </div>
@@ -107,6 +110,10 @@
         <select id="gen-profile"><option value="lite">Lite (CPU, fast)</option>
           <option value="gpu">GPU quality (Marigold)</option></select>
         <button class="primary big" id="gen-run">Generate passes</button>
+        <div class="progress" id="gen-progress" hidden>
+          <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+          <div class="progress-bar"><div class="progress-fill"></div></div>
+        </div>
         <p class="hint" id="gen-status"></p>
         <div id="gen-previews" class="thumb-grid"></div>
       </div>
@@ -137,6 +144,10 @@
           <button class="primary big" id="rel-render">Render relit clip</button>
           <input id="rel-custom-name" placeholder="Save as custom preset…">
           <button id="rel-save-custom">Save preset</button>
+        </div>
+        <div class="progress" id="rel-progress" hidden>
+          <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+          <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
         <p class="hint" id="rel-status"></p>
         <img id="rel-result" class="result-img" alt="" hidden>
@@ -184,6 +195,10 @@
           Your models, venv, settings, custom presets and outputs are
           preserved. A model is removed only when a release replaces or
           retires it — and you are notified first.</p>
+        <div class="progress" id="upd-progress" hidden>
+          <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+          <div class="progress-bar"><div class="progress-fill"></div></div>
+        </div>
         <ul id="update-notes"></ul>
       </div>
     </section>

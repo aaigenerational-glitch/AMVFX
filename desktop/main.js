@@ -112,6 +112,8 @@ function createWindow() {
     width: 1280, height: 820, minWidth: 900, minHeight: 600,
     backgroundColor: "#0b0b14",
     title: INSTALLER_MODE ? "AMVFX Installer" : "AMVFX",
+    icon: path.join(__dirname, "assets",
+      process.platform === "win32" ? "icon.ico" : "icon.png"),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -143,6 +145,8 @@ ipcMain.handle("open-installer", () => {
   const win = new BrowserWindow({
     width: 880, height: 640, backgroundColor: "#0b0b14",
     title: "AMVFX Installer", autoHideMenuBar: true,
+    icon: path.join(__dirname, "assets",
+      process.platform === "win32" ? "icon.ico" : "icon.png"),
     webPreferences: { preload: path.join(__dirname, "preload.js"),
       contextIsolation: true, nodeIntegration: false },
   });

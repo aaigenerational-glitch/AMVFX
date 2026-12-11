@@ -183,6 +183,16 @@ def install_app(target, dry):
             shutil.copytree(src, dst, ignore=IGNORE)
         elif os.path.isfile(src):
             shutil.copy2(src, dst)
+    # App icon binaries are generated from desktop/assets/icon.svg
+    # (they cannot ride the text-only update channel).
+    try:
+        sys.path.insert(0, os.path.join(target, "desktop"))
+        import make_icons
+        make_icons.make_icons()
+        log("App icon generated (desktop/assets/icon.ico)")
+    except Exception as exc:
+        log(f"App icon generation skipped ({exc}); shortcut will use "
+            "the default icon until the app first runs.")
 
 
 def _python_exe():
@@ -402,7 +412,9 @@ def install_shortcut(target, dry):
               f"$s.TargetPath = {_ps_quote(py)}; "
               f"$s.Arguments = {_ps_quote('\"' + launcher + '\"')}; "
               f"$s.WorkingDirectory = {_ps_quote(target)}; "
-              "$s.Description = 'AMVFX - VFX Passes Generator'; $s.Save()")
+              "$s.Description = 'AMVFX - Anime Relight & VFX Passes'; "
+              f"$s.IconLocation = {_ps_quote(os.path.join(target, 'desktop', 'assets', 'icon.ico'))}; "
+              "$s.Save()")
         try:
             subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                            check=True, capture_output=True, timeout=60)
@@ -425,11 +437,17 @@ def install_shortcut(target, dry):
         with open(script, "w") as f:
             f.write(f'#!/bin/sh\nexec "{py}" "{launcher}"\n')
         os.chmod(script, 0o755)
+        resources = os.path.join(bundle, "Contents", "Resources")
+        os.makedirs(resources, exist_ok=True)
+        icon_src = os.path.join(target, "desktop", "assets", "icon.png")
+        if os.path.isfile(icon_src):
+            shutil.copy2(icon_src, os.path.join(resources, "icon.png"))
         with open(os.path.join(bundle, "Contents", "Info.plist"), "w") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
                     '<plist version="1.0"><dict>'
                     '<key>CFBundleName</key><string>AMVFX</string>'
                     '<key>CFBundleExecutable</key><string>AMVFX</string>'
+                    '<key>CFBundleIconFile</key><string>icon.png</string>'
                     '<key>CFBundleIdentifier</key><string>com.amvfx.app'
                     '</string></dict></plist>\n')
         return
@@ -441,7 +459,8 @@ def install_shortcut(target, dry):
     with open(entry, "w") as f:
         f.write("[Desktop Entry]\nType=Application\nName=AMVFX\n"
                 f'Exec="{py}" "{launcher}"\n'
-                f"Path={target}\nTerminal=false\nCategories=Graphics;Video;\n")
+                f"Path={target}\nTerminal=false\nCategories=Graphics;Video;\n"
+                f"Icon={os.path.join(target, 'desktop', 'assets', 'icon.png')}\n")
     os.chmod(entry, 0o755)
 
 

@@ -7,3 +7,8 @@ outputs/
 .DS_Store
 dist/
 build/
+desktop/assets/*.png
+desktop/assets/*.ico
+desktop/renderer/favicon.ico
+desktop/renderer/favicon.png
+desktop/node_modules/

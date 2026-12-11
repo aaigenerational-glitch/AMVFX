@@ -26,6 +26,104 @@ from urllib.parse import parse_qs, urlparse
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Async jobs with progress bars: POST /api/job/start {kind, ...} ->
+# {job_id}; GET /api/job?id=... -> {status, percent, stage, result}.
+JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_STAGE_PERCENT = [("alpha", 15), ("depth", 35), ("normal", 55),
+                  ("base", 70), ("rough", 78), ("specular", 84),
+                  ("metal", 88), ("ao", 92), ("exr", 96),
+                  ("mp4", 98), ("done", 100)]
+
+
+def _stage_percent(message, fallback):
+    low = str(message).lower()
+    for key, pct in _STAGE_PERCENT:
+        if key in low:
+            return max(fallback, pct)
+    return fallback
+
+
+def start_job(kind, body):
+    import uuid
+    job_id = uuid.uuid4().hex[:12]
+    job = {"id": job_id, "kind": kind, "status": "running",
+           "percent": 2, "stage": "Starting…", "result": None,
+           "error": None}
+    with _JOBS_LOCK:
+        JOBS[job_id] = job
+
+    def progress(message, fraction=None):
+        with _JOBS_LOCK:
+            job["stage"] = str(message)
+            if fraction is not None:
+                job["percent"] = max(job["percent"],
+                                     int(round(fraction * 100)))
+            else:
+                job["percent"] = _stage_percent(message, job["percent"])
+
+    def run():
+        try:
+            job["result"] = _run_job(kind, body, progress)
+            job["status"] = "done"
+            job["percent"] = 100
+            job["stage"] = "Done"
+        except Exception as exc:
+            job["status"] = "error"
+            job["error"] = str(exc)
+            job["stage"] = f"Error: {exc}"
+
+    threading.Thread(target=run, daemon=True).start()
+    return job_id
+
+
+def _run_job(kind, body, progress):
+    from . import relight, settings as user_settings, updater
+    if kind == "generate":
+        from .pipeline import run
+        src = body["input"]
+        out = body.get("out") or os.path.join(
+            os.path.dirname(os.path.abspath(src)),
+            os.path.splitext(os.path.basename(src))[0] + "_amvfx")
+        manifest = run(src, out, profile=body.get("profile", "lite"),
+                       passes=body.get("passes") or None,
+                       max_frames=48, max_width=1024,
+                       progress=progress)
+        settings = user_settings.load_settings()
+        settings["last_job_dir"] = out
+        user_settings.save_settings(settings)
+        progress("Rendering preset previews on your clip…", 0.97)
+        return {"job_dir": out, "manifest": manifest,
+                "preset_previews": relight.preset_previews(
+                    out, progress=progress)}
+    if kind == "preset-previews":
+        return {"preset_previews": relight.preset_previews(
+            body["job_dir"], progress=progress)}
+    if kind == "relight":
+        settings = None
+        if body.get("settings"):
+            settings = relight.RelightSettings.from_dict(body["settings"])
+        record = relight.relight_job(body["job_dir"], settings=settings,
+                                     preset=body.get("preset"),
+                                     progress=progress)
+        if body.get("save_custom_preset"):
+            user_settings.save_custom_preset(
+                body["save_custom_preset"], record["settings"])
+        return record
+    if kind == "update-apply":
+        progress("Checking for updates…", 0.1)
+        info = updater.check_for_update(APP_DIR)
+        if info.get("error"):
+            raise RuntimeError(info["error"])
+        if not info["update_available"]:
+            return {"updated": False, **info}
+        progress(f"Downloading v{info['latest']}…", 0.4)
+        new = updater.apply_update(
+            APP_DIR, log=lambda m: progress(m, 0.8))
+        return {"updated": True, "version": new,
+                "model_changes": info.get("model_changes", [])}
+    raise ValueError(f"unknown job kind {kind!r}")
+
 
 def status_payload():
     from . import __version__, relight, settings as user_settings
@@ -44,6 +142,19 @@ def handle(method, path, body=None):
     """Pure request handler (testable without a socket)."""
     from . import relight, settings as user_settings, updater
     body = body or {}
+    if "?" in path:
+        path, query = path.split("?", 1)
+        body = {**dict(parse_qs(query)), **body}
+        body = {k: (v[0] if isinstance(v, list) else v)
+                for k, v in body.items()}
+    if method == "POST" and path == "/api/job/start":
+        return 202, {"job_id": start_job(body["kind"], body)}
+    if method == "GET" and path == "/api/job":
+        with _JOBS_LOCK:
+            job = JOBS.get(body.get("id", ""))
+            if not job:
+                return 404, {"error": "unknown job"}
+            return 200, dict(job)
     if method == "GET" and path == "/api/status":
         return 200, status_payload()
     if method == "POST" and path == "/api/settings":
@@ -116,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/file":
             return self._serve_file(parse_qs(parsed.query))
-        code, payload = handle("GET", parsed.path)
+        code, payload = handle("GET", self.path)
         self._send_json(code, payload)
 
     def do_POST(self):

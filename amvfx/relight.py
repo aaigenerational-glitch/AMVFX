@@ -569,7 +569,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         used, derived = comp["used_passes"], comp["derived"]
         io_utils.save_png(os.path.join(relit_dir, f"frame_{i:04d}.png"), img)
         if progress:
-            progress(f"relight frame {i + 1}/{len(source_frames)}")
+            progress(f"Relighting frame {i + 1}/{len(source_frames)}",
+                     (i + 1) / len(source_frames))
     mp4 = None
     if len(source_frames) > 1:
         target = os.path.join(out_dir, "relit.mp4")
@@ -608,7 +609,8 @@ def apply_overrides(settings, overrides):
     return settings
 
 
-def preset_previews(job_dir, out_dir=None, max_width=384):
+def preset_previews(job_dir, out_dir=None, max_width=384,
+                    progress=None):
     """Render EVERY preset on frame 1 of the user's own clip/job.
 
     This is what the preset picker shows: not stock example images,
@@ -637,7 +639,11 @@ def preset_previews(job_dir, out_dir=None, max_width=384):
     preview_dir = os.path.join(out_dir, "preset_previews")
     os.makedirs(preview_dir, exist_ok=True)
     results = []
-    for name in preset_names():
+    names = preset_names()
+    for i, name in enumerate(names):
+        if progress:
+            progress(f"Preset preview {i + 1}/{len(names)}: "
+                     f"{preset_label(name)}", (i) / len(names))
         img = relight_frame(src, passes, preset_settings(name))
         if max_width and img.shape[1] > max_width:
             import cv2
@@ -648,6 +654,8 @@ def preset_previews(job_dir, out_dir=None, max_width=384):
         io_utils.save_png(path, img)
         results.append({"preset": name, "label": preset_label(name),
                         "path": path})
+    if progress:
+        progress("Preset previews done", 1.0)
     with open(os.path.join(preview_dir, "preset_previews.json"), "w") as f:
         json.dump(results, f, indent=2)
     return results

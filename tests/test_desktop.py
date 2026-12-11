@@ -122,3 +122,39 @@ def test_davinci_dry_run(tmp_path, capsys):
     assert module.main(str(job)) == 0
     out = capsys.readouterr().out
     assert "source" in out and "relit" in out
+
+
+def test_icon_generator(tmp_path, monkeypatch):
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location(
+        "make_icons", os.path.join(root, "desktop", "make_icons.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "ASSETS", str(tmp_path / "assets"))
+    monkeypatch.setattr(module, "RENDERER", str(tmp_path / "renderer"))
+    (tmp_path / "renderer").mkdir()
+    paths = module.make_icons()
+    for name in ("icon.png", "icon.ico", "favicon.ico", "favicon.png"):
+        assert os.path.getsize(paths[name]) > 1000
+    from PIL import Image
+    assert Image.open(paths["icon.png"]).size == (1024, 1024)
+    assert os.path.isfile(os.path.join(root, "desktop", "assets",
+                                       "icon.svg"))
+
+
+def test_async_job_progress():
+    import time
+    code, started = desktop_api.handle(
+        "POST", "/api/job/start",
+        {"kind": "preset-previews", "job_dir": "/nonexistent"})
+    assert code == 202 and started["job_id"]
+    for _ in range(50):
+        code, job = desktop_api.handle(
+            "GET", f"/api/job?id={started['job_id']}")
+        if job["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert job["status"] == "error" and job["stage"].startswith("Error")
+    code, _ = desktop_api.handle("GET", "/api/job?id=nope")
+    assert code == 404

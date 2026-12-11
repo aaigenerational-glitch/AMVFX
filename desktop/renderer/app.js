@@ -13,6 +13,37 @@ async function api(method, route, body) {
     body: body ? JSON.stringify(body) : undefined });
   return res.json();
 }
+async function runJob(kind, body, barId) {
+  const bar = $(barId);
+  const fill = bar.querySelector(".progress-fill");
+  const stage = bar.querySelector(".progress-stage");
+  const pct = bar.querySelector(".progress-pct");
+  bar.hidden = false;
+  bar.classList.remove("done", "error");
+  const set = (percent, text) => {
+    fill.style.width = percent + "%";
+    pct.textContent = percent + "%";
+    if (text) stage.textContent = text;
+  };
+  set(2, "Starting…");
+  const started = await api("POST", "/api/job/start", { kind, ...body });
+  if (started.error) { bar.classList.add("error"); throw new Error(started.error); }
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 350));
+    const job = await api("GET", "/api/job?id=" + started.job_id);
+    if (job.error && !job.status) { bar.classList.add("error"); throw new Error(job.error); }
+    set(job.percent, job.stage);
+    if (job.status === "done") {
+      bar.classList.add("done"); set(100, "Done");
+      setTimeout(() => { bar.hidden = true; }, 1600);
+      return job.result;
+    }
+    if (job.status === "error") {
+      bar.classList.add("error");
+      throw new Error(job.error || "job failed");
+    }
+  }
+}
 async function fileUrl(path) {
   if (!apiPort && window.amvfx) apiPort = await window.amvfx.apiPort();
   const base = apiPort ? `http://127.0.0.1:${apiPort}` : "";
@@ -137,8 +168,9 @@ $("gen-pick").addEventListener("click", async () => {
 $("gen-run").addEventListener("click", async () => {
   $("gen-status").textContent = "Generating passes locally…";
   try {
-    const r = await api("POST", "/api/generate", {
-      input: $("gen-input").value, profile: $("gen-profile").value });
+    const r = await runJob("generate", {
+      input: $("gen-input").value, profile: $("gen-profile").value },
+      "gen-progress");
     if (r.error) throw new Error(r.error);
     $("rel-job").value = r.job_dir;
     $("gen-status").textContent =
@@ -155,8 +187,9 @@ $("rel-pick").addEventListener("click", async () => {
 });
 async function loadPresetPreviews() {
   $("rel-status").textContent = "Rendering presets on your clip…";
-  const r = await api("POST", "/api/preset-previews",
-    { job_dir: $("rel-job").value });
+  const r = await runJob("preset-previews",
+    { job_dir: $("rel-job").value }, "rel-progress")
+    .catch((e) => ({ error: e.message }));
   if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
   $("rel-status").textContent = "Click a preset — that's your clip.";
   renderThumbs($("rel-previews"), r.preset_previews,
@@ -183,7 +216,8 @@ async function renderRelight(preset) {
   if (preset) body.preset = preset; else body.settings = sliderSettings();
   const name = $("rel-custom-name").value.trim();
   if (!preset && name) body.save_custom_preset = name;
-  const r = await api("POST", "/api/relight", body);
+  const r = await runJob("relight", body, "rel-progress")
+    .catch((e) => ({ error: e.message }));
   if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
   $("rel-status").textContent =
     `Relit ${r.frames} frame(s) using passes: ${(r.used_passes || []).join(", ")}` +
@@ -224,7 +258,8 @@ async function checkUpdates() {
 $("update-check").addEventListener("click", checkUpdates);
 $("update-apply").addEventListener("click", async () => {
   $("update-status").textContent = "Updating (preserving your data)…";
-  const r = await api("POST", "/api/update/apply", {});
+  const r = await runJob("update-apply", {}, "upd-progress")
+    .catch((e) => ({ error: e.message }));
   $("update-status").textContent = r.updated
     ? `Updated to v${r.version}. Restart AMVFX to use it.`
     : (r.error || "Already up to date.");

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Generate AMVFX icon binaries from the design in assets/icon.svg.
+
+The SVG is the source of truth in git; PNG/ICO are generated (they
+cannot ride the text-only snapshot push), so the installer, launcher
+and Electron build call this to (re)create:
+
+  desktop/assets/icon.png      1024px app icon
+  desktop/assets/icon-512.png / icon-256.png / icon-128.png
+  desktop/assets/icon.ico      Windows multi-size (shortcut + exe)
+  desktop/renderer/favicon.ico browser/Electron favicon
+  desktop/renderer/favicon.png 64px
+
+Pure Pillow drawing, no font dependency: gradient rounded square,
+speedlines, crescent moon, gel-gradient "A" with a play-triangle
+counter, gold sparkle.
+"""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(HERE, "assets")
+RENDERER = os.path.join(HERE, "renderer")
+S = 1024  # master canvas
+
+
+def _lerp(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def draw_icon(size=S):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    # diagonal gradient background, masked to rounded square
+    grad = Image.new("RGB", (S, S))
+    px = grad.load()
+    stops = [(0.0, (43, 16, 85)), (0.55, (123, 47, 247)),
+             (1.0, (11, 42, 74))]
+    for y in range(S):
+        for x in range(0, S, 4):
+            t = (x + y) / (2 * S)
+            if t < 0.55:
+                c = _lerp(stops[0][1], stops[1][1], t / 0.55)
+            else:
+                c = _lerp(stops[1][1], stops[2][1], (t - 0.55) / 0.45)
+            for dx in range(4):
+                if x + dx < S:
+                    px[x + dx, y] = c
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, S - 1, S - 1], radius=224, fill=255)
+    img.paste(grad, (0, 0), mask)
+    d = ImageDraw.Draw(img, "RGBA")
+    k = S / 512.0
+
+    def P(*pts):
+        return [(x * k, y * k) for x, y in pts]
+
+    # speedlines
+    for x1, y, x2 in [(52, 120, 190), (36, 392, 210), (330, 430, 466)]:
+        d.line(P((x1, y), (x2, y)), fill=(255, 255, 255, 100),
+               width=int(10 * k))
+    # crescent moon
+    d.ellipse([374 * k, 70 * k, 442 * k, 138 * k], fill=(255, 233, 243))
+    d.ellipse([364 * k, 64 * k, 424 * k, 124 * k], fill=(59, 17, 85, 220))
+    # gel-gradient A: draw on its own layer, gradient left->right
+    a_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    a_mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(a_mask).polygon(
+        P((256, 84), (428, 428), (340, 428), (256, 238),
+          (172, 428), (84, 428)), fill=255)
+    gel = Image.new("RGB", (S, S))
+    gp = gel.load()
+    for x in range(S):
+        c = _lerp((255, 46, 99), (8, 217, 214), x / S)
+        for y in range(0, S, 8):
+            for dy in range(8):
+                if y + dy < S:
+                    gp[x, y + dy] = c
+    a_layer.paste(gel, (0, 0), a_mask)
+    img.alpha_composite(a_layer)
+    d = ImageDraw.Draw(img, "RGBA")
+    # play-triangle counter
+    d.polygon(P((226, 330), (300, 330), (256, 238)), fill=(20, 20, 43))
+    d.polygon(P((240, 306), (276, 330), (240, 354)), fill=(255, 255, 255))
+    # gold sparkle
+    d.polygon(P((118, 196), (128, 228), (160, 238), (128, 248),
+                (118, 280), (108, 248), (76, 238), (108, 228)),
+              fill=(255, 209, 102))
+    if size != S:
+        img = img.resize((size, size), Image.LANCZOS)
+    return img
+
+
+def make_icons():
+    from PIL import Image
+    os.makedirs(ASSETS, exist_ok=True)
+    master = draw_icon()
+    paths = {}
+    for name, size in [("icon.png", 1024), ("icon-512.png", 512),
+                       ("icon-256.png", 256), ("icon-128.png", 128)]:
+        path = os.path.join(ASSETS, name)
+        master.resize((size, size), Image.LANCZOS).save(path)
+        paths[name] = path
+    ico = os.path.join(ASSETS, "icon.ico")
+    master.save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                            (64, 64), (128, 128), (256, 256)])
+    paths["icon.ico"] = ico
+    fav_ico = os.path.join(RENDERER, "favicon.ico")
+    master.save(fav_ico, sizes=[(16, 16), (32, 32), (48, 48)])
+    paths["favicon.ico"] = fav_ico
+    fav_png = os.path.join(RENDERER, "favicon.png")
+    master.resize((64, 64), Image.LANCZOS).save(fav_png)
+    paths["favicon.png"] = fav_png
+    return paths
+
+
+def ensure_icons():
+    """Generate only when missing (launcher/installer first run)."""
+    if os.path.isfile(os.path.join(ASSETS, "icon.ico")):
+        return os.path.join(ASSETS, "icon.ico")
+    try:
+        return make_icons()["icon.ico"]
+    except Exception:
+        return None
+
+
+if __name__ == "__main__":
+    for name, path in make_icons().items():
+        print(name, path, os.path.getsize(path))

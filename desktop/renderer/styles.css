@@ -27,9 +27,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
 #app.nav-horizontal #nav-items{flex-direction:row;flex-wrap:wrap}
 #app.nav-horizontal .nav-foot{display:none}
 .brand{display:flex;gap:12px;align-items:center}
-.brand-mark{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;
-  font-size:24px;font-weight:900;color:#fff;
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
+.brand-mark{width:46px;height:46px;border-radius:12px;object-fit:cover;
   box-shadow:0 6px 24px -6px var(--accent);animation:pulse 3.2s ease-in-out infinite}
 @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06) rotate(-2deg)}}
 .brand-name{font-size:22px;font-weight:900;letter-spacing:2px}
@@ -115,3 +113,19 @@ button.big{padding:14px 26px;font-size:16px}
 .switch{cursor:pointer}
 #update-notes{color:var(--muted);line-height:1.7}
 code{background:#00000066;padding:2px 7px;border-radius:6px}
+
+.progress{margin:6px 0}
+.progress-head{display:flex;justify-content:space-between;gap:12px;
+  color:var(--muted);font-size:13px;margin-bottom:6px}
+.progress-head b{color:var(--text)}
+.progress-bar{height:14px;border-radius:99px;background:#ffffff14;
+  overflow:hidden;border:1px solid #ffffff1c}
+.progress-fill{height:100%;width:0;border-radius:99px;position:relative;
+  background:linear-gradient(90deg,var(--accent),var(--accent2));
+  transition:width .45s cubic-bezier(.2,.9,.3,1.2)}
+.progress-fill::after{content:"";position:absolute;inset:0;
+  background:repeating-linear-gradient(115deg,#ffffff38 0 14px,transparent 14px 28px);
+  animation:shimmer 1s linear infinite}
+@keyframes shimmer{to{transform:translateX(40px)}}
+.progress.done .progress-fill{background:linear-gradient(90deg,#2ee66b,var(--accent2))}
+.progress.error .progress-fill{background:linear-gradient(90deg,#ff2e63,#ff7b00)}

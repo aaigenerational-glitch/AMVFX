@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b1055"/>
+      <stop offset=".55" stop-color="#7b2ff7"/>
+      <stop offset="1" stop-color="#0b2a4a"/>
+    </linearGradient>
+    <linearGradient id="gel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff2e63"/>
+      <stop offset="1" stop-color="#08d9d6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- speedlines -->
+  <g stroke="#ffffff" stroke-opacity=".4" stroke-width="10" stroke-linecap="round">
+    <line x1="52" y1="120" x2="190" y2="120"/>
+    <line x1="36" y1="392" x2="210" y2="392"/>
+    <line x1="330" y1="430" x2="466" y2="430"/>
+  </g>
+  <!-- moon -->
+  <circle cx="408" cy="104" r="34" fill="#ffe9f3"/>
+  <circle cx="394" cy="94" r="30" fill="#3b1155" opacity=".85"/>
+  <!-- A with play-triangle counter -->
+  <path d="M256 84 L428 428 L340 428 L256 238 L172 428 L84 428 Z" fill="url(#gel)"/>
+  <path d="M226 330 L300 330 L256 238 Z" fill="#14142b"/>
+  <path d="M240 306 L276 330 L240 354 Z" fill="#ffffff"/>
+  <!-- sparkle -->
+  <path d="M118 196 L128 228 L160 238 L128 248 L118 280 L108 248 L76 238 L108 228 Z" fill="#ffd166"/>
+</svg>
