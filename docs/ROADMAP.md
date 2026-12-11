@@ -110,6 +110,40 @@ Each daily run aims for a **release bundle**, in this shape:
    measured no better than the default level on the 512 model, so
    backends.py is unchanged.)
 
+
+## Multi-bundle schedule (John, 2026-12-10)
+
+At least ONE shipped bundle a day; more bundles in a day = bigger
+reward. Four scheduled bundle slots (times approximate, ET):
+11:24 anchor bundle (full daily run) + morning/afternoon/evening
+extra bundles at varied times, each a smaller shipped bundle with a
+rotating focus. Every bundle: tests pass, version bump, GitHub push
+verified via raw VERSION, report in the AMVFX chat with the day's
+bundle count so far.
+
+Standing improvement tracks (rotate through them, never repeat the
+same piece twice in a day):
+1. **Model discovery** - constantly search Hugging Face/official
+   sources for better depth, normals, AO, basecolor/diffuse,
+   roughness/metallic/specular, alpha models (video + image
+   sequences); verify licence + repo before adding to the Models
+   library catalog; wire winners into the pipeline when they beat
+   incumbents on evidence.
+2. **Desktop app + player** - Electron nav-pane UX, preview player
+   (playhead/frame/speed), live relight, drag-lights-on-preview,
+   keyframed lights, progress bars everywhere work happens.
+3. **Installer + updater GUI** - styling, preserve models/venv/
+   settings/custom presets, model-change notices, auto-update
+   notification + countdown.
+4. **Icon / favicon / animation / customization** - better icon
+   iterations, hero loops, themes, accent systems, motion design;
+   original artwork only, user's own clips as hero media.
+5. **Extensions** - AE (ScriptUI/CEP), Blender, DaVinci Resolve,
+   Fusion/Nuke; preset previews always on the user's own clip.
+6. **User-friendliness** - first-run flow, error messages that say
+   the fix, auto-install of missing models/deps, export formats
+   (PNG/JPEG/TIFF, MP4/MOV/MKV/WebM) host-readable everywhere.
+
 ## Ideas pool (references the daily job may draw from)
 
 | Tool / direction | What it would do | Candidate open tech | Notes |
