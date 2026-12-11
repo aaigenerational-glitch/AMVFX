@@ -39,6 +39,12 @@ UPDATE_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
 # new release's models.json marks it removed/replaced, and the user is
 # notified first (see model_changes).
 PRESERVE = [".venv", "models", ".git", "outputs"]
+# Host-extension payload inside UPDATE_ITEMS. The installer GUI's
+# "Update host extensions" checkbox maps to these: unchecked means
+# the AE/Blender/Resolve payload in the install folder is left
+# exactly as it is (the app/engine still update). Nothing else is
+# skippable - VERSION/amvfx must always move together.
+EXTENSION_ITEMS = ["AE", "Blender Export", "blender", "DaVinci"]
 USER_DATA_NOTE = ("settings, custom presets, extensions, models and "
                   "the venv are preserved")
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
@@ -261,7 +267,7 @@ def check_for_update(app_dir):
             "recent_commits": recent_commits() if available else []}
 
 
-def apply_update(app_dir, source=None, log=print):
+def apply_update(app_dir, source=None, log=print, skip_extensions=False):
     """Download the latest repo ZIP and overwrite the payload in place.
 
     `source` may be a local .zip path (used by the tests); default is the
@@ -317,6 +323,13 @@ def apply_update(app_dir, source=None, log=print):
         try:
             for item in UPDATE_ITEMS:
                 if item in PRESERVE:
+                    continue
+                if skip_extensions and item in EXTENSION_ITEMS:
+                    # Installer opt-out: leave the installed host
+                    # extensions untouched (not moved to backup, so
+                    # a rollback cannot disturb them either).
+                    log(f"Skipping host extension payload: {item} "
+                        "(left as installed)")
                     continue
                 src = os.path.join(src_root, item)
                 dst = os.path.join(app_dir, item)

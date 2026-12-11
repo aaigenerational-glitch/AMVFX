@@ -1065,11 +1065,21 @@ $("rel-save-custom").addEventListener("click", async () => {
 });
 
 // ---- updates ----
+// Overlapping checks (startup + manual click) raced with no
+// sequence guard, so a slower older reply could repaint stale
+// notes over the newer result; Apply had no busy guard at all, so
+// a double-click (or the auto-update countdown firing after a
+// manual Apply) started a second update job whose "already
+// running" error overwrote the restart countdown.
+let updateCheckSeq = 0;
+let updateApplying = false;
 async function checkUpdates() {
+  const seq = ++updateCheckSeq;
   $("update-status").textContent = "Checking GitHub…";
   let info;
   try { info = await api("GET", "/api/update/check"); }
   catch (e) { info = { error: e.message }; }
+  if (seq !== updateCheckSeq) return info; // a newer check owns the UI
   if (!info) info = { error: "no reply from the engine" };
   if (info.error) {
     $("update-status").textContent = "Update check failed: " + info.error;
@@ -1087,9 +1097,22 @@ async function checkUpdates() {
 }
 $("update-check").addEventListener("click", checkUpdates);
 $("update-apply").addEventListener("click", async () => {
+  if (updateApplying) return;
+  updateApplying = true;
+  // A manual apply supersedes a pending auto-update countdown:
+  // left running, it would click Apply again mid-update.
+  clearInterval(countdownTimer);
+  $("update-countdown").hidden = true;
+  $("update-apply").disabled = true;
+  $("update-check").disabled = true;
   $("update-status").textContent = "Updating (preserving your data)…";
   const r = await runJob("update-apply", {}, "upd-progress")
     .catch((e) => ({ error: e.message }));
+  if (!r.updated) {
+    updateApplying = false;
+    $("update-apply").disabled = false;
+    $("update-check").disabled = false;
+  }
   if (r.updated) {
     let left = 5;
     const tick = () => {
@@ -1250,6 +1273,7 @@ class Player {
     this.mode = "none"; this.frames = []; this.fps = 24;
     this.fpsKnown = false;
     this.frame = 0; this.playing = false; this.timer = null;
+    this.scrubbing = false;
     this.loadToken = 0;
     this.video = $(prefix + "-video");
     this.img = $(prefix + "-frame");
@@ -1277,12 +1301,22 @@ class Player {
       if (el.requestFullscreen) el.requestFullscreen();
     });
     this.seek.addEventListener("input", () => {
+      // While scrubbing, playback sync must not repaint the thumb
+      // under the user's pointer (timeupdate/showFrame both set
+      // seek.value, fighting the drag and quantising the target).
+      this.scrubbing = true;
       const frac = Number(this.seek.value) / 1000;
       if (this.mode === "video" && this.video.duration) {
         this.video.currentTime = frac * this.video.duration;
       } else if (this.mode === "sequence" && this.frames.length) {
         this.showFrame(Math.floor(frac * (this.frames.length - 1)));
       }
+    });
+    this.seek.addEventListener("change", () => {
+      this.scrubbing = false;
+      if (this.mode === "video") this.syncVideo();
+      else if (this.mode === "sequence" && this.frames.length)
+        this.showFrame(this.frame);
     });
     this.video.addEventListener("timeupdate", () => this.syncVideo());
     this.video.addEventListener("loadedmetadata", () => this.syncVideo());
@@ -1321,6 +1355,7 @@ class Player {
     // relit overlay) on screen while the path points elsewhere.
     ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
+    this.scrubbing = false;
     this.mode = "none"; this.frames = []; this.frame = 0;
     this.fpsKnown = false;
     this.video.pause(); this.video.removeAttribute("src");
@@ -1331,6 +1366,7 @@ class Player {
     $(this.pre + "-time").textContent = "0:00.00 / 0:00.00 · frame 0";
   }
   async loadSequence(frames, fps) {
+    if (!frames || !frames.length) { this.clear(); return; }
     ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
     this.mode = "sequence"; this.frames = frames || [];
@@ -1350,7 +1386,7 @@ class Player {
     const url = await fileUrl(this.frames[wanted]);
     if (token !== this.loadToken || wanted !== this.frame) return;
     this.img.src = url;
-    this.seek.value = this.frames.length > 1
+    if (!this.scrubbing) this.seek.value = this.frames.length > 1
       ? Math.round(1000 * this.frame / (this.frames.length - 1)) : 0;
     $(this.pre + "-time").textContent =
       `${fmtTime(this.frame / this.fps)} / ` +
@@ -1361,7 +1397,8 @@ class Player {
   syncVideo() {
     if (this.mode !== "video") return;
     const v = this.video;
-    if (v.duration) this.seek.value = Math.round(1000 * v.currentTime / v.duration);
+    if (v.duration && !this.scrubbing)
+      this.seek.value = Math.round(1000 * v.currentTime / v.duration);
     const frame = Math.floor(v.currentTime * this.fps);
     $(this.pre + "-time").textContent =
       `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)} · frame ` +
@@ -1391,7 +1428,12 @@ class Player {
         .catch(() => this.setPlaying(false));
       return;
     }
-    if (this.mode !== "sequence") return;
+    if (this.mode !== "sequence" || this.frames.length < 2) return;
+    // At the last frame Play used to start the timer only for it
+    // to pause again on the first tick - no replay without
+    // scrubbing back first. Video play() after ended restarts
+    // from the beginning; match it.
+    if (this.frame >= this.frames.length - 1) this.showFrame(0);
     this.playSeq();
     this.setPlaying(true);
   }

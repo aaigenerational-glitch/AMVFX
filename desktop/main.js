@@ -99,10 +99,18 @@ async function scheduleAutoUpdate() {
   const wait = Math.max(60e3, last + intervalMs - Date.now());
   updateTimer = setTimeout(async () => {
     const info = await api("GET", "/api/update/check").catch(() => null);
-    settings.last_update_check = Math.floor(Date.now() / 1000);
-    await api("POST", "/api/settings", settings).catch(() => {});
+    // Patch only the timestamp: posting the whole settings object
+    // read before the (slow) check would revert any preference
+    // the user changed while the check was in flight.
+    await api("POST", "/api/settings",
+      { last_update_check: Math.floor(Date.now() / 1000) })
+      .catch(() => {});
     if (info && info.update_available) {
-      const countdown = settings.update_countdown_seconds || 60;
+      // 0 is a real setting ("update immediately", range 0-3600);
+      // `|| 60` silently turned it back into a 60s countdown.
+      const countdown = Number.isFinite(
+        settings.update_countdown_seconds)
+        ? settings.update_countdown_seconds : 60;
       const modelNote = (info.model_changes || [])
         .map((c) => `Model ${c.change}: ${c.model}`).join("\n");
       if (Notification.isSupported()) {

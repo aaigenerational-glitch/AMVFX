@@ -44,11 +44,14 @@
   <div class="panel">
     <label class="check"><input type="checkbox" id="opt-extensions" checked>
       Update host extensions (AE / Blender / Resolve)</label>
-    <label class="check"><input type="checkbox" id="opt-models" checked>
-      Keep existing models (download only new/replaced ones)</label>
+    <label class="check"><input type="checkbox" id="opt-models" checked disabled>
+      Keep existing models — always: updates never delete your models,
+      venv, settings or custom presets</label>
     <label class="check"><input type="checkbox" id="opt-auto" checked>
       Auto-update with notification + countdown</label>
-    <div class="bar"><div id="progress"></div></div>
+    <div class="bar" role="progressbar" aria-label="Install progress"
+      aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+      <div id="progress"></div></div>
     <div id="log">Ready.</div>
     <div class="row">
       <button class="primary big" id="install">Install / Update now</button>
@@ -62,7 +65,22 @@
 const $ = (id) => document.getElementById(id);
 const log = (m) => { $("log").textContent += "\n" + m;
   $("log").scrollTop = $("log").scrollHeight; };
-const progress = (pct) => { $("progress").style.width = pct + "%"; };
+const progress = (pct) => { $("progress").style.width = pct + "%";
+  $("progress-bar").setAttribute("aria-valuenow", String(pct)); };
+// One installer action at a time: a double-click used to start two
+// update applies over the same install folder, and a failed check
+// (offline / GitHub down) fell through to "Already on the latest
+// version (vundefined)" because update_available was simply falsy.
+let installerBusy = false;
+function setInstallerBusy(busy) {
+  installerBusy = busy;
+  for (const id of ["install", "check", "opt-extensions", "opt-auto"])
+    $(id).disabled = busy;
+}
+function modelNotes(info) {
+  (info.model_changes || []).forEach((c) =>
+    log(`⚠ Model ${c.change}: ${c.model} — ${c.detail}`));
+}
 async function api(method, route, body) {
   if (window.amvfx) return window.amvfx.api(method, route, body);
   const r = await fetch(route, { method,
@@ -72,45 +90,103 @@ async function api(method, route, body) {
 }
 (async () => {
   const s = await api("GET", "/api/status").catch(() => null);
-  if (s) $("version").textContent = "installed v" + s.version +
-    " · desktop app + extensions";
+  if (s) {
+    $("version").textContent = "installed v" + s.version +
+      " · desktop app + extensions";
+    // The auto-update checkbox must show the saved preference, not
+    // a hardcoded tick that Install then writes back over it.
+    if (s.settings) $("opt-auto").checked = !!s.settings.auto_update;
+  }
 })();
 $("check").addEventListener("click", async () => {
+  if (installerBusy) return;
+  setInstallerBusy(true);
   progress(20); log("Checking GitHub for the latest AMVFX…");
-  const info = await api("GET", "/api/update/check");
-  progress(100);
-  if (info.error) { log("Check failed: " + info.error); return; }
-  log(info.update_available
-    ? `Update available: v${info.current} → v${info.latest}`
-    : `Already up to date (v${info.current}).`);
-  (info.model_changes || []).forEach((c) =>
-    log(`⚠ Model ${c.change}: ${c.model} — ${c.detail}`));
-  log("Preserved: settings, custom presets, extensions, models, venv.");
+  try {
+    const info = await api("GET", "/api/update/check");
+    if (!info || info.error) {
+      progress(0);
+      log("Check failed: " + ((info && info.error) ||
+        "no reply from the engine") +
+        " — check your connection and try again. Nothing was changed.");
+      $("status").textContent = "Update check failed — nothing changed.";
+      return;
+    }
+    progress(100);
+    log(info.update_available
+      ? `Update available: v${info.current} → v${info.latest}`
+      : `Already up to date (v${info.current}).`);
+    modelNotes(info);
+    log("Preserved: settings, custom presets, extensions, models, venv.");
+  } catch (e) {
+    progress(0);
+    log("Check failed: " + e.message + " — nothing was changed.");
+    $("status").textContent = "Update check failed — nothing changed.";
+  } finally { setInstallerBusy(false); }
 });
 $("install").addEventListener("click", async () => {
+  if (installerBusy) return;
+  setInstallerBusy(true);
+  // Snapshot the choices at click time; they are real inputs now:
+  // extensions opt-out skips the AE/Blender/Resolve payload, and
+  // the auto-update tick is saved as the app preference.
+  const updateExtensions = $("opt-extensions").checked;
+  const autoUpdate = $("opt-auto").checked;
   progress(10); log("Replacing previous app version in place…");
-  log("Preserving models, venv, settings, custom presets, extensions.");
-  const info = await api("GET", "/api/update/check");
-  (info.model_changes || []).forEach((c) =>
-    log(`⚠ Model ${c.change}: ${c.model} — ${c.detail}`));
-  progress(45);
-  if (!info.update_available) {
-    progress(100);
-    log(`Already on the latest version (v${info.current}). ` +
-        "Extensions and data left exactly as they are.");
-    $("status").textContent = "Up to date — nothing removed.";
-    return;
-  }
-  log(`Downloading v${info.latest}…`);
-  const r = await api("POST", "/api/update/apply", {});
-  progress(100);
-  if (r.updated) {
-    log(`Installed v${r.version}. Restart AMVFX to use it.`);
-    $("status").textContent =
-      "Done. Your customization, presets and models carried over.";
-  } else {
-    log("Update did not apply: " + (r.error || "unknown"));
-  }
+  log("Preserving models, venv, settings, custom presets" +
+      (updateExtensions ? ", extensions." :
+       "; host extensions left exactly as installed."));
+  try {
+    const info = await api("GET", "/api/update/check");
+    if (!info || info.error) {
+      progress(0);
+      log("Update check failed: " + ((info && info.error) ||
+        "no reply from the engine") +
+        " — nothing was installed or changed. Check your " +
+        "connection and try again.");
+      $("status").textContent = "Update failed — nothing changed.";
+      return;
+    }
+    modelNotes(info);
+    progress(45);
+    // Save the auto-update preference even when already current:
+    // the user set it here, so it must stick either way.
+    const saved = await api("POST", "/api/settings",
+                            { auto_update: autoUpdate });
+    if (!saved || saved.error)
+      log("⚠ Could not save the auto-update preference: " +
+          ((saved && saved.error) || "no reply from the engine"));
+    if (!info.update_available) {
+      progress(100);
+      log(`Already on the latest version (v${info.current}). ` +
+          "Extensions and data left exactly as they are.");
+      $("status").textContent = "Up to date — nothing removed. " +
+        `Auto-update ${autoUpdate ? "on" : "off"}.`;
+      return;
+    }
+    log(`Downloading v${info.latest}…`);
+    const r = await api("POST", "/api/update/apply",
+                        { update_extensions: updateExtensions });
+    if (r && r.updated) {
+      progress(100);
+      log(`Installed v${r.version}. Restart AMVFX to use it.` +
+          (r.extensions_updated === false
+            ? " Host extensions were left as installed." : ""));
+      $("status").textContent =
+        "Done. Your customization, presets and models carried over. " +
+        `Auto-update ${autoUpdate ? "on" : "off"}.`;
+    } else {
+      progress(0);
+      log("Update did not apply: " + ((r && r.error) || "unknown") +
+          " — your previous version and data are untouched.");
+      $("status").textContent = "Update did not apply — nothing removed.";
+    }
+  } catch (e) {
+    progress(0);
+    log("Install failed: " + e.message +
+        " — your previous version and data are untouched.");
+    $("status").textContent = "Install failed — nothing removed.";
+  } finally { setInstallerBusy(false); }
 });
 </script>
 </body>

@@ -771,9 +771,14 @@ def _run_job(kind, body, progress, cancel_event=None):
         if not info["update_available"]:
             return {"updated": False, **info}
         progress(f"Downloading v{info['latest']}…", 0.4)
+        # Installer GUI opt-out only: anything but an explicit
+        # False updates the host extensions as before.
+        update_extensions = body.get("update_extensions") is not False
         new = updater.apply_update(
-            APP_DIR, log=lambda m: progress(m, 0.8))
+            APP_DIR, log=lambda m: progress(m, 0.8),
+            skip_extensions=not update_extensions)
         return {"updated": True, "version": new,
+                "extensions_updated": update_extensions,
                 "model_changes": info.get("model_changes", [])}
     if kind == "install-model":
         from . import models_library

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0" ExtensionBundleId="com.amvfx.panel"
-                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.180.0"
+                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.181.0"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.amvfx.panel.main" Version="0.180.0"/>
+    <Extension Id="com.amvfx.panel.main" Version="0.181.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
