@@ -153,6 +153,14 @@ ipcMain.handle("open-installer", () => {
   win.loadFile(path.join(__dirname, "renderer", "installer.html"));
   return true;
 });
+ipcMain.handle("relaunch", () => {
+  // Auto restart + reopen after updating: relaunch the app (new
+  // payload) and quit this instance; user data is untouched.
+  if (apiProc) apiProc.kill();
+  app.relaunch();
+  app.exit(0);
+  return true;
+});
 ipcMain.handle("user-data-dir", () =>
   path.join(os.homedir(), ".amvfx"));
 

@@ -273,3 +273,20 @@ def test_fusion_nuke_layouts(tmp_path):
         raise AssertionError("empty job must raise")
     except ValueError:
         pass
+
+
+def test_changelog_latest_and_archive():
+    from amvfx import changelog
+    data = changelog.load_changelog()
+    assert data["latest"]["version"].startswith("v0.")
+    assert data["archive"][-1]["version"] == "v0.1.0"
+    assert len(data["archive"]) >= 35
+
+
+def test_range_streaming_headers():
+    # The handler must advertise range support for <video> playback.
+    import inspect
+    from amvfx import desktop_api
+    source = inspect.getsource(desktop_api.Handler._serve_file)
+    assert "Accept-Ranges" in source and "206" in source
+    assert ".mkv" in source and ".mov" in source

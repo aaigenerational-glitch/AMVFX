@@ -284,6 +284,9 @@ def handle(method, path, body=None):
     if method == "GET" and path == "/api/job-frames":
         return 200, job_frames(body.get("job_dir", ""),
                                body.get("pass", "source"))
+    if method == "GET" and path == "/api/changelog":
+        from . import changelog
+        return 200, changelog.load_changelog(APP_DIR)
     if method == "GET" and path == "/api/update/check":
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":
@@ -332,21 +335,62 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(code, payload)
 
     def _serve_file(self, query):
+        """Serve media with HTTP Range support.
+
+        Chromium/Electron <video> REQUIRES range responses to play and
+        seek local clips; without them the preview player shows a
+        black stage (John's bug, 2026-12-10). Also accepts the video
+        containers the player advertises (mov/mkv/m4v/avi).
+        """
         path = (query.get("path") or [""])[0]
         ext = os.path.splitext(path)[1].lower()
         if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp",
-                       ".mp4", ".webm") or not os.path.isfile(path):
+                       ".mp4", ".webm", ".mov", ".mkv", ".m4v",
+                       ".avi", ".tif", ".tiff") or not os.path.isfile(path):
             return self._send_json(404, {"error": "not found"})
-        with open(path, "rb") as f:
-            data = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type",
-                         mimetypes.guess_type(path)[0]
-                         or "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
+        size = os.path.getsize(path)
+        mime = {".mp4": "video/mp4", ".m4v": "video/mp4",
+                ".mov": "video/quicktime", ".mkv": "video/x-matroska",
+                ".webm": "video/webm", ".avi": "video/x-msvideo",
+                }.get(ext) or mimetypes.guess_type(path)[0] \
+            or "application/octet-stream"
+        start, end, status = 0, size - 1, 200
+        range_header = self.headers.get("Range") or ""
+        if range_header.startswith("bytes="):
+            try:
+                first, _, last = range_header[6:].partition("-")
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                elif last:  # suffix range
+                    start = max(0, size - int(last))
+                end = min(end, size - 1)
+                if start > end:
+                    raise ValueError
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range",
+                             f"bytes {start}-{end}/{size}")
         self.end_headers()
-        self.wfile.write(data)
-
+        with open(path, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="amvfx-desktop-api")

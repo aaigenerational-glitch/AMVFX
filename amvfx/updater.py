@@ -32,7 +32,7 @@ UPDATE_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
                 "requirements-lite.txt", "LICENSE", "README.md", "MODELS.md",
                 "VERSION", "AE", "Blender Export", "blender", "docs",
                 "examples", "tests", "installer", "desktop", "DaVinci",
-                "models.json"]
+                "models.json", "CHANGELOG.md"]
 # NEVER removed or overwritten by an update/install: the private venv,
 # downloaded models, and everything user-owned (settings, custom
 # presets, extensions, outputs). A model leaves the cache ONLY when a

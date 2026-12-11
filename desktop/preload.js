@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("amvfx", {
   openPath: (p) => ipcRenderer.invoke("open-path", p),
   openInstaller: () => ipcRenderer.invoke("open-installer"),
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),
+  relaunch: () => ipcRenderer.invoke("relaunch"),
   onUpdateCountdown: (fn) =>
     ipcRenderer.on("update-countdown", (_e, data) => fn(data)),
 });

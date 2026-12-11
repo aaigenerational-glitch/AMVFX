@@ -177,7 +177,12 @@ async function refreshStatus() {
 
 // ---- generate ----
 $("gen-pick").addEventListener("click", async () => {
-  if (window.amvfx) $("gen-input").value = await window.amvfx.pickFile();
+  if (!window.amvfx) return;
+  const picked = await window.amvfx.pickFile();
+  if (picked) {
+    $("gen-input").value = picked;
+    previewChosenClip(picked);
+  }
 });
 $("gen-run").addEventListener("click", async () => {
   $("gen-status").textContent = "Generating passes locally…";
@@ -280,9 +285,23 @@ $("update-apply").addEventListener("click", async () => {
   $("update-status").textContent = "Updating (preserving your data)…";
   const r = await runJob("update-apply", {}, "upd-progress")
     .catch((e) => ({ error: e.message }));
-  $("update-status").textContent = r.updated
-    ? `Updated to v${r.version}. Restart AMVFX to use it.`
-    : (r.error || "Already up to date.");
+  if (r.updated) {
+    let left = 5;
+    const tick = () => {
+      $("update-status").textContent =
+        `Updated to v${r.version}. Restarting AMVFX in ${left}s… ` +
+        "(settings, presets and models preserved)";
+      if (left-- <= 0) {
+        if (window.amvfx && window.amvfx.relaunch) window.amvfx.relaunch();
+        else location.reload();
+        return;
+      }
+      setTimeout(tick, 1000);
+    };
+    tick();
+  } else {
+    $("update-status").textContent = r.error || "Already up to date.";
+  }
 });
 $("open-installer").addEventListener("click", () => {
   if (window.amvfx) window.amvfx.openInstaller();
@@ -546,14 +565,34 @@ async function loadRelightSequence() {
 }
 $("rel-job").addEventListener("change", loadRelightSequence);
 
-// generate: preview chosen clip immediately; export settings in job
-$("gen-input").addEventListener("change", () => {
-  const path = $("gen-input").value.trim();
-  if (/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(path)) genPlayer.loadVideo(path);
+// generate: preview chosen clip immediately (browse, type, or drop)
+function previewChosenClip(path) {
+  path = (path || "").trim();
+  if (!path) return;
+  if (/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(path)) {
+    genPlayer.loadVideo(path);
+    $("gen-status").textContent = "Previewing " + path.split(/[\\/]/).pop();
+  } else if (/\.(png|jpe?g|gif|webp|tiff?)$/i.test(path)) {
+    genPlayer.loadSequence([path], 24);
+  }
+}
+$("gen-input").addEventListener("change", () =>
+  previewChosenClip($("gen-input").value));
+$("gen-input").addEventListener("input", () =>
+  previewChosenClip($("gen-input").value));
+const genStage = $("gen-player");
+genStage.addEventListener("dragover", (e) => e.preventDefault());
+genStage.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer.files && e.dataTransfer.files[0];
+  const path = file && (file.path || file.name);
+  if (path) { $("gen-input").value = path; previewChosenClip(path); }
 });
-const _genPick = $("gen-pick");
-_genPick.addEventListener("click", () =>
-  setTimeout(() => $("gen-input").dispatchEvent(new Event("change")), 300));
+genPlayer.video.addEventListener("error", () => {
+  $("gen-status").textContent =
+    "Preview could not play this file in-app (codec/container). " +
+    "Generation still works; try MP4/H.264 for preview.";
+});
 
 // ---- model library ----
 function renderModels() {
@@ -611,3 +650,20 @@ $("discover-run").addEventListener("click", async () => {
       refreshStatus();
     }));
 });
+
+
+// ---- changelog: latest update + full archive ----
+function changelogHtml(entry) {
+  if (!entry) return "<p class='hint'>No changelog yet.</p>";
+  return `<h3>${entry.version} <span class="pill">${entry.date}</span></h3>` +
+    "<ul>" + entry.items.map((i) => `<li>${i}</li>`).join("") + "</ul>";
+}
+async function loadChangelog() {
+  const r = await api("GET", "/api/changelog").catch(() => null);
+  if (!r) return;
+  $("latest-update").innerHTML = changelogHtml(r.latest);
+  $("archive-list").innerHTML = (r.archive || []).map((e) =>
+    `<div class="card" style="margin-bottom:12px">${changelogHtml(e)}</div>`
+  ).join("");
+}
+loadChangelog();

@@ -63,7 +63,7 @@ PAYLOAD_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
                  "requirements-lite.txt", "LICENSE", "README.md", "MODELS.md",
                  "VERSION", "AE", "Blender Export",
                  "blender", "docs", "examples", "tests", "installer",
-                 "desktop", "DaVinci", "models.json"]
+                 "desktop", "DaVinci", "models.json", "CHANGELOG.md"]
 # Install/update replaces ONLY the payload above. Preserved forever:
 # .venv, downloaded models, and ~/.amvfx (settings, customization,
 # custom presets, user extensions). A model is removed only when a
