@@ -2,6 +2,13 @@
 
 Every version from the original release to the latest. The app shows the newest entry under Updates > Latest Update and the full archive under Updates > Archive.
 
+## v0.182.0 — 2026-12-11
+
+- Theme persistence truth (bug fix, Customize): the Sunset Gel and Forest Stage theme buttons never stuck — both themes existed in the UI and CSS but were missing from the settings validator's known-theme list, so saving either silently reverted to Midnight on the response. Both now persist across restarts and updates like the other themes
+- Custom accent truth (bug fix + feature, Customize desktop + AE CEP panel): accent swatches and the custom colour pickers did nothing in any theme except Midnight, because the chosen accents were set on the document root while each theme declares its accents on the body element, and a declaration on the element itself beats an inherited one. Accents are now applied where they win in every theme, and the active theme button and accent swatch are marked (highlight + aria-pressed) so Customize shows its current state
+- CEP background-motion truth (bug fix, AE panel): a background video in the CEP panel autoplayed and looped even with Animations turned off; it now starts paused when animations are off, pauses when you turn them off, and resumes when you turn them back on
+- Icon repair truth (bug fix, launcher/installer): icon generation only checked that icon.ico existed, so a deleted or corrupt favicon/icon.png from an interrupted generation or partial update was never recreated. Every generated icon is now checked for presence and a valid header, and any missing/corrupt one regenerates the set
+
 ## v0.181.0 — 2026-12-11
 
 - Installer options truth (bug fix, installer + updater): the installer GUI's checkboxes were never read — unchecking "Update host extensions" or "Auto-update with notification + countdown" changed nothing, and the models tick offered a choice the updater never had. Extensions opt-out now really skips the AE/Blender/Resolve payload (app and engine still update, skipped folders untouched even on rollback), the auto-update tick shows your saved preference and is saved on Install even when already current, and models read as always-preserved because updates never delete them

@@ -13,6 +13,9 @@ body[data-theme="mono"]{--bg:#101010;--panel:#1a1a1a;--panel2:#242424;--accent:#
 body[data-theme="sunset"]{--bg:#1c0f14;--panel:#2c1620;--panel2:#3d1e2b;--accent:#ff7b00;--accent2:#ff2e63}
 body[data-theme="forest"]{--bg:#0a1712;--panel:#12261d;--panel2:#1a3428;--accent:#2ee66b;--accent2:#08d9d6}
 .swatch{width:44px;height:34px;padding:0;border-radius:10px}
+#theme-row button.on{border-color:var(--accent);color:var(--text);
+  box-shadow:0 0 0 1px var(--accent) inset}
+.swatch.on{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--text)}
 .swatch:focus-visible,button:focus-visible,input:focus-visible,
 select:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
 /* Honour the OS reduced-motion preference: drop non-essential motion

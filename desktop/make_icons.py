@@ -143,9 +143,45 @@ def make_icons():
     return paths
 
 
+_EXPECTED = (("icon.png", b"\x89PNG"), ("icon-512.png", b"\x89PNG"),
+             ("icon-256.png", b"\x89PNG"), ("icon-128.png", b"\x89PNG"),
+             ("icon.ico", b"\x00\x00\x01\x00"))
+
+
+def _icons_complete():
+    """Every generated icon present and plausibly intact.
+
+    ensure_icons used to check only icon.ico, so a deleted/corrupt
+    favicon or icon.png (interrupted generation, partial update)
+    was never recreated and the app kept a broken/missing icon.
+    """
+    for name, magic in _EXPECTED:
+        path = os.path.join(ASSETS, name)
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(len(magic)) != magic:
+                    return False
+            if os.path.getsize(path) < 200:
+                return False
+        except OSError:
+            return False
+    for name, magic in (("favicon.ico", b"\x00\x00\x01\x00"),
+                        ("favicon.png", b"\x89PNG")):
+        path = os.path.join(RENDERER, name)
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(len(magic)) != magic:
+                    return False
+            if os.path.getsize(path) < 100:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def ensure_icons():
-    """Generate only when missing (launcher/installer first run)."""
-    if os.path.isfile(os.path.join(ASSETS, "icon.ico")):
+    """Generate when any icon is missing/corrupt (first run, repair)."""
+    if _icons_complete():
         return os.path.join(ASSETS, "icon.ico")
     try:
         return make_icons()["icon.ico"]

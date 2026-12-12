@@ -44,7 +44,7 @@ def _user_data_locked(fn):
     return wrapper
 
 DEFAULT_SETTINGS = {
-    "theme": "midnight",          # midnight | sakura | neon | mono | custom
+    "theme": "midnight",          # midnight|sakura|neon|mono|sunset|forest|custom
     "accent": "#ff2e63",
     "accent2": "#08d9d6",
     "nav_layout": "vertical",     # vertical | horizontal
@@ -79,7 +79,11 @@ DEFAULT_SETTINGS = {
 }
 
 _ENUMS = {
-    "theme": {"midnight", "sakura", "neon", "mono", "custom"},
+    # sunset/forest were offered in the desktop UI + CSS but
+    # missing here, so those two theme buttons reverted to
+    # midnight on the save response and never persisted.
+    "theme": {"midnight", "sakura", "neon", "mono", "sunset",
+              "forest", "custom"},
     "nav_layout": {"vertical", "horizontal"},
     "density": {"comfortable", "compact"},
     "motion": {"system", "full", "reduced"},

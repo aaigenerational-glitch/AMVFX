@@ -834,8 +834,21 @@ function applyCustomize(c) {
   document.body.dataset.density = c.density || "cozy";
   document.body.classList.toggle("no-anim", c.animations === false);
   if (c.accent) {
-    document.documentElement.style.setProperty("--accent", c.accent[0]);
-    document.documentElement.style.setProperty("--accent2", c.accent[1]);
+    // On <body>, not <html>: body[data-theme=...] declares --accent
+    // on body, which beats a value inherited from documentElement,
+    // so accent swatches did nothing outside the midnight theme.
+    document.body.style.setProperty("--accent", c.accent[0]);
+    document.body.style.setProperty("--accent2", c.accent[1]);
+  }
+  // Background video is motion too: animations-off must pause it
+  // (it used to autoplay/loop regardless), re-enabling resumes.
+  var bgVideo = document.querySelector("#bgMedia video");
+  if (bgVideo) {
+    if (c.animations === false) bgVideo.pause();
+    else if (bgVideo.paused) {
+      var playPromise = bgVideo.play();
+      if (playPromise && playPromise.catch) playPromise.catch(function () {});
+    }
   }
   $("theme").value = c.theme || "midnight";
   $("density").value = c.density || "cozy";
@@ -872,8 +885,11 @@ $("animations").addEventListener("change", function () {
 function setBackground(p, silent) {
   var box = $("bgMedia"); box.innerHTML = "";
   if (p) {
-    if (/\.(mp4|mov|webm|m4v)$/i.test(p))
-      box.innerHTML = '<video autoplay loop muted src="' + fileUrl(p) + '"></video>';
+    if (/\.(mp4|mov|webm|m4v)$/i.test(p)) {
+      var autoplay = loadCustomize().animations === false ? "" : " autoplay";
+      box.innerHTML = '<video' + autoplay +
+        ' loop muted src="' + fileUrl(p) + '"></video>';
+    }
     else box.innerHTML = '<img src="' + fileUrl(p) + '">';
   }
   if (!silent) saveCustomize({bg: p});

@@ -195,8 +195,25 @@ function applySettings(s) {
   document.body.dataset.theme = s.theme || "midnight";
   document.body.dataset.density = s.density || "comfortable";
   document.body.classList.toggle("no-anim", motionReduced(s));
-  document.documentElement.style.setProperty("--accent", s.accent || "#ff2e63");
-  document.documentElement.style.setProperty("--accent2", s.accent2 || "#08d9d6");
+  // Accents go on <body>, not <html>: body[data-theme=...] rules
+  // declare --accent on body itself, and a custom property declared
+  // on an element beats the value inherited from its parent -- so
+  // setting them on documentElement made the swatches/custom picker
+  // do nothing in every theme except midnight (no body rule).
+  document.body.style.setProperty("--accent", s.accent || "#ff2e63");
+  document.body.style.setProperty("--accent2", s.accent2 || "#08d9d6");
+  // Mark the active theme / accent pair so Customize shows state.
+  document.querySelectorAll("[data-theme]").forEach((b) => {
+    const on = b.dataset.theme === (s.theme || "midnight");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  document.querySelectorAll("[data-accent]").forEach((b) => {
+    const on = b.dataset.accent === (s.accent || "#ff2e63") &&
+               b.dataset.accent2 === (s.accent2 || "#08d9d6");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
   $("app").className = "nav-" + (s.nav_layout || "vertical");
   $("set-accent").value = s.accent || "#ff2e63";
   $("set-accent2").value = s.accent2 || "#08d9d6";

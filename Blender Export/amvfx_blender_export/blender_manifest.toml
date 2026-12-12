@@ -6,7 +6,7 @@
 # this file and __init__.py at its root (build_zip.py does that).
 schema_version = "1.0.0"
 id = "amvfx_blender_export"
-version = "0.181.0"
+version = "0.182.0"
 name = "AMVFX Blender Export"
 tagline = "Relightable PBR plate from AMVFX VFX passes"
 maintainer = "AMVFX <everreplyautomation@gmail.com>"
