@@ -10,6 +10,10 @@ and Electron build call this to (re)create:
   desktop/assets/icon.ico      Windows multi-size (shortcut + exe)
   desktop/renderer/favicon.ico browser/Electron favicon
   desktop/renderer/favicon.png 64px
+  AE/cep-extension/images/IconLight.png / IconDark.png (+ @2X)
+      After Effects CEP panel-tab icons (23px + 46px hi-DPI, per
+      Adobe's CEP cookbook); the manifest's <Icons> entries point
+      here, so without generation AE shows a generic panel icon
 
 Pure Pillow drawing, no font dependency: gradient rounded square,
 speedlines, crescent moon, gel-gradient "A" with a play-triangle
@@ -24,6 +28,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
 RENDERER = os.path.join(HERE, "renderer")
 S = 1024  # master canvas
+
+# CEP panel icons: (filename, pixel size). Adobe's cookbook: the
+# manifest names IconLight/IconDark and the host picks the @2X file
+# on hi-DPI displays. 23px is the panel-tab size.
+CEP_ICONS = (("IconLight.png", 23), ("IconLight@2X.png", 46),
+             ("IconDark.png", 23), ("IconDark@2X.png", 46))
+
+
+def cep_images_dir():
+    """AE/cep-extension/images next to this desktop/ folder.
+
+    Derived from ASSETS (not HERE) so tests that redirect ASSETS to
+    a tmp tree get an isolated CEP folder too: real layout is
+    <root>/desktop/assets, a redirected one is <tmp>/assets.
+    """
+    desktop_dir = os.path.dirname(os.path.abspath(ASSETS))
+    if os.path.basename(desktop_dir) == "desktop":
+        root = os.path.dirname(desktop_dir)
+    else:
+        root = desktop_dir
+    return os.path.join(root, "AE", "cep-extension", "images")
 
 
 def _lerp(a, b, t):
@@ -74,7 +99,12 @@ def draw_icon(size=S):
     gel = Image.new("RGB", (S, S))
     gp = gel.load()
     for x in range(S):
-        c = _lerp((255, 46, 99), (8, 217, 214), x / S)
+        # Match the SVG: its gradient is objectBoundingBox across
+        # the A (x 84..428 of 512), reaching the pure brand colours
+        # at the feet. Lerping across the whole canvas left the
+        # taskbar icon visibly duller than the in-app SVG mark.
+        t = min(1.0, max(0.0, (x / k - 84) / (428 - 84)))
+        c = _lerp((255, 46, 99), (8, 217, 214), t)
         for y in range(0, S, 8):
             for dy in range(8):
                 if y + dy < S:
@@ -151,6 +181,15 @@ def make_icons():
     fav_png = os.path.join(RENDERER, "favicon.png")
     _save_atomic(draw_icon_small(64), fav_png, format="PNG")
     paths["favicon.png"] = fav_png
+    # AE CEP panel-tab icons: the simplified small mark (legible at
+    # 23px); the same artwork serves light and dark AE UI themes --
+    # its dark rounded square reads on both.
+    cep_dir = cep_images_dir()
+    os.makedirs(cep_dir, exist_ok=True)
+    for name, size in CEP_ICONS:
+        path = os.path.join(cep_dir, name)
+        _save_atomic(draw_icon_small(size), path, format="PNG")
+        paths[name] = path
     return paths
 
 
@@ -193,6 +232,16 @@ def _icons_complete():
                 return False
         except OSError:
             return False
+    # CEP panel icons likewise: the manifest references them, so a
+    # missing one must trigger regeneration, not a generic AE icon.
+    for name, _size in CEP_ICONS:
+        path = os.path.join(cep_images_dir(), name)
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(4) != b"\x89PNG":
+                    return False
+        except OSError:
+            return False
     # Magic bytes + a size floor are not integrity: a half-written PNG
     # (interrupted generation) keeps both and passed as "complete",
     # so the broken icon was never repaired. Decode-verify every file
@@ -214,13 +263,28 @@ def _icons_complete():
         with Image.open(os.path.join(RENDERER, "favicon.png")) as img:
             if img.size != (64, 64):
                 return False
-        with Image.open(os.path.join(ASSETS, "icon.ico")) as img:
-            if not _EXPECTED_ICO_SIZES <= set(img.info.get("sizes", ())):
-                return False
-        with Image.open(os.path.join(RENDERER, "favicon.ico")) as img:
-            if not _EXPECTED_FAVICON_SIZES <= set(
-                    img.info.get("sizes", ())):
-                return False
+        # ICO directory entries are not integrity either: payload
+        # corruption keeps the header/directory (and the sizes set)
+        # while individual frames no longer decode. Load every
+        # expected frame, like verify() does for the PNGs.
+        for path, sizes in (
+                (os.path.join(ASSETS, "icon.ico"),
+                 _EXPECTED_ICO_SIZES),
+                (os.path.join(RENDERER, "favicon.ico"),
+                 _EXPECTED_FAVICON_SIZES)):
+            with Image.open(path) as img:
+                if not sizes <= set(img.info.get("sizes", ())):
+                    return False
+                for size in sizes:
+                    img.size = size
+                    img.load()
+        for name, size in CEP_ICONS:
+            path = os.path.join(cep_images_dir(), name)
+            with Image.open(path) as img:
+                img.verify()
+            with Image.open(path) as img:
+                if img.size != (size, size):
+                    return False
     except Exception:
         return False
     return True

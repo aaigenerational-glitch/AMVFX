@@ -12,3 +12,4 @@ desktop/assets/*.ico
 desktop/renderer/favicon.ico
 desktop/renderer/favicon.png
 desktop/node_modules/
+AE/cep-extension/images/*.png

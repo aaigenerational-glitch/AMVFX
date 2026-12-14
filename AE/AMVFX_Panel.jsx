@@ -227,9 +227,19 @@ function amvfxSafeJobName(stem) {
             }
         };
 
-        btnImp.onClick = function () {
+        btnImp.onClick = function () { buildPassComp(); };
+        // Returns the comp it built (or null). Build Relight Comp
+        // used to re-read app.project.activeItem after importing,
+        // but addComp does not make the new comp active -- so the
+        // relight rename/guide/controls landed on whatever comp
+        // the user happened to have open, corrupting it, while the
+        // real pass comp sat untouched.
+        function buildPassComp() {
             var out = outFolder();
-            if (!out.exists) { alert("No AMVFX output folder yet."); return; }
+            if (!out.exists) {
+                alert("No AMVFX output folder yet.");
+                return null;
+            }
             app.beginUndoGroup("AMVFX: import passes");
             var proj = app.project;
             var first = null, layers = [];
@@ -296,12 +306,19 @@ function amvfxSafeJobName(stem) {
                             exrItem.mainSource.conformFrameRate = jobFps;
                         } catch (e) {}
                     }
+                    // The EXR belongs in the comp like every pass:
+                    // it used to be imported and orphaned in the
+                    // project panel, and an EXR-primary job (no
+                    // per-pass folders) failed with "No pass files
+                    // found" despite the EXR sitting right there.
+                    layers.push(exrItem);
+                    if (!first) first = exrItem;
                 }
             }
             if (!first) {
                 alert("No pass files found in " + out.fsName);
                 app.endUndoGroup();
-                return;
+                return null;
             }
             var srcFile = new File(srcPath.text);
             var compFps = jobFps || first.frameRate || 30;
@@ -317,8 +334,10 @@ function amvfxSafeJobName(stem) {
             status.text = "Comp built: " + comp.name + " (" +
                           layers.length + " pass layers @ " +
                           compFps + " fps)";
+            comp.openInViewer();
             app.endUndoGroup();
-        };
+            return comp;
+        }
 
         // ---------- Anime Relight (ALL passes, not depth alone) ----------
         var relPanel = pal.add("panel", undefined,
@@ -501,8 +520,7 @@ function amvfxSafeJobName(stem) {
             var out = outFolder();
             if (!out.exists) { alert("Generate passes first."); return; }
             writeRelightSettings(out);
-            btnImp.onClick();
-            var comp = app.project.activeItem;
+            var comp = buildPassComp();
             if (comp instanceof CompItem) {
                 app.beginUndoGroup("AMVFX: relight controls");
                 comp.name = comp.name + "_Relight";
@@ -515,6 +533,9 @@ function amvfxSafeJobName(stem) {
                 app.endUndoGroup();
                 status.text = "Relight comp built: " + comp.name +
                     " (pass layers hidden as guides, controls on null)";
+            } else {
+                status.text = "Relight comp not built - no pass " +
+                    "comp could be created (see alert).";
             }
         };
         btnRelRender.onClick = function () {

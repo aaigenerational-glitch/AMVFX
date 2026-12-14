@@ -490,8 +490,12 @@ function updateFrameLabel() {
   $("frameScrub").value = state.frame;
 }
 var previewTimer = null, previewSeq = 0;
-function refreshStage() {
-  renderHandles();
+function refreshStage(keepHandles) {
+  // keepHandles during a light drag: renderHandles rebuilds every
+  // handle element, destroying the one holding pointer capture --
+  // the drag died after its first move step. The dragged handle is
+  // already repositioned by the move handler itself.
+  if (!keepHandles) renderHandles();
   if (!state.jobDir || !state.frameCount) {
     $("stageEmpty").classList.remove("hidden");
     $("stageImg").removeAttribute("src"); return;
@@ -568,14 +572,17 @@ function renderHandles() {
         light.elevation = Math.round(Math.asin(Math.max(-1, Math.min(1, ny / 0.84))) * 180 / Math.PI);
         var p2 = handlePos(light);
         h.style.left = p2.x + "%"; h.style.top = p2.y + "%";
-        syncLightCard(i); refreshStage();
+        syncLightCard(i); refreshStage(true);
       }
       function up() {
         h.removeEventListener("pointermove", move);
         h.removeEventListener("pointerup", up);
+        h.removeEventListener("pointercancel", up);
+        refreshStage();
       }
       h.addEventListener("pointermove", move);
       h.addEventListener("pointerup", up);
+      h.addEventListener("pointercancel", up);
     });
     box.appendChild(h);
   });

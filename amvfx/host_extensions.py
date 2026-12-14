@@ -269,6 +269,34 @@ def app_version(app_dir):
     return "0.0.0"
 
 
+def _ensure_cep_icons(app_dir, log):
+    """Generate the CEP panel icons into the payload before syncing.
+
+    The update channel is text-only, so images/IconLight.png never
+    arrives with a release and the payload swap deletes the copies
+    generated at install time; without this the synced panel's
+    manifest points at missing icons and AE shows a generic one.
+    Best-effort: Pillow ships with the app venv, but a failure here
+    must not block the extension sync itself.
+    """
+    images = os.path.join(app_dir, "AE", "cep-extension", "images")
+    if os.path.isfile(os.path.join(images, "IconLight.png")) and \
+            os.path.isfile(os.path.join(images, "IconDark@2X.png")):
+        return
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "amvfx_make_icons",
+            os.path.join(app_dir, "desktop", "make_icons.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.ensure_icons()
+    except Exception as exc:
+        log(f"AE CEP panel icons could not be generated ({exc}); "
+            "the panel will show a generic icon until the app "
+            "next launches.")
+
+
 def sync_host_extensions(app_dir, log=print, version=None):
     """Replace every detected host copy that differs from the payload
     in app_dir. Returns a report list; never raises for one host's
@@ -301,6 +329,7 @@ def sync_host_extensions(app_dir, log=print, version=None):
     if os.path.isdir(cep_base) or os.path.isdir(
             os.path.dirname(cep_base)) or os.environ.get(
             "AMVFX_CEP_DIR"):
+        _ensure_cep_icons(app_dir, log)
         _sync_tree("After Effects CEP extension",
                    os.path.join(app_dir, "AE", "cep-extension"),
                    cep_dst, version, log, report)

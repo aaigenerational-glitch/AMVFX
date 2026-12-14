@@ -430,6 +430,14 @@ def install_cep(target, dry):
     base = detect_cep_dir()
     dst = os.path.join(base, "com.amvfx.panel")
     src = os.path.join(PAYLOAD, "AE", "cep-extension")
+    # Prefer the installed copy: install_app generated the CEP panel
+    # icons (images/IconLight.png etc.) into the target tree, while
+    # the payload source is text-only and has none -- copying from
+    # PAYLOAD left AE with a generic panel icon.
+    target_src = os.path.join(target, "AE", "cep-extension")
+    if os.path.isfile(os.path.join(target_src, "images",
+                                   "IconLight.png")):
+        src = target_src
     log(f"AE CEP extension -> {dst}")
     if dry:
         return

@@ -267,6 +267,54 @@ def check_for_update(app_dir):
             "recent_commits": recent_commits() if available else []}
 
 
+# Icon binaries are generated from desktop/assets/icon.svg and are
+# not in git, so the update zipball never carries them -- but the
+# payload swap replaces desktop/ and AE/ wholesale, deleting every
+# generated icon. The post-update restart is Electron app.relaunch()
+# (not launch_amvfx.py, the only ensure_icons caller), so the app
+# came back with the default Electron icon, 404 favicons and a
+# shortcut pointing at a deleted icon.ico until a manual relaunch.
+_GENERATED_ICONS = (
+    os.path.join("desktop", "assets", "icon.png"),
+    os.path.join("desktop", "assets", "icon-512.png"),
+    os.path.join("desktop", "assets", "icon-256.png"),
+    os.path.join("desktop", "assets", "icon-128.png"),
+    os.path.join("desktop", "assets", "icon.ico"),
+    os.path.join("desktop", "renderer", "favicon.ico"),
+    os.path.join("desktop", "renderer", "favicon.png"),
+    os.path.join("AE", "cep-extension", "images", "IconLight.png"),
+    os.path.join("AE", "cep-extension", "images", "IconLight@2X.png"),
+    os.path.join("AE", "cep-extension", "images", "IconDark.png"),
+    os.path.join("AE", "cep-extension", "images", "IconDark@2X.png"),
+)
+
+
+def _restore_generated_icons(app_dir, backup, log):
+    """Regenerate icons after the payload swap; fall back to the
+    pre-update copies in the backup when generation cannot run
+    (e.g. Pillow absent from the updater's interpreter)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "amvfx_make_icons_update",
+            os.path.join(app_dir, "desktop", "make_icons.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.ensure_icons()
+    except Exception as exc:
+        log(f"Icon regeneration after update skipped ({exc}); "
+            "restoring the previous icons.")
+    for rel in _GENERATED_ICONS:
+        dst = os.path.join(app_dir, rel)
+        saved = os.path.join(backup, rel)
+        if not os.path.isfile(dst) and os.path.isfile(saved):
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(saved, dst)
+            except OSError:
+                pass
+
+
 def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                  result=None):
     """Download the latest repo ZIP and overwrite the payload in place.
@@ -355,6 +403,7 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                     os.replace(saved, dst)
             shutil.rmtree(backup, ignore_errors=True)
             raise
+        _restore_generated_icons(app_dir, backup, log)
         shutil.rmtree(backup, ignore_errors=True)
         # App and host extensions move together: replace the copies
         # inside After Effects / Blender / Resolve too, not just the

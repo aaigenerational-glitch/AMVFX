@@ -66,6 +66,12 @@ body[data-density="compact"]{--pad:14px}
 .section.active{display:block}
 @keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 body.no-anim *{animation:none!important;transition:none!important}
+/* Animations off also removes hover lifts: with transitions killed
+   they otherwise jump instantly instead of not moving at all
+   (the OS reduced-motion block above already does this). */
+body.no-anim .card:hover,body.no-anim .thumb:hover,
+body.no-anim button:hover,body.no-anim #nav-items button:hover{
+  transform:none}
 h2{font-size:30px;margin:4px 0 16px;letter-spacing:.5px}
 h3{margin:22px 0 10px}
 .hero{position:relative;border-radius:22px;overflow:hidden;min-height:360px;

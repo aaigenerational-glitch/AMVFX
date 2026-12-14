@@ -38,7 +38,13 @@ header{display:flex;align-items:center;justify-content:space-between;margin-bott
   background:linear-gradient(90deg,var(--accent),var(--accent2))}
 .tab{display:none;animation:fade .22s ease}
 .tab.active{display:block}
-body.no-anim .tab,body.no-anim #tabs button{animation:none;transition:none}
+/* Animations off / OS reduced motion: ALL motion stops, not just
+   the tab fade -- button press scale, library-card lift and the
+   progress-bar slide used to keep moving (desktop parity). Hover
+   transforms are removed too, else they jump instantly. */
+body.no-anim *{animation:none!important;transition:none!important}
+body.no-anim #tabs button:hover,body.no-anim button:active,
+body.no-anim .libCard:hover{transform:none}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
 label{display:block;margin:10px 0 3px;color:var(--muted);font-size:11px}
 input[type=text],select{width:100%;padding:7px 8px;border-radius:8px;
