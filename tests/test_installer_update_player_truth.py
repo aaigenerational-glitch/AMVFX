@@ -92,7 +92,7 @@ def test_api_update_apply_passes_extension_choice():
         "update_available": True, "latest": "9.9.9",
         "current": "0.2.0", "model_changes": []}
     updater.apply_update = lambda app_dir, log=None, \
-        skip_extensions=False: (
+        skip_extensions=False, result=None: (
             calls.append(skip_extensions) or "9.9.9")
     try:
         r = desktop_api._run_job(

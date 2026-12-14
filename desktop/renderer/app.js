@@ -172,6 +172,9 @@ function goto(section) {
     b.classList.toggle("active", b.dataset.section === section));
   document.querySelectorAll(".section").forEach((s) =>
     s.classList.toggle("active", s.id === "section-" + section));
+  // The hero loop is motion nobody is watching off Home: pause the
+  // video there (the particle canvas checks the same condition).
+  if (typeof syncHeroVideo === "function") syncHeroVideo();
 }
 document.querySelectorAll("#nav-items button").forEach((b) =>
   b.addEventListener("click", () => goto(b.dataset.section)));
@@ -183,6 +186,34 @@ const THEME_ACCENTS = {
   neon: ["#00e5ff", "#ff2e63"], mono: ["#f4f1ff", "#8a8a8a"],
   sunset: ["#ff7b00", "#ff2e63"], forest: ["#2ee66b", "#08d9d6"],
 };
+// Pure helpers (node-tested): which element a hero path belongs in,
+// and frame-rate-independent particle motion. The file picker offers
+// mkv/m4v clips, but the old regex sent them to <img> (broken icon);
+// unknown types get no element instead of a broken one.
+function heroMediaKind(path) {
+  const ext = String(path || "").split("?")[0].split(".").pop()
+    .toLowerCase();
+  if (["mp4", "webm", "mov", "m4v", "mkv"].includes(ext)) return "video";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext))
+    return "image";
+  return "";
+}
+function hexToRgbTriplet(hex, fallback) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return fallback;
+  const n = parseInt(m[1], 16);
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+}
+// Advance one particle by dt seconds (speeds are px/second, so a
+// 120 Hz display no longer runs the loop twice as fast as 60 Hz).
+function particleAdvance(p, dt, width, height) {
+  p.y -= p.s * dt;
+  p.x += Math.sin(p.y / 40) * 24 * dt;
+  if (p.y < -4) { p.y = height + 4; p.wrapped = true; }
+  if (p.x < -4) p.x = width + 4;
+  if (p.x > width + 4) p.x = -4;
+  return p;
+}
 const reducedMotionQuery =
   matchMedia("(prefers-reduced-motion: reduce)");
 function motionReduced(s) {
@@ -191,7 +222,19 @@ function motionReduced(s) {
   if (s.motion === "full") return false;
   return reducedMotionQuery.matches; // "system" (default)
 }
-function applySettings(s) {
+let settingsAppliedOnce = false;
+function applySettings(s, forceKeys) {
+  // Customize controls hold unsaved edits (accent pickers, hero path,
+  // animations/motion) until "Save customization". applySettings runs
+  // on EVERY save/refresh, so rewriting those controls from the last
+  // saved settings silently discarded the edits when the user clicked
+  // a theme/nav/density button (immediate saves) in between. Only the
+  // keys the triggering patch actually set are force-written; the
+  // first apply and an explicit import (forceKeys === null) write all.
+  const forceAll = forceKeys === null || !settingsAppliedOnce;
+  const force = (key) => forceAll ||
+    (forceKeys instanceof Set && forceKeys.has(key));
+  settingsAppliedOnce = true;
   document.body.dataset.theme = s.theme || "midnight";
   document.body.dataset.density = s.density || "comfortable";
   document.body.classList.toggle("no-anim", motionReduced(s));
@@ -214,12 +257,24 @@ function applySettings(s) {
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", String(on));
   });
+  // Nav layout / density are toggle groups too: mark the active one
+  // like theme/accent (they showed no state at all before).
+  document.querySelectorAll("[data-nav]").forEach((b) => {
+    const on = b.dataset.nav === (s.nav_layout || "vertical");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  document.querySelectorAll("[data-density]").forEach((b) => {
+    const on = b.dataset.density === (s.density || "comfortable");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
   $("app").className = "nav-" + (s.nav_layout || "vertical");
-  $("set-accent").value = s.accent || "#ff2e63";
-  $("set-accent2").value = s.accent2 || "#08d9d6";
-  $("set-animations").checked = !!s.animations;
-  $("set-motion").value = s.motion || "system";
-  $("set-hero").value = s.hero_media || "";
+  if (force("accent")) $("set-accent").value = s.accent || "#ff2e63";
+  if (force("accent2")) $("set-accent2").value = s.accent2 || "#08d9d6";
+  if (force("animations")) $("set-animations").checked = !!s.animations;
+  if (force("motion")) $("set-motion").value = s.motion || "system";
+  if (force("hero_media")) $("set-hero").value = s.hero_media || "";
   $("upd-auto").checked = !!s.auto_update;
   $("upd-interval").value = s.update_interval_hours || 24;
   $("upd-countdown").value = s.update_countdown_seconds ?? 60;
@@ -272,13 +327,53 @@ function applySettings(s) {
   showHeroMedia(s.hero_media);
 }
 
+let heroMediaSeq = 0;
+function syncHeroVideo() {
+  const vid = $("hero-video");
+  if (!vid || vid.hidden || !vid.getAttribute("src")) return;
+  const homeActive = $("section-home").classList.contains("active");
+  // Autoplaying hero video is motion: animations-off / reduced motion
+  // (body.no-anim), a hidden window, or another section all pause it;
+  // the CEP panel already did this for its background video, the
+  // desktop hero autoplayed regardless.
+  if (document.hidden || !homeActive ||
+      document.body.classList.contains("no-anim")) {
+    vid.pause();
+  } else if (vid.paused) {
+    const p = vid.play();
+    if (p && p.catch) p.catch(() => {});
+  }
+}
+document.addEventListener("visibilitychange", syncHeroVideo);
 async function showHeroMedia(path) {
   const img = $("hero-media"), vid = $("hero-video");
-  img.hidden = vid.hidden = true;
-  if (!path) return;
+  const seq = ++heroMediaSeq;
+  const kind = heroMediaKind(path);
+  if (!path || !kind) {
+    img.hidden = vid.hidden = true;
+    vid.pause(); vid.removeAttribute("src"); img.removeAttribute("src");
+    return;
+  }
   const url = await fileUrl(path);
-  if (/\.(mp4|webm|mov)$/i.test(path)) { vid.src = url; vid.hidden = false; }
-  else { img.src = url; img.hidden = false; }
+  if (seq !== heroMediaSeq) return; // a newer apply owns the hero
+  // A moved/deleted hero file used to leave a broken-image icon (or a
+  // black video box) over the built-in artwork forever: hide the
+  // element on error so the original art shows through.
+  const onError = () => {
+    if (seq !== heroMediaSeq) return;
+    img.hidden = vid.hidden = true;
+  };
+  img.onerror = vid.onerror = onError;
+  if (kind === "video") {
+    img.hidden = true;
+    if (vid.getAttribute("src") !== url) vid.src = url;
+    vid.hidden = false;
+    syncHeroVideo();
+  } else {
+    vid.hidden = true; vid.pause();
+    if (img.getAttribute("src") !== url) img.src = url;
+    img.hidden = false;
+  }
 }
 
 // Saves are serialised in the order the user made them and only
@@ -295,7 +390,7 @@ function saveSettings(patch) {
       throw new Error((r && r.error) || "save failed");
     if (seq === settingsSaveSeq) {
       state.settings = r.settings;
-      applySettings(state.settings);
+      applySettings(state.settings, new Set(Object.keys(patch)));
     }
     return r.settings;
   });
@@ -1113,6 +1208,27 @@ async function checkUpdates() {
   return info;
 }
 $("update-check").addEventListener("click", checkUpdates);
+$("sync-extensions").addEventListener("click", async () => {
+  const btn = $("sync-extensions");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $("update-status").textContent =
+    "Syncing After Effects / Blender / Resolve copies…";
+  try {
+    const r = await api("POST", "/api/extensions/sync", {});
+    const rows = r.extension_sync || [];
+    const bad = rows.filter((e) => e.status === "error");
+    $("update-notes").innerHTML = rows.map((e) =>
+      `<li>${esc(e.name)}: ${esc(e.status)}` +
+      (e.detail ? ` — ${esc(e.detail)}` : "") + "</li>").join("");
+    $("update-status").textContent = bad.length
+      ? "Some extensions could not update — see notes below."
+      : "Host extensions are at the app version. Restart the host " +
+        "apps to load them.";
+  } catch (e) {
+    $("update-status").textContent = "Extension sync failed: " + e.message;
+  } finally { btn.disabled = false; }
+});
 $("update-apply").addEventListener("click", async () => {
   if (updateApplying) return;
   updateApplying = true;
@@ -1184,34 +1300,46 @@ if (window.amvfx && window.amvfx.onUpdateCountdown) {
 }
 
 // ---- customize ----
+function customizeSave(patch) {
+  saveSettings(patch).catch((e) => {
+    $("set-status").textContent = "Save failed: " + e.message;
+  });
+}
 document.querySelectorAll("[data-theme]").forEach((b) =>
   b.addEventListener("click", () => {
     const pair = THEME_ACCENTS[b.dataset.theme] || [];
-    saveSettings({ theme: b.dataset.theme,
-                   accent: pair[0], accent2: pair[1] });
+    customizeSave({ theme: b.dataset.theme,
+                    accent: pair[0], accent2: pair[1] });
   }));
 document.querySelectorAll("[data-accent]").forEach((b) =>
-  b.addEventListener("click", () => saveSettings(
+  b.addEventListener("click", () => customizeSave(
     { accent: b.dataset.accent, accent2: b.dataset.accent2 })));
 reducedMotionQuery.addEventListener("change", () =>
   applySettings(state.settings));
 document.querySelectorAll("[data-nav]").forEach((b) =>
-  b.addEventListener("click", () => saveSettings({ nav_layout: b.dataset.nav })));
+  b.addEventListener("click", () =>
+    customizeSave({ nav_layout: b.dataset.nav })));
 document.querySelectorAll("[data-density]").forEach((b) =>
-  b.addEventListener("click", () => saveSettings({ density: b.dataset.density })));
+  b.addEventListener("click", () =>
+    customizeSave({ density: b.dataset.density })));
 $("set-hero-pick").addEventListener("click", async () => {
   if (!window.amvfx) return;
   const picked = await window.amvfx.pickFile();
   if (picked) $("set-hero").value = picked;
 });
 $("set-save").addEventListener("click", async () => {
-  await saveSettings({
+  try {
+    await saveSettings({
     accent: $("set-accent").value, accent2: $("set-accent2").value,
     animations: $("set-animations").checked,
     motion: $("set-motion").value,
-    hero_media: $("set-hero").value.trim(),
-  });
-  $("set-status").textContent = "Saved — kept across updates and reinstalls.";
+      hero_media: $("set-hero").value.trim(),
+    });
+    $("set-status").textContent =
+      "Saved — kept across updates and reinstalls.";
+  } catch (e) {
+    $("set-status").textContent = "Save failed: " + e.message;
+  }
 });
 $("set-export").addEventListener("click", async () => {
   const data = await api("GET", "/api/settings/export");
@@ -1236,7 +1364,7 @@ $("set-import-file").addEventListener("change", async (e) => {
     if (!r || r.error || !r.settings)
       throw new Error((r && r.error) || "not an AMVFX export file");
     state.settings = r.settings;
-    applySettings(state.settings);
+    applySettings(state.settings, null); // import replaces everything
     $("set-status").textContent =
       `Imported settings + ${r.custom_presets.length} custom preset(s).`;
   } catch (err) {
@@ -1248,27 +1376,52 @@ $("set-import-file").addEventListener("change", async (e) => {
 (function heroLoop() {
   const canvas = $("hero-canvas");
   const ctx = canvas.getContext("2d");
-  let parts = [];
+  let parts = [], last = 0, wasDrawing = false, accentRgb = null;
+  function refreshAccents() {
+    const cs = getComputedStyle(document.body);
+    accentRgb = [
+      hexToRgbTriplet(cs.getPropertyValue("--accent"), "255,46,99"),
+      hexToRgbTriplet(cs.getPropertyValue("--accent2"), "8,217,214")];
+  }
   function resize() {
+    if (!canvas.offsetWidth || !canvas.offsetHeight) return;
     canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight;
     parts = Array.from({ length: 70 }, () => ({
       x: Math.random() * canvas.width, y: Math.random() * canvas.height,
-      r: Math.random() * 2.4 + .6, s: Math.random() * .9 + .25,
-      hue: Math.random() < .5 ? "255,46,99" : "8,217,214" }));
+      r: Math.random() * 2.4 + .6,
+      s: (Math.random() * .9 + .25) * 60, // px/second (was px/frame)
+      accent: Math.random() < .5 ? 0 : 1 }));
+    refreshAccents();
   }
   resize(); addEventListener("resize", resize);
-  (function frame() {
+  (function frame(now) {
     requestAnimationFrame(frame);
-    if (document.hidden ||
-        document.body.classList.contains("no-anim")) return;
+    const homeActive = $("section-home").classList.contains("active");
+    if (document.hidden || !homeActive ||
+        document.body.classList.contains("no-anim")) {
+      // Clear once so reduced-motion does not freeze particles mid-air.
+      if (wasDrawing) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        wasDrawing = false;
+      }
+      last = 0;
+      return;
+    }
+    if (canvas.width !== canvas.offsetWidth && canvas.offsetWidth)
+      resize();
+    if (!parts.length) resize();
+    const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
+    last = now;
+    refreshAccents(); // follow theme/accent changes live
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     for (const p of parts) {
-      p.y -= p.s; p.x += Math.sin(p.y / 40) * .4;
-      if (p.y < -4) { p.y = canvas.height + 4; p.x = Math.random() * canvas.width; }
+      particleAdvance(p, dt, canvas.width, canvas.height);
+      if (p.wrapped) { p.x = Math.random() * canvas.width; p.wrapped = false; }
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7);
-      ctx.fillStyle = `rgba(${p.hue},.75)`; ctx.fill();
+      ctx.fillStyle = `rgba(${accentRgb[p.accent]},.75)`; ctx.fill();
     }
-  })();
+    wasDrawing = true;
+  })(performance.now());
 })();
 
 refreshStatus().then(checkUpdates).catch((e) => {
@@ -1283,6 +1436,35 @@ function fmtTime(t) {
   const m = Math.floor(cs / 6000);
   const s = ((cs % 6000) / 100).toFixed(2).padStart(5, "0");
   return `${m}:${s}`;
+}
+// Seeking to exactly `duration` is seeking PAST the last frame:
+// the element fires `ended`, so with Loop checked (the default)
+// dragging the playhead to the end — or pressing End / stepping
+// past the last frame — instantly restarted the clip at 0 under
+// the user's hand, and the readout showed a frame one past the
+// end. Land half a frame before the end instead: safely inside
+// the last frame's interval even when the container rounds the
+// duration. Pure helpers so tests can run them under node.
+function lastFrameTime(duration, fps) {
+  const dur = Number(duration), rate = Number(fps);
+  if (!isFinite(dur) || dur <= 0) return 0;
+  const sane = isFinite(rate) && rate > 0 && rate <= 240 ? rate : 24;
+  return Math.max(0, dur - 0.5 / sane);
+}
+function videoSeekTime(frac, duration, fps) {
+  const dur = Number(duration);
+  if (!isFinite(dur) || dur <= 0) return 0;
+  const f = Math.max(0, Math.min(1, Number(frac) || 0));
+  return Math.min(f * dur, lastFrameTime(dur, fps));
+}
+function videoFrameAt(time, duration, fps) {
+  const rate = Number(fps);
+  const sane = isFinite(rate) && rate > 0 && rate <= 240 ? rate : 24;
+  let frame = Math.floor(Math.max(0, Number(time) || 0) * sane);
+  const dur = Number(duration);
+  if (isFinite(dur) && dur > 0)
+    frame = Math.min(frame, Math.max(1, Math.round(dur * sane)) - 1);
+  return frame;
 }
 class Player {
   constructor(prefix, onFrame) {
@@ -1309,13 +1491,13 @@ class Player {
       if (this.playing && this.mode === "sequence") this.playSeq();
     });
     this.speed = 1;
-    $(p + "-mute").addEventListener("click", (e) => {
-      this.video.muted = !this.video.muted;
-      e.target.textContent = this.video.muted ? "🔇" : "🔊";
-    });
-    $(p + "-full").addEventListener("click", () => {
-      const el = $(p + "-player");
-      if (el.requestFullscreen) el.requestFullscreen();
+    $(p + "-mute").addEventListener("click", () => this.toggleMute());
+    $(p + "-full").addEventListener("click", () => this.fullscreen());
+    document.addEventListener("fullscreenchange", () => {
+      const on = document.fullscreenElement === $(p + "-player");
+      const btn = $(p + "-full");
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on ? "Exit fullscreen (F)" : "Fullscreen (F)";
     });
     this.seek.addEventListener("input", () => {
       // While scrubbing, playback sync must not repaint the thumb
@@ -1324,7 +1506,8 @@ class Player {
       this.scrubbing = true;
       const frac = Number(this.seek.value) / 1000;
       if (this.mode === "video" && this.video.duration) {
-        this.video.currentTime = frac * this.video.duration;
+        this.video.currentTime =
+          videoSeekTime(frac, this.video.duration, this.fps);
       } else if (this.mode === "sequence" && this.frames.length) {
         this.showFrame(Math.floor(frac * (this.frames.length - 1)));
       }
@@ -1338,8 +1521,15 @@ class Player {
     this.video.addEventListener("timeupdate", () => this.syncVideo());
     this.video.addEventListener("loadedmetadata", () => this.syncVideo());
     this.video.addEventListener("ended", () => {
-      if ($(p + "-loop").checked) { this.video.currentTime = 0; this.video.play(); }
-      else this.setPlaying(false);
+      if ($(p + "-loop").checked) {
+        this.video.currentTime = 0;
+        // play() returns a promise; a rejected restart (interrupted
+        // by a new pick/pause) must not leave the button showing
+        // "playing" over a stopped clip, or an unhandled rejection.
+        const restarted = this.video.play();
+        if (restarted && restarted.catch)
+          restarted.catch(() => this.setPlaying(false));
+      } else this.setPlaying(false);
     });
     this.video.addEventListener("click", () => this.toggle());
   }
@@ -1380,6 +1570,8 @@ class Player {
     this.img.hidden = true; this.overlay.hidden = true;
     $(this.pre + "-empty").hidden = false;
     this.seek.value = 0;
+    this.seek.setAttribute("aria-valuetext",
+      "0:00.00 of 0:00.00, frame 0");
     $(this.pre + "-time").textContent = "0:00.00 / 0:00.00 · frame 0";
   }
   async loadSequence(frames, fps) {
@@ -1409,6 +1601,12 @@ class Player {
       `${fmtTime(this.frame / this.fps)} / ` +
       `${fmtTime(this.frames.length / this.fps)} · frame ` +
       `${this.frame + 1}/${this.frames.length}`;
+    // The seek slider's raw value is 0-1000; without valuetext a
+    // screen reader announces that number, not the time/frame.
+    this.seek.setAttribute("aria-valuetext",
+      `${fmtTime(this.frame / this.fps)} of ` +
+      `${fmtTime(this.frames.length / this.fps)}, frame ` +
+      `${this.frame + 1} of ${this.frames.length}`);
     this.onFrame(this.frame);
   }
   syncVideo() {
@@ -1416,10 +1614,13 @@ class Player {
     const v = this.video;
     if (v.duration && !this.scrubbing)
       this.seek.value = Math.round(1000 * v.currentTime / v.duration);
-    const frame = Math.floor(v.currentTime * this.fps);
+    const frame = videoFrameAt(v.currentTime, v.duration, this.fps);
     $(this.pre + "-time").textContent =
       `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)} · frame ` +
       (this.fpsKnown ? frame : "~" + frame);
+    this.seek.setAttribute("aria-valuetext",
+      `${fmtTime(v.currentTime)} of ${fmtTime(v.duration)}, frame ` +
+      (this.fpsKnown ? frame : "about " + frame));
     if (frame !== this.frame) { this.frame = frame; this.onFrame(frame); }
   }
   playSeq() {
@@ -1456,23 +1657,47 @@ class Player {
   }
   toggleMute() {
     this.video.muted = !this.video.muted;
-    $(this.pre + "-mute").textContent = this.video.muted ? "🔇" : "🔊";
+    const btn = $(this.pre + "-mute");
+    btn.textContent = this.video.muted ? "🔇" : "🔊";
+    btn.setAttribute("aria-pressed", this.video.muted ? "true" : "false");
+    btn.title = this.video.muted ? "Unmute (M)" : "Mute (M)";
   }
   toggleLoop() {
     const box = $(this.pre + "-loop");
     box.checked = !box.checked;
   }
   fullscreen() {
+    // Toggle, don't just enter: pressing F / the button again while
+    // fullscreen used to re-request fullscreen on the already-full
+    // element and drop the rejected promise on the floor. A denied
+    // request (no user activation, platform policy) says so in the
+    // section status instead of silently doing nothing.
     const el = $(this.pre + "-player");
-    if (el.requestFullscreen) el.requestFullscreen();
+    const fail = (e) => {
+      const status = $(this.pre + "-status");
+      if (status) status.textContent =
+        "Fullscreen unavailable (" + (e && e.message ? e.message : e) +
+        ") — maximise the AMVFX window instead.";
+    };
+    try {
+      const pending = document.fullscreenElement
+        ? document.exitFullscreen()
+        : (el.requestFullscreen ? el.requestFullscreen() : null);
+      if (pending && pending.catch) pending.catch(fail);
+      else if (!pending && !document.fullscreenElement)
+        fail(new Error("not supported here"));
+    } catch (e) { fail(e); }
   }
   step(delta) {
     this.pause();
     if (this.mode === "sequence") this.showFrame(this.frame + delta);
     else if (this.mode === "video") {
-      const dur = isFinite(this.video.duration)
-        ? this.video.duration : Infinity;
-      this.video.currentTime = Math.min(dur, Math.max(0,
+      // End / stepping past the last frame lands ON the last frame,
+      // matching the sequence player — not at `duration`, which is
+      // past it and fires `ended` (loop-restarting the clip).
+      const cap = isFinite(this.video.duration)
+        ? lastFrameTime(this.video.duration, this.fps) : Infinity;
+      this.video.currentTime = Math.min(cap, Math.max(0,
         this.video.currentTime + delta / this.fps));
     }
   }
@@ -1581,7 +1806,11 @@ function setLightFromPointer(e) {
   $("rel-az").value = Math.round(fx * 360);
   $("rel-el").value = Math.round(90 - fy * 150);
   syncLightHandle();
+  // Both sliders changed: dispatching only azimuth left the
+  // elevation readout (and any elevation listener) showing the
+  // pre-drag value while the render used the new one.
   $("rel-az").dispatchEvent(new Event("input")); // debounced live relight
+  $("rel-el").dispatchEvent(new Event("input"));
 }
 lightHandle.addEventListener("pointerdown", (e) => {
   e.preventDefault();
@@ -1608,6 +1837,7 @@ lightHandle.addEventListener("keydown", (e) => {
   $("rel-el").value = Math.min(90, Math.max(-60, el));
   syncLightHandle();
   $("rel-az").dispatchEvent(new Event("input"));
+  $("rel-el").dispatchEvent(new Event("input")); // readout, as above
 });
 ["rel-az", "rel-el"].forEach((id) =>
   $(id).addEventListener("input", syncLightHandle));
@@ -1808,8 +2038,9 @@ function previewChosenClip(path) {
     genPlayer.clear();
     $("gen-status").textContent =
       "Cannot preview " + path.split(/[\\/]/).pop() +
-      " — unsupported file type. Pick a video (MP4/MOV/MKV/WebM) " +
-      "or a still image (PNG/JPEG/WebP/BMP/TIFF)." + note;
+      " — unsupported file type. Pick a video " +
+      "(MP4/MOV/MKV/WebM/M4V/AVI) or a still image " +
+      "(PNG/JPEG/GIF/WebP/BMP/TIFF)." + note;
   }
 }
 $("gen-input").addEventListener("change", () =>
@@ -1984,7 +2215,7 @@ function renderModels() {
       : m.installed ? "Reinstall / verify" : "Install";
     return `<div class="card"><div class="ext-head"><h3>${esc(m.name)}</h3>
       <span class="pill ${m.installed ? "on" : ""}">${m.state === "partial" ? "partial download" : m.installed ? (m.completeness_verified ? "installed · verified complete" : "installed") : "not installed"}</span></div>
-     <p><b>${esc(m.pass)}</b> · ${esc(m.profile)} · ${esc(m.media)} · ${esc(m.license)}</p>
+     <p><b>${esc(m.pass)}</b> · ${esc(m.profile)} · ${esc(m.media)} · ${esc(m.license)}${m.commercial === "non-commercial" ? " · <b>non-commercial weights</b>" : m.commercial === "restricted" ? " · use restrictions apply" : m.commercial === "unknown" ? " · <b>licence not stated — check before commercial use</b>" : ""}</p>
      <p>${esc(m.notes)}</p><p class="hint">${esc(m.repo)}${m.wired ? "" : " · discoverable (not wired yet)"}${fmtSize(m.size_bytes)}${m.detail ? " · " + esc(m.detail) : ""}</p>
      <button${modelsBusy ? " disabled" : ""} data-model="${esc(m.id)}" data-force="${m.installed ? "1" : ""}" aria-label="${action} ${esc(m.name)}">${action}</button>
      ${m.stale_incomplete_bytes ? `<button${modelsBusy ? " disabled" : ""} data-prune-model="${esc(m.id)}" aria-label="Clean up stale partials for ${esc(m.name)}">Clean up stale partials (${fmtSize(m.stale_incomplete_bytes).replace(" · ", "").replace(" on disk", "")})</button>` : ""}
@@ -2080,7 +2311,7 @@ function renderDiscover() {
     `<div class="card"><div class="ext-head"><h3>${esc(m.repo)}</h3>
       <span class="pill ${m.installed ? "on" : ""}">${m.installed ? "installed" : (m.in_library ? "in library" : "discovered")}</span></div>
      <p>${(Number(m.downloads) || 0).toLocaleString()} downloads · ♥ ${Number(m.likes) || 0}` +
-     `${m.license ? " · " + esc(m.license) : ""}${m.gated ? " · gated" : ""}</p>
+     `${m.license ? " · " + esc(m.license) : " · licence not stated"}${m.commercial === "non-commercial" ? " · <b>non-commercial weights</b>" : m.commercial === "restricted" ? " · use restrictions apply" : m.commercial === "unknown" ? " · <b>check licence before commercial use</b>" : ""}${m.gated ? " · gated" : ""}</p>
      ${m.gated
        ? `<button disabled aria-label="Install ${esc(m.repo)} (gated — accept its licence on Hugging Face first)" title="Accept this model's licence on Hugging Face and sign in first">Gated — accept licence on HF first</button>`
        : m.installed

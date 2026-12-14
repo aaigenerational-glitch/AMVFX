@@ -829,10 +829,19 @@ $("stageRun").addEventListener("click", function () {
 var ACCENTS = [["#ff4d8d","#37e0ff"],["#37e0ff","#b6ff4d"],
                ["#ffb84d","#ff4d8d"],["#9d6bff","#37e0ff"],
                ["#3ddc97","#37e0ff"],["#f2f2fa","#9a9a9a"]];
+var reducedMotionQuery = window.matchMedia
+  ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+function motionOff(c) {
+  // The OS reduced-motion preference counts too (desktop honours it
+  // via its Motion setting; the panel only had its own checkbox).
+  return c.animations === false ||
+    !!(reducedMotionQuery && reducedMotionQuery.matches);
+}
+var appliedBgPath = null; // last bg value WE wrote into the field
 function applyCustomize(c) {
   document.body.dataset.theme = c.theme || "midnight";
   document.body.dataset.density = c.density || "cozy";
-  document.body.classList.toggle("no-anim", c.animations === false);
+  document.body.classList.toggle("no-anim", motionOff(c));
   if (c.accent) {
     // On <body>, not <html>: body[data-theme=...] declares --accent
     // on body, which beats a value inherited from documentElement,
@@ -844,7 +853,7 @@ function applyCustomize(c) {
   // (it used to autoplay/loop regardless), re-enabling resumes.
   var bgVideo = document.querySelector("#bgMedia video");
   if (bgVideo) {
-    if (c.animations === false) bgVideo.pause();
+    if (motionOff(c)) bgVideo.pause();
     else if (bgVideo.paused) {
       var playPromise = bgVideo.play();
       if (playPromise && playPromise.catch) playPromise.catch(function () {});
@@ -853,12 +862,19 @@ function applyCustomize(c) {
   $("theme").value = c.theme || "midnight";
   $("density").value = c.density || "cozy";
   $("animations").checked = c.animations !== false;
-  $("bgPath").value = c.bg || "";
+  // Do not clobber a bg path the user typed but has not applied yet
+  // when an unrelated customize control saves.
+  if (appliedBgPath === null || $("bgPath").value === appliedBgPath) {
+    $("bgPath").value = c.bg || "";
+    appliedBgPath = c.bg || "";
+  }
   setBackground(c.bg || "", true);
   Array.prototype.forEach.call(document.querySelectorAll(".swatch"),
     function (s, i) {
-      s.classList.toggle("on", !!c.accent &&
-        ACCENTS[i][0] === c.accent[0]); });
+      var on = !!c.accent && ACCENTS[i][0] === c.accent[0] &&
+        ACCENTS[i][1] === c.accent[1];
+      s.classList.toggle("on", on);
+      s.setAttribute("aria-pressed", String(on)); });
 }
 function loadCustomize() {
   try { return JSON.parse(localStorage.getItem("amvfxCustomize") || "{}"); }
@@ -871,7 +887,13 @@ function saveCustomize(patch) {
   applyCustomize(c);
 }
 ACCENTS.forEach(function (pair) {
-  var s = document.createElement("div"); s.className = "swatch";
+  // A real button: keyboard-focusable, named, pressed state (was a
+  // click-only div, unreachable without a mouse).
+  var s = document.createElement("button");
+  s.type = "button"; s.className = "swatch";
+  s.title = "Accent " + pair[0] + " / " + pair[1];
+  s.setAttribute("aria-label", s.title);
+  s.setAttribute("aria-pressed", "false");
   s.style.background = "linear-gradient(135deg," + pair[0] + "," + pair[1] + ")";
   s.addEventListener("click", function () { saveCustomize({accent: pair}); });
   $("accents").appendChild(s);
@@ -882,17 +904,37 @@ $("density").addEventListener("change", function () {
   saveCustomize({density: $("density").value}); });
 $("animations").addEventListener("change", function () {
   saveCustomize({animations: $("animations").checked}); });
+var currentBgPath = null;
 function setBackground(p, silent) {
+  // applyCustomize runs on every customize save; rebuilding the bg
+  // element each time restarted the background loop (and re-decoded
+  // the clip) on every accent/theme click. Only a path change
+  // rebuilds; motion toggles pause/play the existing element above.
+  if (p === currentBgPath) {
+    if (!silent) saveCustomize({bg: p});
+    return;
+  }
+  currentBgPath = p;
   var box = $("bgMedia"); box.innerHTML = "";
   if (p) {
-    if (/\.(mp4|mov|webm|m4v)$/i.test(p)) {
-      var autoplay = loadCustomize().animations === false ? "" : " autoplay";
+    if (/\.(mp4|mov|webm|m4v|mkv)$/i.test(p)) {
+      var autoplay = motionOff(loadCustomize()) ? "" : " autoplay";
       box.innerHTML = '<video' + autoplay +
         ' loop muted src="' + fileUrl(p) + '"></video>';
     }
     else box.innerHTML = '<img src="' + fileUrl(p) + '">';
+    // A moved/deleted bg file must not leave a broken-image glyph
+    // floating over the panel: hide it, keep the theme background.
+    var media = box.firstChild;
+    if (media) media.addEventListener("error", function () {
+      media.style.display = "none"; });
   }
   if (!silent) saveCustomize({bg: p});
+}
+
+if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
+  reducedMotionQuery.addEventListener("change", function () {
+    applyCustomize(loadCustomize()); });
 }
 
 /* ---------- init ---------- */

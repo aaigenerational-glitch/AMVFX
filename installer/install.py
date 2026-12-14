@@ -34,11 +34,16 @@ AMVFX_BLENDER_ADDONS_DIRS / AMVFX_AE_PANEL_DIRS / AMVFX_CEP_DIR
 
 import argparse
 import glob
+import io
+import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
@@ -75,6 +80,85 @@ IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
 
 def log(msg):
     print(f"[AMVFX] {msg}", flush=True)
+
+
+REPO = "aaigenerational-glitch/AMVFX"
+_SELF_UPDATE_TMP = None
+
+
+def payload_version():
+    try:
+        with open(os.path.join(PAYLOAD, "VERSION"),
+                  encoding="utf-8", errors="replace") as f:
+            return f.read().strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+def _ver_tuple(text):
+    out = []
+    for chunk in str(text).strip().lstrip("vV").split("."):
+        digits = "".join(c for c in chunk if c.isdigit())
+        out.append(int(digits) if digits else 0)
+    return tuple(out)
+
+
+def self_update_payload(log_fn=log):
+    """Download the latest AMVFX payload when this installer folder
+    is older than GitHub main, so opening an old installer still
+    installs the current app + extensions + installer UI (John,
+    2026-12-11: 'the installer folder shows an unchanged installer').
+    Failure is non-fatal: the bundled payload installs instead, and
+    the log says which version that is."""
+    global PAYLOAD, _SELF_UPDATE_TMP
+    if os.environ.get("AMVFX_INSTALLER_NO_SELF_UPDATE"):
+        return payload_version()
+    current = payload_version()
+    try:
+        req = urllib.request.Request(
+            f"https://raw.githubusercontent.com/{REPO}/main/VERSION",
+            headers={"User-Agent": "AMVFX-Installer"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            latest = resp.read().decode("utf-8", "replace").strip()
+    except Exception as exc:
+        log_fn(f"Installer self-update check failed ({exc}); "
+               f"installing bundled v{current}.")
+        return current
+    if _ver_tuple(latest) <= _ver_tuple(current):
+        log_fn(f"Installer is current (v{current}).")
+        return current
+    log_fn(f"Installer v{current} is outdated; downloading "
+           f"v{latest} payload (app + extensions together)...")
+    try:
+        req = urllib.request.Request(
+            f"https://codeload.github.com/{REPO}/zip/refs/heads/main",
+            headers={"User-Agent": "AMVFX-Installer"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = resp.read()
+        work = tempfile.mkdtemp(prefix="amvfx_installer_")
+        _SELF_UPDATE_TMP = work
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            root = os.path.realpath(work)
+            for member in z.infolist():
+                dest = os.path.realpath(os.path.join(work,
+                                                     member.filename))
+                if dest != root and not dest.startswith(root + os.sep):
+                    raise RuntimeError("unsafe path in update archive")
+            z.extractall(work)
+        roots = [d for d in os.listdir(work)
+                 if os.path.isdir(os.path.join(work, d))]
+        if len(roots) != 1:
+            raise RuntimeError("unexpected archive layout")
+        src_root = os.path.join(work, roots[0])
+        if not os.path.isfile(os.path.join(src_root, "VERSION")):
+            raise RuntimeError("archive missing VERSION")
+        PAYLOAD = src_root
+        log_fn(f"Installer payload updated to v{payload_version()}.")
+        return payload_version()
+    except Exception as exc:
+        log_fn(f"Installer self-update failed ({exc}); "
+               f"installing bundled v{current}.")
+        return current
 
 
 def _looks_like_install(target):
@@ -504,46 +588,77 @@ def install_shortcut(target, dry):
 # --------------------------------------------------------------------------
 
 DEFAULTS = dict(app=True, models=True, full=False, blender=True,
-                ae_panel=True, cep=False, shortcut=True, repair=False)
+                ae_panel=True, cep=True, davinci=True, shortcut=True,
+                repair=False, auto_update=True)
 
 
 def gui_choices():
+    """Modern installer window (same identity as the desktop app).
+    Self-updates the payload first: an old installer folder must
+    never install an old app/extensions again."""
     import tkinter as tk
     from tkinter import filedialog, scrolledtext
+    boot_log = []
+    version = self_update_payload(log_fn=boot_log.append)
     state = dict(DEFAULTS)
+    if _looks_like_install(default_target()):
+        state["repair"] = True
+    BG, CARD, FG, MUTED, ACCENT = ("#14101f", "#1e1832", "#f2efff",
+                                   "#b9b3d9", "#8b5cf6")
     root = tk.Tk()
-    root.title("AMVFX Installer")
-    tk.Label(root, text="AMVFX — VFX Passes Generator",
-             font=("TkDefaultFont", 13, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
-    tk.Label(root, text="Choose what to install. Add-ons are placed into the "
-                        "detected Blender / After Effects folders automatically.",
-             wraplength=430, justify="left").pack(anchor="w", padx=12)
+    root.title(f"AMVFX Installer v{version}")
+    root.configure(bg=BG)
+    root.minsize(560, 640)
+    tk.Label(root, text="AMVFX", bg=BG, fg=FG,
+             font=("TkDefaultFont", 22, "bold")).pack(
+                 anchor="w", padx=18, pady=(16, 0))
+    tk.Label(root, text=f"Anime Relight & VFX Passes · v{version}",
+             bg=BG, fg=MUTED, font=("TkDefaultFont", 11)).pack(
+                 anchor="w", padx=18)
+    tk.Label(root, text="App and host extensions install/update "
+                        "together at the same version. Models, venv, "
+                        "settings and custom presets are preserved.",
+             bg=BG, fg=MUTED, wraplength=510, justify="left").pack(
+                 anchor="w", padx=18, pady=(8, 4))
     target_var = tk.StringVar(value=default_target())
-    row = tk.Frame(root); row.pack(anchor="w", padx=12, pady=6)
-    tk.Label(row, text="Install folder:").pack(side="left")
-    tk.Entry(row, textvariable=target_var, width=38).pack(side="left", padx=4)
-    tk.Button(row, text="Browse...", command=lambda: target_var.set(
-        filedialog.askdirectory() or target_var.get())).pack(side="left")
+    row = tk.Frame(root, bg=BG); row.pack(anchor="w", padx=18, pady=8)
+    tk.Label(row, text="Install folder:", bg=BG, fg=FG).pack(side="left")
+    tk.Entry(row, textvariable=target_var, width=40, bg=CARD, fg=FG,
+             insertbackground=FG, relief="flat").pack(side="left", padx=6)
+    tk.Button(row, text="Browse...", bg=CARD, fg=FG, relief="flat",
+              command=lambda: target_var.set(
+                  filedialog.askdirectory() or target_var.get())).pack(
+                      side="left")
     vars_ = {}
     boxes = [
-        ("app", "AMVFX app (required)", True),
+        ("app", "AMVFX desktop app (required)", True),
         ("models", "Local models (Depth Anything V2 + BiRefNet, ~400 MB)", False),
         ("full", "Full model set (adds Marigold IID + Normals, GPU profile)", False),
-        ("blender", "Blender add-on (AMVFX_PBR + Z-Depth displacement)", False),
-        ("ae_panel", "After Effects panel (ScriptUI .jsx)", False),
-        ("cep", "After Effects CEP extension (.zxp source, unsigned mode)", False),
-        ("shortcut", "Desktop shortcut (double-click opens the app)", False),
-        ("repair", "Repair existing install (refresh files, keep venv + models)", False),
+        ("blender", "Blender add-on (updated in place, same version)", False),
+        ("ae_panel", "After Effects panel — ScriptUI (updated in place)", False),
+        ("cep", "After Effects CEP studio extension (updated in place)", False),
+        ("davinci", "DaVinci Resolve script (updated in place)", False),
+        ("shortcut", "Desktop shortcut (opens the desktop app)", False),
+        ("auto_update", "Auto-update app + extensions together "
+                        "(notification + countdown)", False),
+        ("repair", "Repair / update existing install (keep venv + models)", False),
     ]
     for key, label, locked in boxes:
-        v = tk.BooleanVar(value=DEFAULTS[key])
+        v = tk.BooleanVar(value=state[key])
         vars_[key] = v
-        cb = tk.Checkbutton(root, text=label, variable=v)
+        cb = tk.Checkbutton(root, text=label, variable=v, bg=BG, fg=FG,
+                            activebackground=BG, activeforeground=FG,
+                            selectcolor=CARD, highlightthickness=0)
         if locked:
             cb.configure(state="disabled")
-        cb.pack(anchor="w", padx=16)
-    out = scrolledtext.ScrolledText(root, width=64, height=10)
-    out.pack(padx=12, pady=8)
+        cb.pack(anchor="w", padx=22, pady=1)
+    out = scrolledtext.ScrolledText(root, width=68, height=11, bg=CARD,
+                                    fg="#cfc9ff", relief="flat",
+                                    insertbackground=FG)
+    out.pack(padx=18, pady=10, fill="both", expand=True)
+    for line in boot_log:
+        out.insert("end", line + "\n")
+    out.insert("end", "Ready.\n")
 
     def run_install():
         for k, v in vars_.items():
@@ -551,12 +666,19 @@ def gui_choices():
         state["target"] = target_var.get()
         out.insert("end", "Installing...\n")
         root.update_idletasks()
-        do_install(state, dry=False, gui_log=lambda m: (
-            out.insert("end", m + "\n"), out.see("end"), root.update_idletasks()))
-        out.insert("end", "Done.\n")
+        try:
+            do_install(state, dry=False, gui_log=lambda m: (
+                out.insert("end", m + "\n"), out.see("end"),
+                root.update_idletasks()))
+            out.insert("end", "Done. Restart After Effects / Blender / "
+                              "Resolve to load the updated extensions.\n")
+        except Exception as exc:
+            out.insert("end", f"Install failed: {exc}\n")
+        out.see("end")
 
-    tk.Button(root, text="Install", command=run_install,
-              width=18).pack(pady=(0, 10))
+    tk.Button(root, text="Install / Update", command=run_install,
+              bg=ACCENT, fg="white", relief="flat", width=22,
+              font=("TkDefaultFont", 11, "bold")).pack(pady=(0, 16))
     root.mainloop()
     return None  # install already ran inside the GUI
 
@@ -574,6 +696,7 @@ def prompt_choices():
         ("blender", "Install the Blender add-on into detected Blender folders?"),
         ("ae_panel", "Install the After Effects panel (.jsx) into detected AE folders?"),
         ("cep", "Install the After Effects CEP extension (unsigned mode)?"),
+        ("davinci", "Install the DaVinci Resolve script?"),
         ("shortcut", "Create a Desktop shortcut that opens the app?"),
     ]
     for key, q in questions:
@@ -613,14 +736,32 @@ def do_install(state, dry=False, gui_log=None):
         install_ae_panel(target, dry)
     if state.get("cep"):
         install_cep(target, dry)
-    install_davinci(target, dry)
+    if state.get("davinci", True):
+        install_davinci(target, dry)
     if state.get("shortcut"):
         install_shortcut(target, dry)
-    log(f"Finished. App: {target}")
-    log("Run the app:  " + os.path.join(target, ".venv",
-                                        "Scripts" if IS_WIN else "bin",
-                                        "python") + " " +
-        os.path.join(target, "app.py"))
+    if not dry and "auto_update" in state:
+        try:
+            cfg_dir = os.path.join(os.path.expanduser("~"), ".amvfx")
+            os.makedirs(cfg_dir, exist_ok=True)
+            cfg_path = os.path.join(cfg_dir, "settings.json")
+            cfg = {}
+            if os.path.isfile(cfg_path):
+                with open(cfg_path, encoding="utf-8") as f:
+                    cfg = json.load(f) or {}
+            cfg["auto_update"] = bool(state["auto_update"])
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2)
+            log("Auto-update " + ("on (notification + countdown; "
+                "app and host extensions update together)."
+                if state["auto_update"] else "off."))
+        except Exception as exc:
+            log(f"Could not save auto-update preference ({exc}).")
+    log(f"Finished. AMVFX v{payload_version()} -> {target}")
+    log("Open the app from the Desktop shortcut, or run:  " +
+        os.path.join(target, ".venv", "Scripts" if IS_WIN else "bin",
+                     "python") + " " +
+        os.path.join(target, "launch_amvfx.py"))
 
 
 def main():
@@ -635,7 +776,11 @@ def main():
                          "files and add-ons, keep the venv and models")
     ap.add_argument("--skip-venv", action="store_true",
                     help="copy files only; do not create the Python venv")
-    for name in ("models", "full", "blender", "ae-panel", "cep", "shortcut"):
+    ap.add_argument("--self-update", action="store_true",
+                    help="download the latest payload first if this "
+                         "installer folder is outdated")
+    for name in ("models", "full", "blender", "ae-panel", "cep",
+                 "davinci", "shortcut"):
         ap.add_argument(f"--with-{name}", dest=name.replace("-", "_"),
                         action="store_true", default=None)
         ap.add_argument(f"--no-{name}", dest=name.replace("-", "_"),
@@ -644,7 +789,7 @@ def main():
 
     flags = {k: v for k, v in vars(args).items()
              if k in ("models", "full", "blender", "ae_panel", "cep",
-                      "shortcut")
+                      "davinci", "shortcut")
              and v is not None}
     if args.gui:
         gui_choices()
@@ -656,7 +801,10 @@ def main():
         state["repair"] = args.repair
         state.update(flags)
         if args.yes:
-            state.update(models=True, blender=True, ae_panel=True)
+            state.update(models=True, blender=True, ae_panel=True,
+                         cep=True, davinci=True)
+        if args.self_update and not args.dry_run:
+            self_update_payload()
         do_install(state, dry=args.dry_run)
         return 0
     # interactive: GUI when a display exists, else terminal prompts

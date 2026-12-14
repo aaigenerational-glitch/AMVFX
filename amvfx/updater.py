@@ -267,7 +267,8 @@ def check_for_update(app_dir):
             "recent_commits": recent_commits() if available else []}
 
 
-def apply_update(app_dir, source=None, log=print, skip_extensions=False):
+def apply_update(app_dir, source=None, log=print, skip_extensions=False,
+                 result=None):
     """Download the latest repo ZIP and overwrite the payload in place.
 
     `source` may be a local .zip path (used by the tests); default is the
@@ -355,6 +356,20 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False):
             shutil.rmtree(backup, ignore_errors=True)
             raise
         shutil.rmtree(backup, ignore_errors=True)
+        # App and host extensions move together: replace the copies
+        # inside After Effects / Blender / Resolve too, not just the
+        # payload in this folder (the stale-extension bug, John
+        # 2026-12-11). A locked host folder is reported, never fatal.
+        sync_report = []
+        if skip_extensions:
+            log("Host extension copies left as installed "
+                "(installer opt-out).")
+        else:
+            from . import host_extensions
+            sync_report = host_extensions.sync_host_extensions(
+                app_dir, log=log, version=new_version)
+        if result is not None:
+            result["extension_sync"] = sync_report
         log(f"Updated AMVFX in place -> v{new_version}. "
             "Restart the app to use it.")
         return new_version
@@ -371,6 +386,11 @@ def main(argv=None):
             print("--app-dir needs a path")
             return 2
         app_dir = argv[i + 1]
+    if "--sync-extensions" in argv:
+        from . import host_extensions
+        report = host_extensions.sync_host_extensions(app_dir)
+        bad = [r for r in report if r["status"] == "error"]
+        return 1 if bad else 0
     if "--apply" in argv:
         info = check_for_update(app_dir)
         if info.get("error"):
@@ -378,6 +398,10 @@ def main(argv=None):
             return 1
         if not info["update_available"]:
             print(f"Already up to date (v{info['current']}).")
+            # Still repair stale host-extension copies: app current
+            # does not mean AE/Blender/Resolve copies are.
+            from . import host_extensions
+            host_extensions.sync_host_extensions(app_dir)
             return 0
         print(f"Updating v{info['current']} -> v{info['latest']} ...")
         apply_update(app_dir)

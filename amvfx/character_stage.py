@@ -81,7 +81,14 @@ def sample_plate(plate):
     lum = rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32)
     mean = rgb.reshape(-1, 3).mean(axis=0)
     thresh = np.percentile(lum, 90)
-    bright_mask = lum >= thresh
+    # Strict >: when >=90% of the plate shares one luminance (flat
+    # anime background, night plate) >= would select the whole frame
+    # and bright_color would collapse to the plate mean instead of
+    # the light-source colour. Fall back to >= only when nothing is
+    # strictly above (flat plate / >10% flat-white region).
+    bright_mask = lum > thresh
+    if not bright_mask.any():
+        bright_mask = lum >= thresh
     bright = rgb[bright_mask].reshape(-1, 3).mean(axis=0)
     # Weight by luminance above the mean so a flat plate has no strong
     # direction instead of a noise-driven one.

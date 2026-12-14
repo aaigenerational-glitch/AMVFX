@@ -32,10 +32,15 @@ CATALOG = [
      "repo": "depth-anything/Video-Depth-Anything-Small", "profile": "gpu",
      "license": "Apache-2.0", "wired": False, "media": "video",
      "notes": "Temporally consistent video depth."},
-    {"id": "moge2", "pass": "depth+normal", "name": "MoGe-2 ViT-S (metric depth+normal)",
-     "repo": "Ruicheng/moge-2-vits-normal", "profile": "gpu",
-     "license": "MIT", "wired": True, "media": "image",
-     "notes": "Metric geometry; optional moge package."},
+    {"id": "moge2", "pass": "depth+normal", "name": "MoGe-2 ViT-L (metric depth+normal)",
+     "repo": "Ruicheng/moge-2-vitl-normal", "profile": "gpu",
+     "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+     "wired": False, "media": "image",
+     "notes": "Metric geometry; backend stub only (not in the Generate "
+              "pipeline), optional moge package. Weights are "
+              "non-commercial per microsoft/MoGe and the HF card - "
+              "the code being MIT does not cover the weights. "
+              "Verified 2026-12-12."},
     {"id": "alpha", "pass": "alpha", "name": "BiRefNet 512 (ONNX)",
      "repo": "onnx-community/BiRefNet_512x512-ONNX", "profile": "lite",
      "license": "MIT", "wired": True, "media": "video+image",
@@ -80,6 +85,57 @@ CATALOG = [
      "repo": "Yanrui95/NormalCrafter", "profile": "gpu",
      "license": "MIT (repo)", "wired": True, "media": "video",
      "notes": "Video normals, ~20GB VRAM, GPU-only."},
+    {"id": "depth-da3-base", "pass": "depth",
+     "name": "Depth Anything 3 Base",
+     "repo": "depth-anything/DA3-BASE", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False, "media": "video+image",
+     "notes": "DA3 any-view base (0.12B, depth + camera pose); the "
+              "strongest Apache-2.0 any-view checkpoint - Large/Giant "
+              "are CC-BY-NC and stay excluded. Verified 2026-12-12."},
+    {"id": "depth-da3-metric", "pass": "depth",
+     "name": "Depth Anything 3 Metric Large",
+     "repo": "depth-anything/DA3METRIC-LARGE", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False, "media": "image",
+     "notes": "Metric depth (0.35B): canonical depth x focal_px/300 "
+              "= metres, so wiring needs a focal/FOV input. Largest "
+              "Apache-2.0 DA3 checkpoint. Verified 2026-12-12."},
+    {"id": "iid-lighting", "pass": "basecolor+shading",
+     "name": "Marigold IID Lighting v1.1",
+     "repo": "prs-eth/marigold-iid-lighting-v1-1", "profile": "gpu",
+     "license": "CreativeML Open RAIL++-M", "wired": False,
+     "media": "video+image",
+     "notes": "Albedo + diffuse shading + non-diffuse residual "
+              "(I = A*S + R) - the shading companion to the wired IID "
+              "Appearance model. Verified 2026-12-12."},
+    {"id": "alpha-birefnet-hr-matting", "pass": "alpha",
+     "name": "BiRefNet HR-matting (2048)",
+     "repo": "ZhengPeng7/BiRefNet_HR-matting", "profile": "gpu",
+     "license": "MIT", "wired": False, "media": "video+image",
+     "notes": "Trained at 2048x2048 for high-resolution matting with "
+              "transparency; candidate above the wired 1024 quality "
+              "matte, needs a VRAM check before wiring. "
+              "Verified 2026-12-12."},
+    {"id": "moge3", "pass": "depth+normal",
+     "name": "MoGe-3 ViT-L (metric depth+normal)",
+     "repo": "microsoft/moge-3-vitl", "profile": "gpu",
+     "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+     "wired": False, "media": "image",
+     "notes": "Fine-detail successor to MoGe-2 (370M, sparse "
+              "refinement) but non-commercial weights and no macOS "
+              "(FlexGEMM/Triton) - listed so the licence is seen "
+              "before anyone reaches for it. Verified 2026-12-12."},
+    {"id": "normal-stablenormal", "pass": "normal",
+     "name": "StableNormal v0.1 (stable + sharp normals)",
+     "repo": "Stable-X/stable-normal-v0-1", "profile": "gpu",
+     "license": "Apache-2.0; Stable Diffusion 2 base "
+                "CreativeML Open RAIL++-M",
+     "wired": False, "media": "video+image",
+     "notes": "Deterministic coarse-to-fine diffusion normals "
+              "(SIGGRAPH Asia 2024), sharper than Marigold in the "
+              "paper's benchmarks; needs its own pipeline package "
+              "(trust_remote_code) so it stays unwired until "
+              "benchmarked on a user clip. Repo + Apache-2.0 badge "
+              "verified 2026-12-13; SD2 base keeps RAIL restrictions."},
 ]
 
 PROFILE_MODELS = {
@@ -95,6 +151,35 @@ def catalog_entry(model_id):
         if entry["id"] == model_id:
             return entry
     return None
+
+
+def commercial_use(entry):
+    """Commercial-use class of a catalog entry's *weights*.
+
+    "yes" (permissive), "restricted" (usable with use restrictions,
+    e.g. Open RAIL), "non-commercial", or "unknown" (no licence
+    stated - silence is not permission). Derived from the licence
+    string the catalog carries, which must describe the weights -
+    MoGe-2 was listed as plain "MIT" (its code licence) while its
+    weights are CC-BY-NC-SA-4.0, so a wired entry must never land
+    in the non-commercial class (pinned by tests).
+    """
+    lic = str(entry.get("license") or "").strip().lower()
+    if not lic or lic in ("other", "unknown", "none"):
+        # No stated licence is not permission: discovery cards for
+        # repos like MatAnyone carry no licence tag at all while
+        # their weights are non-commercial, so never read silence
+        # as commercial-safe.
+        return "unknown"
+    squashed = lic.replace(" ", "-")
+    if any(marker in squashed for marker in (
+            "non-commercial", "noncommercial", "cc-by-nc",
+            "research-only", "research-use-only", "s-lab",
+            "apple-machine-learning-research", "academic-only")):
+        return "non-commercial"
+    if "rail" in lic:
+        return "restricted"
+    return "yes"
 
 
 def hf_cache_dir():
@@ -457,6 +542,7 @@ def library():
     out = []
     for entry in CATALOG:
         item = dict(entry)
+        item["commercial"] = commercial_use(entry)
         item.update(model_state(entry["repo"]))
         out.append(item)
     return out
@@ -859,16 +945,18 @@ def discover(query, limit=20, timeout=20):
         except ValueError:
             continue  # not an installable repo id; never offer it
         tags = item.get("tags")
+        licence = next((t.split(":", 1)[1] for t in tags
+                        if isinstance(t, str)
+                        and t.startswith("license:")), None) \
+            if isinstance(tags, list) else None
         out.append({
             "repo": repo,
             "downloads": _count(item.get("downloads")),
             "likes": _count(item.get("likes")),
             "pipeline_tag": item.get("pipeline_tag")
             if isinstance(item.get("pipeline_tag"), str) else None,
-            "license": next((t.split(":", 1)[1] for t in tags
-                             if isinstance(t, str)
-                             and t.startswith("license:")), None)
-            if isinstance(tags, list) else None,
+            "license": licence,
+            "commercial": commercial_use({"license": licence}),
             "gated": bool(item.get("gated")),
             "installed": is_installed(repo),
             "in_library": repo in known,

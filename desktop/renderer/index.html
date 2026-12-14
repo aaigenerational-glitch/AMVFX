@@ -38,7 +38,7 @@
       <div class="hero">
         <canvas id="hero-canvas"></canvas>
         <img id="hero-media" alt="" hidden>
-        <video id="hero-video" autoplay muted loop playsinline hidden></video>
+        <video id="hero-video" muted loop playsinline hidden></video>
         <svg class="hero-art" viewBox="0 0 900 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
           <defs>
             <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
@@ -118,20 +118,20 @@
             <img id="gen-overlay" alt="" hidden>
             <div class="player-empty" id="gen-empty">Pick a clip to preview it here</div>
           </div>
-          <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0">
+          <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0" aria-label="Seek">
           <div class="player-controls">
             <button id="gen-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
             <button id="gen-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
             <button id="gen-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
             <span class="player-time" id="gen-time">0:00.00 / 0:00.00 · frame 0</span>
-            <select id="gen-speed" title="Playback speed">
+            <select id="gen-speed" title="Playback speed" aria-label="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
               <option value="1" selected>1×</option><option value="1.5">1.5×</option>
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="gen-loop" checked> Loop</label>
-            <button id="gen-mute" title="Mute (M)" aria-label="Mute or unmute">🔊</button>
-            <button id="gen-full" title="Fullscreen (F)" aria-label="Fullscreen">⛶</button>
+            <button id="gen-mute" title="Mute (M)" aria-label="Mute or unmute" aria-pressed="false">🔊</button>
+            <button id="gen-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
         <label>Profile</label>
@@ -236,20 +236,20 @@
               aria-label="Key light position — drag, or focus and use arrow keys">☀</button>
             <div class="player-empty" id="rel-empty">Pick a clip to preview it here</div>
           </div>
-          <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0">
+          <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0" aria-label="Seek">
           <div class="player-controls">
             <button id="rel-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
             <button id="rel-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
             <button id="rel-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
             <span class="player-time" id="rel-time">0:00.00 / 0:00.00 · frame 0</span>
-            <select id="rel-speed" title="Playback speed">
+            <select id="rel-speed" title="Playback speed" aria-label="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
               <option value="1" selected>1×</option><option value="1.5">1.5×</option>
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="rel-loop" checked> Loop</label>
-            <button id="rel-mute" title="Mute (M)" aria-label="Mute or unmute">🔊</button>
-            <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen">⛶</button>
+            <button id="rel-mute" title="Mute (M)" aria-label="Mute or unmute" aria-pressed="false">🔊</button>
+            <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
         <label class="check"><input type="checkbox" id="rel-live" checked>
@@ -455,13 +455,16 @@
           <button class="primary" id="update-check">Check now</button>
           <button id="update-apply">Update now</button>
           <button id="open-installer">Open installer GUI</button>
+          <button id="sync-extensions">Sync host extensions</button>
         </div>
         <label class="check"><input type="checkbox" id="upd-auto"> Auto-update</label>
         <label>Check every (hours)
           <input type="number" id="upd-interval" min="1" max="720" value="24"></label>
         <label>Countdown before auto-update (seconds)
           <input type="number" id="upd-countdown" min="0" max="3600" value="60"></label>
-        <p class="hint">Updates replace the app and its extensions only.
+        <p class="hint">Updates replace the app and sync the copies
+          inside After Effects, Blender and DaVinci Resolve to the
+          same version — everything moves together.
           Your models, venv, settings, custom presets and outputs are
           preserved. A model is removed only when a release replaces or
           retires it — and you are notified first.</p>

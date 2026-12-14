@@ -37,6 +37,33 @@
     // Comp name for a built pass comp: "AMVFX_<source-stem>", e.g.
     // source "shot01.mp4" -> "AMVFX_shot01". (Was "AMVFX_" + the first
     // imported layer's name, which produced "AMVFX_AMVFX_source".)
+    // Effective playback rate of a job manifest: exports.fps
+    // (v0.185.0+), else the request fingerprint's export_fps
+    // (pre-v0.185.0 jobs recorded the SOURCE rate in manifest.fps
+    // while encoding pass movies at the export rate), else
+    // manifest.fps. 0 = unknown. Mirrors amvfxManifestFps in the
+    // CEP host and pipeline.manifest_fps.
+    function amvfxManifestFps(manifest) {
+        if (!manifest) return 0;
+        var fps = parseFloat((manifest.exports || {}).fps);
+        if (fps > 0) return fps;
+        fps = parseFloat((manifest.request || {}).export_fps);
+        if (fps > 0) return fps;
+        fps = parseFloat(manifest.fps);
+        return fps > 0 ? fps : 0;
+    }
+    function amvfxReadManifest(jobDir) {
+        try {
+            var f = new File(jobDir + "/manifest.json");
+            if (!f.exists) return null;
+            f.encoding = "UTF-8";
+            if (!f.open("r")) return null;
+            var text = f.read(); f.close();
+            return (typeof JSON !== "undefined" && JSON.parse)
+                ? JSON.parse(text) : eval("(" + text + ")");
+        } catch (e) { return null; }
+    }
+
     function amvfxCompName(fileName) {
         var base = String(fileName || "").replace(/\.[^\.]+$/, "");
         base = base.replace(/[^\w\- ]+/g, "_").replace(/^\s+|\s+$/g, "");
@@ -206,6 +233,12 @@ function amvfxSafeJobName(stem) {
             app.beginUndoGroup("AMVFX: import passes");
             var proj = app.project;
             var first = null, layers = [];
+            // The manifest rate is truth: AE conforms image
+            // sequences to a default fps (often 30) and this panel
+            // used to build the comp at that default, silently
+            // retiming every sequence job.
+            var manifest = amvfxReadManifest(out.fsName);
+            var jobFps = amvfxManifestFps(manifest);
             function importPass(name) {
                 // Output Module modes: png/jpg/tif sequence OR
                 // mp4/mov/webm/mkv per-pass movie (was PNG/.mp4 only).
@@ -236,6 +269,10 @@ function amvfxSafeJobName(stem) {
                     io.sequence = true;
                 var item = proj.importFile(io);
                 item.name = "AMVFX_" + name;
+                if (seq && jobFps > 0 && item.mainSource) {
+                    try { item.mainSource.conformFrameRate = jobFps; }
+                    catch (e) {}
+                }
                 return item;
             }
             var i, item;
@@ -253,6 +290,12 @@ function amvfxSafeJobName(stem) {
                     if (exrs.length > 1) ioE.sequence = true;
                     var exrItem = proj.importFile(ioE);
                     exrItem.name = "AMVFX_multilayer_EXR";
+                    if (exrs.length > 1 && jobFps > 0 &&
+                            exrItem.mainSource) {
+                        try {
+                            exrItem.mainSource.conformFrameRate = jobFps;
+                        } catch (e) {}
+                    }
                 }
             }
             if (!first) {
@@ -261,14 +304,19 @@ function amvfxSafeJobName(stem) {
                 return;
             }
             var srcFile = new File(srcPath.text);
+            var compFps = jobFps || first.frameRate || 30;
+            var compDur = Math.max(first.duration || 0, 0);
+            if (manifest && manifest.frames > 0)
+                compDur = Math.max(compDur, manifest.frames / compFps);
             var comp = proj.items.addComp(amvfxCompName(srcFile.name),
                 first.width, first.height, first.pixelAspect,
-                Math.max(first.duration, 1), first.frameRate || 30);
+                Math.max(compDur, 1 / compFps), compFps);
             // source at the bottom, remaining passes stacked above it
             for (i = layers.length - 1; i >= 0; i--)
                 comp.layers.add(layers[i]);
             status.text = "Comp built: " + comp.name + " (" +
-                          layers.length + " pass layers)";
+                          layers.length + " pass layers @ " +
+                          compFps + " fps)";
             app.endUndoGroup();
         };
 

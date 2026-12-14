@@ -57,7 +57,7 @@
       <button class="primary big" id="install">Install / Update now</button>
       <button id="check">Check for updates</button>
     </div>
-    <p class="hint" id="status"></p>
+    <p class="hint" id="status" role="status" aria-live="polite"></p>
   </div>
 </div>
 <script>
@@ -157,10 +157,17 @@ $("install").addEventListener("click", async () => {
       log("⚠ Could not save the auto-update preference: " +
           ((saved && saved.error) || "no reply from the engine"));
     if (!info.update_available) {
+      // App current does not mean host copies are: apply still
+      // syncs AE/Blender/Resolve copies to this version.
+      log(`App already on v${info.current}; syncing host ` +
+          "extension copies to the same version…");
+      const r = await api("POST", "/api/update/apply",
+                          { update_extensions: updateExtensions });
+      (r.extension_sync || []).forEach((e) =>
+        log(`${e.name}: ${e.status}` +
+            (e.detail ? ` — ${e.detail}` : "")));
       progress(100);
-      log(`Already on the latest version (v${info.current}). ` +
-          "Extensions and data left exactly as they are.");
-      $("status").textContent = "Up to date — nothing removed. " +
+      $("status").textContent = "Up to date; extensions synced. " +
         `Auto-update ${autoUpdate ? "on" : "off"}.`;
       return;
     }
@@ -172,6 +179,9 @@ $("install").addEventListener("click", async () => {
       log(`Installed v${r.version}. Restart AMVFX to use it.` +
           (r.extensions_updated === false
             ? " Host extensions were left as installed." : ""));
+      (r.extension_sync || []).forEach((e) =>
+        log(`${e.name}: ${e.status}` +
+            (e.detail ? ` — ${e.detail}` : "")));
       $("status").textContent =
         "Done. Your customization, presets and models carried over. " +
         `Auto-update ${autoUpdate ? "on" : "off"}.`;

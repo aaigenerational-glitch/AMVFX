@@ -44,21 +44,39 @@ function startApi() {
       ["-m", "amvfx.desktop_api", "--port", "0"],
       { cwd: APP_DIR,
         env: { ...process.env, AMVFX_API_TOKEN: apiToken } });
-    let buf = "";
+    let buf = "", errTail = "";
     apiProc.stdout.on("data", (chunk) => {
       buf += chunk.toString();
       if (buf.length > 65536) buf = buf.slice(-4096);
       const m = buf.match(/AMVFX_API_PORT=(\d+)/);
       if (m) { apiPort = Number(m[1]); settle(resolve, apiPort); }
     });
-    apiProc.stderr.on("data", (c) => console.error("[amvfx-api]", c.toString()));
+    apiProc.stderr.on("data", (c) => {
+      console.error("[amvfx-api]", c.toString());
+      // Keep the last lines: if the engine dies before announcing
+      // its port, they are the only clue the error dialog can show.
+      errTail = (errTail + c.toString()).slice(-2000);
+    });
+    // A missing/unrunnable Python emits 'error', not 'exit': with no
+    // handler that was an uncaught main-process exception and the
+    // start promise only settled on the 30s timeout.
+    apiProc.on("error", (e) => {
+      apiPort = null; apiProc = null;
+      settle(reject, new Error("could not launch the AMVFX engine (" +
+        pythonCmd() + "): " + e.message));
+    });
     apiProc.on("exit", (code) => {
       const wasUp = !!apiPort;
       apiPort = null; apiProc = null;
-      if (!wasUp) settle(reject, new Error("AMVFX engine exited: " + code));
+      if (!wasUp) settle(reject, new Error(
+        "AMVFX engine exited (code " + code + ")" +
+        (errTail.trim() ? ":\n" + errTail.trim() : "")));
     });
-    const timer = setTimeout(() =>
-      settle(reject, new Error("engine timeout")), 30000);
+    const timer = setTimeout(() => {
+      if (apiProc) apiProc.kill();  // never leave a hung engine behind
+      settle(reject, new Error("AMVFX engine did not start within " +
+        "30 seconds" + (errTail.trim() ? ":\n" + errTail.trim() : "")));
+    }, 30000);
   });
 }
 
@@ -157,9 +175,14 @@ ipcMain.handle("api-token", () => apiToken);
 ipcMain.handle("pick-file", async () => {
   const r = await dialog.showOpenDialog(mainWindow, {
     properties: ["openFile"],
+    // Every type preview/Generate accept must be pickable here:
+    // m4v/avi/bmp/tif/tiff were accepted by the renderer and
+    // preflight but hidden by this filter, so Browse… could
+    // never select them (only drag-drop / typing the path could).
     filters: [{ name: "Clips & images",
-      extensions: ["mp4", "mov", "mkv", "webm", "png", "jpg", "jpeg",
-                   "gif", "webp"] }],
+      extensions: ["mp4", "mov", "mkv", "webm", "m4v", "avi",
+                   "png", "jpg", "jpeg", "gif", "webp", "bmp",
+                   "tif", "tiff"] }],
   });
   return r.canceled ? "" : r.filePaths[0];
 });
@@ -208,16 +231,30 @@ if (!app.requestSingleInstanceLock()) {
       mainWindow.focus();
     }
   });
-  app.whenReady().then(async () => {
-    await startApi();
+  // Engine-start failure must be visible with the fix: an unhandled
+  // rejection here opened no window at all, so a broken venv/Python
+  // looked like AMVFX simply not launching.
+  async function boot() {
+    try {
+      await startApi();
+    } catch (e) {
+      dialog.showErrorBox("AMVFX engine could not start",
+        e.message + "\n\nFix: run the AMVFX installer again " +
+        "(Install / Update) to repair the app and its Python " +
+        "environment — your models, settings and custom presets " +
+        "are preserved. If it still fails, the message above is " +
+        "the engine's own error.");
+      app.quit();
+      return;
+    }
     createWindow();
     scheduleAutoUpdate();
-    app.on("activate", async () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        await startApi();  // window-all-closed killed it (macOS)
-        createWindow();
-        scheduleAutoUpdate();
-      }
+  }
+  app.whenReady().then(() => {
+    boot();
+    app.on("activate", () => {
+      // window-all-closed killed the engine (macOS): boot restarts it
+      if (BrowserWindow.getAllWindows().length === 0) boot();
     });
   });
 }

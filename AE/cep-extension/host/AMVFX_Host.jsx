@@ -130,11 +130,26 @@ function amvfxReadManifest(jobDir) {
         return amvfxParse(text);
     } catch (e) { return null; }
 }
+function amvfxManifestFps(manifest) {
+    /* Effective playback rate of a job: exports.fps (v0.185.0+),
+     * else the request fingerprint's export_fps (pre-v0.185.0 jobs
+     * recorded the SOURCE rate in manifest.fps while encoding pass
+     * movies at the export rate), else manifest.fps. 0 = unknown. */
+    if (!manifest) return 0;
+    var exports_ = manifest.exports || {};
+    var fps = parseFloat(exports_.fps);
+    if (fps > 0) return fps;
+    var request = manifest.request || {};
+    fps = parseFloat(request.export_fps);
+    if (fps > 0) return fps;
+    fps = parseFloat(manifest.fps);
+    return fps > 0 ? fps : 0;
+}
 function amvfxConformFps(item, manifest) {
     /* AE conforms image sequences to a default fps (often 30),
-     * silently retiming a 24 fps job; the manifest fps is truth. */
+     * silently retiming a 24 fps job; the manifest rate is truth. */
     try {
-        var fps = manifest && parseFloat(manifest.fps);
+        var fps = amvfxManifestFps(manifest);
         if (fps > 0 && item.mainSource)
             item.mainSource.conformFrameRate = fps;
     } catch (e) {}
@@ -219,8 +234,7 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
             " (looked for source/ alpha/ depth/ … image sequences, " +
             "per-pass movies .mp4/.mov/.webm/.mkv and exr/). " +
             "Generate passes first.");
-    var fps = (manifest && parseFloat(manifest.fps) > 0)
-        ? parseFloat(manifest.fps) : (first.frameRate || 30);
+    var fps = amvfxManifestFps(manifest) || (first.frameRate || 30);
     var duration = Math.max(first.duration || 0, 0);
     if (manifest && manifest.frames > 0)
         duration = Math.max(duration, manifest.frames / fps);

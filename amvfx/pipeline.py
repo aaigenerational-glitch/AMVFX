@@ -250,6 +250,33 @@ def _is_finite_number(value):
     return isinstance(value, float) and math.isfinite(value)
 
 
+def manifest_fps(manifest, default=24.0):
+    """Effective playback fps of a job manifest, sanitised.
+
+    The manifest ``fps`` is the rate the job's frames play at --
+    the Export FPS when one was set, else the source rate -- and
+    every consumer (AE comp/conform, relight encode, desktop
+    player) must use that rate, not the source's. Jobs written
+    before v0.185.0 recorded the SOURCE rate in ``fps`` while
+    encoding pass movies at the export rate, so for those the
+    effective rate is recovered from ``exports.fps`` (new) or the
+    request fingerprint's ``export_fps`` (pre-fix jobs; 0 meant
+    source, so it falls through to ``fps``). NaN/inf/bool/absurd
+    values are skipped, never trusted.
+    """
+    if not isinstance(manifest, dict):
+        return default
+    exports = manifest.get("exports")
+    exports = exports if isinstance(exports, dict) else {}
+    request = manifest.get("request")
+    request = request if isinstance(request, dict) else {}
+    for candidate in (exports.get("fps"), request.get("export_fps"),
+                      manifest.get("fps")):
+        if _is_finite_number(candidate) and candidate > 0:
+            return min(float(candidate), 240.0)
+    return default
+
+
 def normalise_frames(frames):
     """Validate/normalise generate() input to float32 RGB in [0, 1].
 
@@ -718,6 +745,43 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     if resume and collision_policy == "overwrite":
         cached, reason = check_resume(out_dir, fingerprint)
         if cached is not None:
+            # Pre-v0.185.0 jobs recorded the source fps in the
+            # manifest while encoding at the export rate. The pass
+            # files are correct, so repair the manifest in place
+            # instead of re-burning the model generate for one
+            # metadata number; consumers also fall back via
+            # manifest_fps() if this write fails.
+            wanted_fps = fingerprint.get("export_fps")
+            if (_is_finite_number(wanted_fps) and wanted_fps > 0
+                    and cached.get("fps") != wanted_fps):
+                repaired = dict(cached)
+                repaired.setdefault("source_fps", cached.get("fps"))
+                repaired["fps"] = float(wanted_fps)
+                exports = dict(repaired.get("exports") or {})
+                exports["fps"] = float(wanted_fps)
+                exports["export_fps"] = float(wanted_fps)
+                repaired["exports"] = exports
+                try:
+                    fd, tmp_path = tempfile.mkstemp(
+                        dir=out_dir, prefix=".manifest_", suffix=".tmp")
+                    try:
+                        with os.fdopen(fd, "w") as f:
+                            json.dump(repaired, f, indent=2)
+                        os.replace(tmp_path, os.path.join(
+                            out_dir, "manifest.json"))
+                    except BaseException:
+                        if os.path.exists(tmp_path):
+                            os.unlink(tmp_path)
+                        raise
+                    cached = repaired
+                    reason += (f"; manifest fps repaired "
+                               f"{cached.get('source_fps')} -> "
+                               f"{float(wanted_fps):g} (pre-v0.185.0 "
+                               "job recorded the source rate)")
+                except OSError:
+                    reason += ("; manifest fps could not be repaired "
+                               "on disk (readers still use the export "
+                               "rate)")
             if progress:
                 try:
                     progress(f"Resume: {reason} — skipping generate",
@@ -783,6 +847,20 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 progress(f"Warning: {warning}", 0.05)
             except TypeError:
                 progress(f"Warning: {warning}")
+    # The job's playback rate: Export FPS when set, else source.
+    # Pass movies encode at it, the manifest records it as fps, and
+    # AE/relight/player time the job by it -- before v0.185.0 the
+    # manifest kept the source rate, so a 24 -> 12 export imported
+    # and relit at 24 (half the duration, drifting out of sync).
+    effective_fps = float(export_fps) if export_fps else float(fps)
+    if progress and effective_fps != float(fps):
+        note = (f"Export FPS: passes play at {effective_fps:g} fps "
+                f"(source {float(fps):g} fps) — manifest, AE import, "
+                "relight and player all use the export rate")
+        try:
+            progress(note, 0.05)
+        except TypeError:
+            progress(note)
     per_frame, provenance = generate(frames, profile=profile, passes=chosen,
                                      alpha_quality=alpha_quality,
                                      marigold_steps=marigold_steps,
@@ -877,7 +955,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     out_name = f"{pname}.{video_container}"
                     ok = io_utils.encode_video(
                         pdir, os.path.join(staging, out_name),
-                        export_fps or fps, video_container, video_codec,
+                        effective_fps, video_container, video_codec,
                         video_crf)
                     if ok:
                         video_files.append(out_name)
@@ -949,7 +1027,10 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "input": os.path.basename(input_path),
         "kind": "video" if is_video else "image",
         "frames": len(frames),
-        "fps": fps,
+        # fps = effective playback rate (export rate when set);
+        # source_fps keeps provenance. Consumers time by fps.
+        "fps": effective_fps,
+        "source_fps": float(fps),
         "input_decode": decode_info,
         "warnings": decode_warnings,
         "resolution": [int(frames[0].shape[1]), int(frames[0].shape[0])],
@@ -988,6 +1069,11 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     "video_files": video_files,
                     "video_container": video_container,
                     "video_codec": video_codec, "video_crf": video_crf,
+                    # Effective playback rate + the requested export
+                    # rate (0 = source), so importers never have to
+                    # guess which rate the frames play at.
+                    "fps": effective_fps,
+                    "export_fps": float(export_fps or 0),
                     # Actual movie size (h264/h265 pad odd frames).
                     "video_resolution": (
                         io_utils.video_resolution(

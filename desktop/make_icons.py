@@ -115,6 +115,15 @@ def draw_icon_small(size=256):
     return img.resize((size, size), Image.LANCZOS)
 
 
+def _save_atomic(img, path, **kwargs):
+    """Write via a temp sibling + replace: an interrupted generation
+    (update, power loss) must not leave a half-written icon that the
+    next launch mistakes for a finished one."""
+    tmp = path + ".tmp"
+    img.save(tmp, **kwargs)
+    os.replace(tmp, path)
+
+
 def make_icons():
     from PIL import Image
     os.makedirs(ASSETS, exist_ok=True)
@@ -124,21 +133,23 @@ def make_icons():
     for name, size in [("icon.png", 1024), ("icon-512.png", 512),
                        ("icon-256.png", 256), ("icon-128.png", 128)]:
         path = os.path.join(ASSETS, name)
-        master.resize((size, size), Image.LANCZOS).save(path)
+        _save_atomic(master.resize((size, size), Image.LANCZOS),
+                     path, format="PNG")
         paths[name] = path
     # Multi-size ICO: simplified mark at small sizes, full art above.
     small = [draw_icon_small(s) for s in (16, 24, 32, 48)]
     large = [master.resize((s, s), Image.LANCZOS)
              for s in (64, 128, 256)]
     ico = os.path.join(ASSETS, "icon.ico")
-    large[-1].save(ico, format="ICO", append_images=small + large[:-1])
+    _save_atomic(large[-1], ico, format="ICO",
+                 append_images=small + large[:-1])
     paths["icon.ico"] = ico
     fav_ico = os.path.join(RENDERER, "favicon.ico")
-    small[3].save(fav_ico, format="ICO",
-                  append_images=[small[0], small[2]])
+    _save_atomic(small[3], fav_ico, format="ICO",
+                 append_images=[small[0], small[2]])
     paths["favicon.ico"] = fav_ico
     fav_png = os.path.join(RENDERER, "favicon.png")
-    draw_icon_small(64).save(fav_png)
+    _save_atomic(draw_icon_small(64), fav_png, format="PNG")
     paths["favicon.png"] = fav_png
     return paths
 
@@ -146,6 +157,12 @@ def make_icons():
 _EXPECTED = (("icon.png", b"\x89PNG"), ("icon-512.png", b"\x89PNG"),
              ("icon-256.png", b"\x89PNG"), ("icon-128.png", b"\x89PNG"),
              ("icon.ico", b"\x00\x00\x01\x00"))
+# Exact pixel sizes / ICO entries a complete set must carry.
+_EXPECTED_PNG = (("icon.png", 1024), ("icon-512.png", 512),
+                 ("icon-256.png", 256), ("icon-128.png", 128))
+_EXPECTED_ICO_SIZES = {(16, 16), (24, 24), (32, 32), (48, 48),
+                       (64, 64), (128, 128), (256, 256)}
+_EXPECTED_FAVICON_SIZES = {(16, 16), (32, 32), (48, 48)}
 
 
 def _icons_complete():
@@ -176,6 +193,36 @@ def _icons_complete():
                 return False
         except OSError:
             return False
+    # Magic bytes + a size floor are not integrity: a half-written PNG
+    # (interrupted generation) keeps both and passed as "complete",
+    # so the broken icon was never repaired. Decode-verify every file
+    # and pin the exact sizes when Pillow is available (it is wherever
+    # generation could run; without it the magic check above stands).
+    try:
+        from PIL import Image
+    except Exception:
+        return True
+    try:
+        for name, size in _EXPECTED_PNG:
+            with Image.open(os.path.join(ASSETS, name)) as img:
+                img.verify()
+            with Image.open(os.path.join(ASSETS, name)) as img:
+                if img.size != (size, size):
+                    return False
+        with Image.open(os.path.join(RENDERER, "favicon.png")) as img:
+            img.verify()
+        with Image.open(os.path.join(RENDERER, "favicon.png")) as img:
+            if img.size != (64, 64):
+                return False
+        with Image.open(os.path.join(ASSETS, "icon.ico")) as img:
+            if not _EXPECTED_ICO_SIZES <= set(img.info.get("sizes", ())):
+                return False
+        with Image.open(os.path.join(RENDERER, "favicon.ico")) as img:
+            if not _EXPECTED_FAVICON_SIZES <= set(
+                    img.info.get("sizes", ())):
+                return False
+    except Exception:
+        return False
     return True
 
 

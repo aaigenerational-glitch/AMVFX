@@ -113,3 +113,66 @@ def test_discover_bad_limit_is_400_not_500():
     code, payload = desktop_api.handle(
         "GET", "/api/models/discover?q=depth&limit=lots")
     assert code == 400 and "bad limit" in payload["error"]
+
+
+def test_catalog_licence_truth_and_commercial_classes():
+    ids = [e["id"] for e in ml.CATALOG]
+    repos = [e["repo"] for e in ml.CATALOG]
+    assert len(ids) == len(set(ids)) and len(repos) == len(set(repos))
+    for entry in ml.CATALOG:
+        ml.validate_repo_id(entry["repo"])
+        assert entry["license"] and entry["notes"] and entry["media"]
+        # A model the pipeline actually runs must never carry
+        # non-commercial weights (MoGe-2 was listed MIT/wired while
+        # its weights are CC-BY-NC-SA-4.0 and nothing calls it).
+        if entry["wired"]:
+            assert ml.commercial_use(entry) != "non-commercial", entry["id"]
+    moge = ml.catalog_entry("moge2")
+    assert moge["wired"] is False
+    assert "CC-BY-NC-SA" in moge["license"]
+    assert ml.commercial_use(moge) == "non-commercial"
+    # Catalog repo must be the checkpoint the backend stub loads,
+    # or Install downloads a model nothing ever opens.
+    from amvfx.backends import MoGeBackend
+    import inspect
+    default = inspect.signature(MoGeBackend.__init__).parameters[
+        "model_id"].default
+    assert moge["repo"] == default
+    assert ml.commercial_use(ml.catalog_entry("depth")) == "yes"
+    assert ml.commercial_use(ml.catalog_entry("iid")) == "restricted"
+    assert ml.commercial_use(ml.catalog_entry("depth-da3-metric")) == "yes"
+    assert ml.commercial_use(ml.catalog_entry("moge3")) == "non-commercial"
+
+
+def test_commercial_use_never_reads_silence_or_research_only_as_yes():
+    # Discovery repos often carry no licence tag (MatAnyone) or a
+    # research-only one (CHORD, Depth Pro); every spelling of
+    # non-commercial must classify as such, never "yes".
+    for licence in (None, "", "other", "unknown"):
+        assert ml.commercial_use({"license": licence}) == "unknown"
+    for licence in ("CC BY-NC 4.0", "cc-by-nc-sa-4.0",
+                    "Ubisoft Machine Learning License (Research-Only)",
+                    "NTU S-Lab License 1.0 (non-commercial)",
+                    "Apple Machine Learning Research Model",
+                    "FLUX.1 [dev] Non-Commercial License",
+                    "noncommercial research"):
+        assert ml.commercial_use({"license": licence}) == \
+            "non-commercial", licence
+    assert ml.commercial_use({"license": "apache-2.0"}) == "yes"
+    assert ml.commercial_use(
+        {"license": "CreativeML Open RAIL++-M"}) == "restricted"
+    stable = ml.catalog_entry("normal-stablenormal")
+    assert stable["wired"] is False
+    assert ml.commercial_use(stable) == "restricted"
+
+
+def test_discover_reports_commercial_class(monkeypatch):
+    _fake_hf(monkeypatch, [
+        {"id": "a/nc", "downloads": 3, "tags": ["license:cc-by-nc-4.0"]},
+        {"id": "a/silent", "downloads": 2, "tags": []},
+        {"id": "a/free", "downloads": 1, "tags": ["license:mit"]},
+    ])
+    by_repo = {r["repo"]: r for r in ml.discover("alpha")}
+    assert by_repo["a/nc"]["commercial"] == "non-commercial"
+    assert by_repo["a/silent"]["commercial"] == "unknown"
+    assert by_repo["a/free"]["commercial"] == "yes"

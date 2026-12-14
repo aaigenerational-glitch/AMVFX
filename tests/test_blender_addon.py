@@ -35,6 +35,13 @@ import bpy  # noqa: E402
 
 import amvfx_blender_export as addon  # noqa: E402
 
+def _fcurves(datablock):
+    """F-curves via the add-on's slotted-action helper (Blender 5.0
+    removed action.fcurves; this script must run there too)."""
+    return [fc for _c, fc in addon._action_fcurve_bags(
+        getattr(datablock, "animation_data", None))]
+
+
 addon.register()
 scene = bpy.context.scene
 props = scene.amvfx
@@ -131,7 +138,11 @@ assert bgs[0].frame_method == "FIT", bgs[0].frame_method
 assert bgs[0].depth == "BACK", bgs[0].depth
 # camera sits on +Z looking at the plate, far enough to frame it
 import math
-assert cam.location.z > 1.0 / math.tan(cam.data.angle / 2.0), cam.location
+# distance frames the plate HEIGHT: vertical half-angle derives from
+# angle_x + aspect (angle alone is horizontal for landscape plates)
+_exp = 1.1 / (math.tan(cam.data.angle_x / 2.0)
+              * rend.resolution_y / rend.resolution_x)
+assert abs(cam.location.z - _exp) < 1e-4, (cam.location.z, _exp)
 
 # ---- ground plane (v0.5.0) ---------------------------------------------
 res = bpy.ops.amvfx.add_ground_plane()
@@ -340,7 +351,7 @@ assert curve.use_path is True
 assert curve.path_duration == 48
 # keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
 fc = None
-for f in curve.animation_data.action.fcurves:
+for f in _fcurves(curve):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve"
@@ -354,7 +365,7 @@ assert len([c for c in cam.constraints
             if c.type == "FOLLOW_PATH"]) == 1
 assert len([c for c in cam.constraints
             if c.type == "LOCKED_TRACK"]) == 1
-assert len([f for f in curve.animation_data.action.fcurves
+assert len([f for f in _fcurves(curve)
             if f.data_path == "eval_time"]) == 1
 # a missing path is refused, not half-applied; rebuild and re-animate
 # so the saved file is complete
@@ -516,7 +527,7 @@ assert subj_curve.use_path is True
 assert subj_curve.path_duration == 48
 # keyframed evaluation time: 0 at frame 1, 48 at frame 48, LINEAR
 fc = None
-for f in subj_curve.animation_data.action.fcurves:
+for f in _fcurves(subj_curve):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on subject path"
@@ -537,7 +548,7 @@ res = bpy.ops.amvfx.animate_subject_on_path()
 assert "FINISHED" in res, res
 assert len([c for c in marker.constraints
             if c.type == "FOLLOW_PATH"]) == 1
-assert len([f for f in subj_curve.animation_data.action.fcurves
+assert len([f for f in _fcurves(subj_curve)
             if f.data_path == "eval_time"]) == 1
 # a missing path is refused, not half-applied; rebuild and re-animate
 # so the saved file is complete
@@ -571,7 +582,7 @@ new_curve = bpy.data.objects["AMVFX_MotionPath"].data
 assert new_curve.use_path is True
 assert new_curve.path_duration == 48
 fc = None
-for f in new_curve.animation_data.action.fcurves:
+for f in _fcurves(new_curve):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "camera move lost on motion-path rebuild"
@@ -595,7 +606,7 @@ new_subj = bpy.data.objects["AMVFX_SubjectPath"].data
 assert new_subj.use_path is True
 assert new_subj.path_duration == 48
 fc = None
-for f in new_subj.animation_data.action.fcurves:
+for f in _fcurves(new_subj):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "subject move lost on subject-path rebuild"
@@ -663,7 +674,7 @@ for o, p in zip(empties, pts):
 assert arc.data.use_path is True
 assert arc.data.path_duration == 48
 fc = None
-for f in arc.data.animation_data.action.fcurves:
+for f in _fcurves(arc.data):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on light arc"
@@ -680,7 +691,7 @@ assert len([c for c in light.constraints
 # the arc curve is rebuilt on re-run, so re-fetch it (the old object
 # was deleted with the old curve)
 arc = bpy.data.objects["AMVFX_LightPath"]
-assert len([f for f in arc.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_LightArc_")]) == 6
@@ -824,7 +835,7 @@ for o, p in zip(empties, pts):
 assert arc.data.use_path is True
 assert arc.data.path_duration == 48
 fc = None
-for f in arc.data.animation_data.action.fcurves:
+for f in _fcurves(arc.data):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on fill arc"
@@ -841,7 +852,7 @@ assert len([c for c in fill.constraints
 # the arc curve is rebuilt on re-run, so re-fetch it (the old object
 # was deleted with the old curve)
 arc = bpy.data.objects["AMVFX_FillPath"]
-assert len([f for f in arc.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_FillArc_")]) == 6
@@ -996,7 +1007,7 @@ for o, p in zip(empties, pts):
 assert arc.data.use_path is True
 assert arc.data.path_duration == 48
 fc = None
-for f in arc.data.animation_data.action.fcurves:
+for f in _fcurves(arc.data):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on rim arc"
@@ -1013,7 +1024,7 @@ assert len([c for c in rim.constraints
 # the arc curve is rebuilt on re-run, so re-fetch it (the old object
 # was deleted with the old curve)
 arc = bpy.data.objects["AMVFX_RimPath"]
-assert len([f for f in arc.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_RimArc_")]) == 6
@@ -1175,7 +1186,7 @@ for o, p in zip(empties, pts):
 assert arc.data.use_path is True
 assert arc.data.path_duration == 48
 fc = None
-for f in arc.data.animation_data.action.fcurves:
+for f in _fcurves(arc.data):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on background arc"
@@ -1192,7 +1203,7 @@ assert len([c for c in bg.constraints
 # the arc curve is rebuilt on re-run, so re-fetch it (the old object
 # was deleted with the old curve)
 arc = bpy.data.objects["AMVFX_BgPath"]
-assert len([f for f in arc.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_BgArc_")]) == 6
@@ -1522,7 +1533,7 @@ for o, p in zip(empties2, pts2):
 assert arc2.data.use_path is True
 assert arc2.data.path_duration == 48
 fc2 = None
-for f in arc2.data.animation_data.action.fcurves:
+for f in _fcurves(arc2.data):
     if f.data_path == "eval_time":
         fc2 = f
 assert fc2 is not None, "no eval_time F-curve on second-wash arc"
@@ -1539,7 +1550,7 @@ assert len([c for c in bg2.constraints
 # the arc curve is rebuilt on re-run, so re-fetch it (the old object
 # was deleted with the old curve)
 arc2 = bpy.data.objects["AMVFX_Bg2Path"]
-assert len([f for f in arc2.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc2.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_Bg2Arc_")]) == 6
@@ -1863,7 +1874,7 @@ for o, p in zip(empties, pts):
 assert arc.data.use_path is True
 assert arc.data.path_duration == 48
 fc = None
-for f in arc.data.animation_data.action.fcurves:
+for f in _fcurves(arc.data):
     if f.data_path == "eval_time":
         fc = f
 assert fc is not None, "no eval_time F-curve on lamp arc"
@@ -1876,7 +1887,7 @@ assert "FINISHED" in res, res
 assert len([c for c in lamp.constraints
             if c.type == "FOLLOW_PATH"]) == 1
 arc = bpy.data.objects["AMVFX_PracticalPath"]
-assert len([f for f in arc.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_PracticalArc_")]) == 6
@@ -2106,7 +2117,7 @@ for o, p in zip(empties2, pts2):
 assert arc2.data.use_path is True
 assert arc2.data.path_duration == 48
 fc2 = None
-for f in arc2.data.animation_data.action.fcurves:
+for f in _fcurves(arc2.data):
     if f.data_path == "eval_time":
         fc2 = f
 assert fc2 is not None, "no eval_time F-curve on second lamp arc"
@@ -2119,7 +2130,7 @@ assert "FINISHED" in res, res
 assert len([c for c in lamp2.constraints
             if c.type == "FOLLOW_PATH"]) == 1
 arc2 = bpy.data.objects["AMVFX_Practical2Path"]
-assert len([f for f in arc2.data.animation_data.action.fcurves
+assert len([f for f in _fcurves(arc2.data)
             if f.data_path == "eval_time"]) == 1
 assert len([o for o in bpy.data.objects
             if o.name.startswith("AMVFX_Practical2Arc_")]) == 6

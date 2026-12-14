@@ -13,6 +13,7 @@ after generating passes with AMVFX. It builds:
 This mirrors the role of Beeble's PBR loader for Blender.
 """
 import os
+import re
 import sys
 
 import bpy
@@ -72,14 +73,34 @@ def build_compositor(job):
     exr_dir = os.path.join(job, "exr")
     if not os.path.isdir(exr_dir):
         return None
-    files = sorted(f for f in os.listdir(exr_dir) if f.endswith(".exr"))
+    files = sorted((f for f in os.listdir(exr_dir)
+                    if f.endswith(".exr")),
+                   key=lambda f: [int(t) if t.isdigit() else t
+                                  for t in re.split(r"(\d+)", f)])
     if not files:
         return None
     scene = bpy.context.scene
-    scene.use_nodes = True
-    nt = scene.node_tree
+    # Blender 5.0 removed scene.use_nodes/scene.node_tree.
+    nt = getattr(scene, "compositing_node_group", None)
+    if nt is None and hasattr(scene, "compositing_node_group"):
+        nt = bpy.data.node_groups.new("AMVFX Compositor",
+                                      "CompositorNodeTree")
+        scene.compositing_node_group = nt
+    if nt is None:
+        scene.use_nodes = True
+        nt = scene.node_tree
     node = nt.nodes.new("CompositorNodeImage")
     node.image = bpy.data.images.load(os.path.join(exr_dir, files[0]))
+    if len(files) > 1:
+        node.image.source = "SEQUENCE"
+        node.frame_duration = len(files)
+        stem = os.path.splitext(files[0])[0]
+        digits = stem[len(stem.rstrip("0123456789")):]
+        if digits:
+            try:
+                node.frame_offset = int(digits) - 1
+            except Exception:
+                pass
     node.label = "AMVFX Passes (multi-layer EXR)"
     return node
 

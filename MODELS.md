@@ -22,7 +22,7 @@ recording exactly which model (or derivation) produced each pass.
 
 | Model | What it would add | License notes |
 |---|---|---|
-| MoGe-2 (`Ruicheng/moge-2-vitl-normal`, microsoft/MoGe) | Metric depth + model normals in one fast ViT pass; backend stub included (`MoGeBackend`) | MIT ✅ |
+| MoGe-2 (`Ruicheng/moge-2-vitl-normal`, microsoft/MoGe) | Metric depth + model normals in one fast ViT pass; backend stub included (`MoGeBackend`, not wired into Generate) | ⚠️ Code MIT, **weights CC-BY-NC-SA-4.0 — non-commercial only** (official microsoft/MoGe licence section + HF card, verified 2026-12-12; earlier revisions of this file wrongly said MIT) |
 | NVIDIA Cosmos DiffusionRenderer (`nv-tlabs/cosmos-transfer1-diffusion-renderer`) | Single unified video G-buffer model (basecolor, normal, depth, roughness, metallic) + forward relighting — the closest open analogue to SwitchLight | Code Apache-2.0; weights NVIDIA Open Model License; needs ~27–48 GB VRAM for video |
 | Video Depth Anything / DepthCrafter | Temporally consistent video depth (replaces per-frame depth + clip-wide normalization) | Check per-checkpoint license |
 | NormalCrafter | Temporally consistent video normals | Check license |
@@ -32,6 +32,16 @@ recording exactly which model (or derivation) produced each pass.
 | Lotus Depth/Normal D v1.1 (`jingheya/lotus-*-d-v1-1`) | Diffusion dense depth + aligned normals, in Models library (not wired) | Apache-2.0 ✅ verified 2026-12-10 |
 | BEN2 Base (`PramaLLC/BEN2`) | Confidence-guided hair matting, in Models library (not wired) | MIT (base) ✅ verified 2026-12-10; BEN3 skipped (DINOv3-derived weights) |
 | BRIA RMBG-2.0 | Strong alpha model | ❌ CC-BY-NC for open weights — **not used** |
+| Depth Anything 3 Base / Metric Large (`depth-anything/DA3-BASE`, `DA3METRIC-LARGE`) | Strongest Apache-2.0 DA3 checkpoints: any-view depth+pose (Base, 0.12B) and metric depth (Metric Large, 0.35B, metres = canonical x focal_px/300), in Models library (not wired) | Apache-2.0 ✅ verified 2026-12-12 (official repo table + HF cards agree; DA3-LARGE-1.1's HF card conflicts with the repo table, so it stays excluded) |
+| Marigold IID Lighting v1.1 (`prs-eth/marigold-iid-lighting-v1-1`) | Albedo + diffuse shading + non-diffuse residual, in Models library (not wired) | CreativeML Open RAIL++-M ⚠️ verified 2026-12-12 |
+| BiRefNet HR-matting (`ZhengPeng7/BiRefNet_HR-matting`) | 2048x2048-trained matting, candidate above the wired 1024 quality matte, in Models library (not wired) | MIT ✅ verified 2026-12-12 |
+| MoGe-3 ViT-L (`microsoft/moge-3-vitl`) | Fine-detail metric depth+normal successor to MoGe-2, in Models library (not wired) | ⚠️ Weights CC-BY-NC-SA-4.0 non-commercial; no macOS (FlexGEMM/Triton). Verified 2026-12-12 |
+| DSINE (surface normals) | Sharp intrinsics-aware normals | ❌ Imperial College licence, non-commercial research only — **not used** (verified 2026-12-12) |
+| StableNormal v0.1 (`Stable-X/stable-normal-v0-1`) | Deterministic coarse-to-fine diffusion normals (SIGGRAPH Asia 2024), in Models library (not wired - needs its pipeline package + a benchmark on a user clip before it can displace Marigold/NormalCrafter) | Apache-2.0 (official repo badge) with Stable Diffusion 2 base under CreativeML Open RAIL++-M restrictions. Repo verified 2026-12-13 |
+| Ubisoft CHORD (`Ubisoft/ubisoft-laforge-chord`) | Single-texture PBR estimation (basecolor/normal/height/roughness/metalness) | ❌ Ubisoft Machine Learning License, research-only, gated checkpoint; texture input, not video - **not used** (verified 2026-12-13) |
+| Apple Depth Pro / Depth Pro 2 (`apple/DepthPro`) | Sharp metric depth (+ focal) | ❌ Apple Machine Learning Research Model licence, non-commercial research only - **not used** (verified 2026-12-13) |
+| Lotus-2 (depth+normal) | FLUX-based geometric dense prediction, SOTA affine depth in its paper | ⚠️ No official licence-verified weights repo found 2026-12-13 (only third-party uploads; FLUX [dev] base is non-commercial) - **not listed** until the authors publish weights + terms |
+| DepthCrafter (`tencent/DepthCrafter`) | Temporally consistent video depth | ❌ Tencent licence, academic/research only (built on Stable Video Diffusion non-commercial terms) — **not used** (verified 2026-12-12); Video Depth Anything Small (Apache-2.0) remains the video-depth candidate |
 
 ## Why two profiles?
 

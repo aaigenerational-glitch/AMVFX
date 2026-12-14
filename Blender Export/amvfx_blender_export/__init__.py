@@ -83,7 +83,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 44, 0),
+    "version": (0, 190, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -702,19 +702,129 @@ def _dimmer_envelope_at_frame(frame, start, fade_in, hold, fade_out,
     return keys[-1][1]
 
 
-def _master_dimmer_fcurves(scene):
-    """Every F-curve driving master_dimmer (legacy + slotted actions)."""
-    action = getattr(getattr(scene, "animation_data", None),
-                     "action", None)
+
+def _action_fcurve_bags(anim_data):
+    """[(fcurves_collection, fcurve)] for an AnimData, any Blender.
+
+    Blender 4.4 slotted actions moved F-curves into per-slot
+    channelbags on layer strips (``strip.channelbag(slot)`` is a
+    METHOD, ``strip.channelbags`` the collection); the legacy
+    ``action.fcurves`` proxy was removed in 5.0, so reading it
+    crashes every Animate button on current Blender. Legacy
+    (<4.4, no layers) still reads ``action.fcurves``. The owning
+    collection is returned so callers can remove curves from the
+    bag that actually holds them. Never double-counts: when layers
+    exist the legacy proxy (same curves on 4.4/4.5) is not read.
+    """
+    action = getattr(anim_data, "action", None)
     if action is None:
         return []
-    fcurves = list(getattr(action, "fcurves", []) or [])
-    for layer in getattr(action, "layers", []) or []:
-        for strip in getattr(layer, "strips", []) or []:
-            channelbag = getattr(strip, "channelbag", None)
-            if channelbag is not None:
-                fcurves += list(channelbag.fcurves)
-    return [fc for fc in fcurves
+    layers = getattr(action, "layers", None)
+    bags = []
+    if layers:
+        slot = getattr(anim_data, "action_slot", None)
+        if slot is None:
+            slots = getattr(action, "slots", None)
+            slot = slots[0] if slots else None
+        for layer in layers:
+            for strip in getattr(layer, "strips", None) or []:
+                channelbags = getattr(strip, "channelbags", None)
+                if channelbags:
+                    bags.extend(channelbags)
+                    continue
+                channelbag = getattr(strip, "channelbag", None)
+                if callable(channelbag):
+                    if slot is not None:
+                        try:
+                            bag = channelbag(slot)
+                        except Exception:
+                            bag = None
+                        if bag is not None:
+                            bags.append(bag)
+                elif channelbag is not None:
+                    bags.append(channelbag)
+    if not bags:
+        legacy = getattr(action, "fcurves", None)
+        if legacy is not None:
+            bags = [type("B", (), {"fcurves": legacy})()]
+    out, seen = [], set()
+    for bag in bags:
+        coll = getattr(bag, "fcurves", None)
+        if coll is None:
+            continue
+        for fc in coll:
+            if id(fc) not in seen:
+                seen.add(id(fc))
+                out.append((coll, fc))
+    return out
+
+
+def _set_eval_time_linear(curve_data):
+    """LINEAR interpolation on a path curve's eval_time keys."""
+    for _coll, fc in _action_fcurve_bags(
+            getattr(curve_data, "animation_data", None)):
+        if fc.data_path == "eval_time":
+            for kp in fc.keyframe_points:
+                kp.interpolation = "LINEAR"
+
+
+def _sequence_frame_offset(image):
+    """ImageUser frame_offset so scene frame 1 shows the FIRST file.
+
+    Blender assumes sequences start at frame 1 (offset 0); AMVFX
+    writes frame_0000..., so without offset -1 the first frame is
+    never shown, every pass shifts +1 against movie/audio, and the
+    last scene frame requests a nonexistent file. Offset is
+    (first file number - 1); movies/single images get 0.
+    """
+    if getattr(image, "source", None) != "SEQUENCE":
+        return 0
+    stem = os.path.splitext(
+        os.path.basename(getattr(image, "filepath", "") or ""))[0]
+    digits = ""
+    for ch in reversed(stem):
+        if ch.isdigit():
+            digits = ch + digits
+        else:
+            break
+    return int(digits) - 1 if digits else 0
+
+
+def _apply_image_user(image_user, image, frame_count):
+    """Duration/start/offset/refresh for a sequence or movie user."""
+    image_user.frame_duration = max(1, frame_count)
+    try:
+        image_user.frame_start = 1
+    except Exception:
+        pass
+    try:
+        image_user.frame_offset = _sequence_frame_offset(image)
+    except Exception:
+        pass
+    image_user.use_auto_refresh = True
+
+
+def _camera_distance(angle_x, width, height):
+    """Distance framing the 2-unit-tall plate (+10% margin).
+
+    ``cam_data.angle`` follows sensor_fit=AUTO: for a landscape
+    plate it is the HORIZONTAL fov, so treating it as vertical
+    cropped the plate to ~62% of its height. Derive the vertical
+    half-angle from angle_x and the plate aspect instead.
+    """
+    import math
+    if not width or not height:
+        return 3.0
+    tan_half_y = math.tan(angle_x / 2.0) * (height / float(width))
+    if tan_half_y <= 0:
+        return 3.0
+    return 1.1 / tan_half_y
+
+
+def _master_dimmer_fcurves(scene):
+    """Every F-curve driving master_dimmer (legacy + slotted actions)."""
+    return [fc for _coll, fc in _action_fcurve_bags(
+                getattr(scene, "animation_data", None))
             if fc.data_path.endswith("master_dimmer")]
 
 
@@ -1478,8 +1588,7 @@ def build_group(job, frame_count, props, manifest=None):
         node.name = "AMVFX_" + pass_name
         node.location = (-820, y)
         if img.source in ("SEQUENCE", "MOVIE"):
-            node.image_user.frame_duration = max(1, frame_count)
-            node.image_user.use_auto_refresh = True
+            _apply_image_user(node.image_user, img, frame_count)
         links.new(texcoord.outputs["Generated"], node.inputs["Vector"])
         tex_nodes[pass_name] = node
         y -= 260
@@ -1685,8 +1794,8 @@ def build_camera(context):
             break
     if img is None:
         return None, "No source plate found in the job folder."
-    if img.source in ("SEQUENCE", "MOVIE") and frame_count > 1:
-        img.frame_duration = frame_count
+    # (frame duration/offset live on each image USER, set below on
+    # the background image — the Image datablock has neither.)
     if not img.size[0] or not img.size[1]:
         return None, "Source plate has no size - cannot match a camera."
     width, height = img.size[0], img.size[1]
@@ -1701,6 +1810,9 @@ def build_camera(context):
     bg = cam_data.background_images.new()
     bg.image = img
     bg.frame_method = "FIT"
+    if img.source in ("SEQUENCE", "MOVIE") and \
+            getattr(bg, "image_user", None) is not None:
+        _apply_image_user(bg.image_user, img, frame_count)
     bg.alpha = 1.0
     bg.depth = "BACK"
 
@@ -1724,8 +1836,7 @@ def build_camera(context):
 
     # frame the plate plane (2 units tall, centred on the origin):
     # distance so the plane height fits the vertical FOV, +10% margin
-    angle = cam_data.angle  # vertical field of view, radians
-    dist = 1.1 / math.tan(angle / 2.0)
+    dist = _camera_distance(cam_data.angle_x, width, height)
     obj.location = (0.0, 0.0, dist)
     obj.rotation_euler = (0.0, 0.0, 0.0)  # looks down -Z, at the plate
     cam_data.clip_end = max(100.0, dist * 10.0)
@@ -1923,8 +2034,8 @@ def build_depth_layers(context):
             nt.links.new(texcoord.outputs["Generated"],
                          tex_node.inputs["Vector"])
             if tex_node.image.source in ("SEQUENCE", "MOVIE"):
-                tex_node.image_user.frame_duration = max(1, frame_count)
-                tex_node.image_user.use_auto_refresh = True
+                _apply_image_user(tex_node.image_user,
+                                  tex_node.image, frame_count)
         mask = _layer_band_mask(nt, depth_node, lo, hi, feather)
         mask.location = (-150, -200)
         bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
@@ -2738,12 +2849,10 @@ def build_motion_path(context):
 def _clear_path_keyframes(curve_data):
     """Remove earlier AMVFX Evaluation Time keyframes from a path curve
     (re-run reuse: the new keys replace them, they are not stacked)."""
-    anim = curve_data.animation_data
-    if anim is None or anim.action is None:
-        return
-    for fc in list(anim.action.fcurves):
+    for coll, fc in _action_fcurve_bags(
+            getattr(curve_data, "animation_data", None)):
         if fc.data_path == "eval_time":
-            anim.action.fcurves.remove(fc)
+            coll.remove(fc)
 
 
 def _key_path_animation(curve_data, frames, start):
@@ -2766,12 +2875,7 @@ def _key_path_animation(curve_data, frames, start):
     curve_data.keyframe_insert(data_path="eval_time", frame=start)
     curve_data.eval_time = float(frames)
     curve_data.keyframe_insert(data_path="eval_time", frame=end)
-    anim = curve_data.animation_data
-    if anim is not None and anim.action is not None:
-        for fc in anim.action.fcurves:
-            if fc.data_path == "eval_time":
-                for kp in fc.keyframe_points:
-                    kp.interpolation = "LINEAR"
+    _set_eval_time_linear(curve_data)
 
 
 def build_animate_camera(context):
@@ -2852,12 +2956,7 @@ def build_animate_camera(context):
     curve_data.keyframe_insert(data_path="eval_time", frame=start)
     curve_data.eval_time = float(frames)
     curve_data.keyframe_insert(data_path="eval_time", frame=end)
-    anim = curve_data.animation_data
-    if anim is not None and anim.action is not None:
-        for fc in anim.action.fcurves:
-            if fc.data_path == "eval_time":
-                for kp in fc.keyframe_points:
-                    kp.interpolation = "LINEAR"
+    _set_eval_time_linear(curve_data)
 
     label = {"DOLLY_IN": "dolly-in", "ARC": "arc",
              "TRUCK": "truck"}.get(props.path_type, props.path_type)
@@ -3095,12 +3194,7 @@ def build_animate_subject(context):
     curve_data.keyframe_insert(data_path="eval_time", frame=start)
     curve_data.eval_time = float(frames)
     curve_data.keyframe_insert(data_path="eval_time", frame=end)
-    anim = curve_data.animation_data
-    if anim is not None and anim.action is not None:
-        for fc in anim.action.fcurves:
-            if fc.data_path == "eval_time":
-                for kp in fc.keyframe_points:
-                    kp.interpolation = "LINEAR"
+    _set_eval_time_linear(curve_data)
 
     label = {"WALK": "walk", "RISE": "rise",
              "CIRCLE": "circle"}.get(props.subject_path_type,
@@ -5219,18 +5313,32 @@ class AMVFX_OT_compositor(Operator):
         exr_dir = os.path.join(job, "exr")
         files = []
         if os.path.isdir(exr_dir):
-            files = sorted(f for f in os.listdir(exr_dir)
-                           if f.lower().endswith(".exr"))
+            files = sorted((f for f in os.listdir(exr_dir)
+                            if f.lower().endswith(".exr")),
+                           key=_natural_key)
         if not files:
             self.report({"ERROR"}, "No EXR sequence in <job>/exr.")
             return {"CANCELLED"}
         scene = context.scene
-        scene.use_nodes = True
-        node = scene.node_tree.nodes.new("CompositorNodeImage")
+        # Blender 5.0 removed scene.use_nodes/scene.node_tree; the
+        # compositor is a node-group datablock now.
+        tree = getattr(scene, "compositing_node_group", None)
+        if tree is None and hasattr(scene, "compositing_node_group"):
+            tree = bpy.data.node_groups.new(
+                "AMVFX Compositor", "CompositorNodeTree")
+            scene.compositing_node_group = tree
+        if tree is None:
+            scene.use_nodes = True
+            tree = scene.node_tree
+        node = tree.nodes.new("CompositorNodeImage")
         node.image = bpy.data.images.load(os.path.join(exr_dir, files[0]))
         if len(files) > 1:
             node.image.source = "SEQUENCE"
             node.frame_duration = len(files)
+            try:
+                node.frame_offset = _sequence_frame_offset(node.image)
+            except Exception:
+                pass
         node.label = "AMVFX Passes (multi-layer EXR)"
         self.report({"INFO"}, f"EXR sequence added ({len(files)} frames).")
         return {"FINISHED"}

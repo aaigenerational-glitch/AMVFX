@@ -433,7 +433,7 @@ def test_renderer_escaping_and_robustness():
     main = open(os.path.join(root, "desktop/main.js")).read()
     assert "requestSingleInstanceLock" in main
     assert "second-instance" in main
-    assert "await startApi();  // window-all-closed" in main
+    assert "window-all-closed killed the engine" in main
 
 
 def test_api_non_dict_body_and_progress_clamp(user_dir):

@@ -10,7 +10,8 @@ Lite profile (ONNX, CPU-friendly, no torch):
 GPU profile (torch + diffusers, also runs slowly on CPU):
   - Albedo/Roughness/Metallic : prs-eth/marigold-iid-appearance-v1-1
   - Normal (model)            : prs-eth/marigold-normals-v1-1
-  - Geometry alt (depth+normal, metric): Ruicheng/moge-2-vitl-normal (MIT),
+  - Geometry alt (depth+normal, metric): Ruicheng/moge-2-vitl-normal
+             (code MIT, weights CC-BY-NC-SA-4.0 non-commercial),
              requires the optional `moge` package from microsoft/MoGe.
 """
 import numpy as np
@@ -320,7 +321,11 @@ class NormalCrafterBackend:
 
 
 class MoGeBackend:
-    """Optional geometry backend: metric depth + normals from MoGe-2 (MIT).
+    """Optional geometry backend: metric depth + normals from MoGe-2.
+
+    Code is MIT but the weights are CC-BY-NC-SA-4.0 (non-commercial
+    only) per microsoft/MoGe - do not wire this into a commercial
+    default path.
 
     Requires `pip install git+https://github.com/microsoft/MoGe.git`.
     """

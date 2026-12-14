@@ -45,7 +45,16 @@ def hex_to_rgb(value):
     if isinstance(value, (list, tuple)):
         if len(value) != 3:
             raise ValueError(f"colour needs 3 channels, got {value!r}")
-        out = tuple(float(c) for c in value)
+        try:
+            out = tuple(float(c) for c in value)
+        except OverflowError:
+            # Huge JSON int channel: clip by sign like any other
+            # out-of-range channel instead of crashing.
+            out = tuple(
+                (math.inf if c > 0 else -math.inf)
+                if isinstance(c, int) and not isinstance(c, bool)
+                else float(c) for c in value)
+            return tuple(float(np.clip(c, 0.0, 1.0)) for c in out)
         if not all(math.isfinite(c) for c in out):
             raise ValueError(f"colour channels must be finite, got {value!r}")
         return tuple(float(np.clip(c, 0.0, 1.0)) for c in out)
@@ -238,6 +247,12 @@ def _finite_float(value, fallback):
         return fallback
     try:
         out = float(value)
+    except OverflowError:
+        # Huge JSON int (10**400): return signed infinity so the
+        # caller's clamp pulls it to the renderable bound and records
+        # the adjustment, instead of a raw OverflowError escaping
+        # past the desktop API's clean-400 handler.
+        return math.inf if value > 0 else -math.inf
     except (TypeError, ValueError):
         return fallback
     return out if math.isfinite(out) else fallback
@@ -291,6 +306,9 @@ def _clean_setting(key, value, fallback, adjustments=None):
             return fallback
         try:
             return max(0, min(6, int(value)))
+        except OverflowError:
+            # int(inf) / int(huge float): clamp by sign.
+            return 6 if value > 0 else 0
         except (TypeError, ValueError):
             return fallback
     if key in ("ambient_color", "fog_color"):
@@ -552,14 +570,20 @@ def _cast_shadow(depth, light, strength):
     if strength <= 0:
         return np.ones_like(depth)
     az, el = math.radians(light.azimuth), math.radians(light.elevation)
-    # image-space direction toward the light (y down, so elevation flips)
-    dx, dy = math.sin(az), -math.sin(el)
+    # Image-space direction toward the light (y down, so elevation
+    # flips). The x component carries cos(el) — the same projection
+    # Light.position uses: a near-overhead side light's shadow falls
+    # mostly straight down, not diagonally, and a near-frontal light
+    # casts a short shadow, not a full-length one. Normalising for
+    # direction but scaling the march length by the projection
+    # magnitude keeps both truths.
+    dx, dy = math.sin(az) * math.cos(el), -math.sin(el)
     norm = math.hypot(dx, dy)
     if norm < 0.15:  # light almost straight at camera: no cast shadow
         return np.ones_like(depth)
     dx, dy = dx / norm, dy / norm
     h, w = depth.shape
-    max_step = max(4, int(0.06 * max(h, w)))
+    max_step = max(2, int(0.06 * max(h, w) * min(1.0, norm)))
     occlusion = np.zeros_like(depth)
     for i in range(1, 9):
         step = max_step * i / 8.0
@@ -991,14 +1015,16 @@ def _manifest(job_dir):
 
 
 def job_fps(job_dir, default=24.0):
-    """Manifest fps, sanitised (NaN/inf/<=0/absurd -> default/clamp)."""
-    try:
-        fps = float(_manifest(job_dir).get("fps") or default)
-    except (TypeError, ValueError):
-        return default
-    if fps != fps or fps in (float("inf"), float("-inf")) or fps <= 0:
-        return default
-    return min(fps, 240.0)
+    """Effective job fps, sanitised (NaN/inf/<=0/absurd -> default).
+
+    The relit movie must run at the rate the pass movies/sequence
+    play at -- the Export FPS when one was set. Pre-v0.185.0
+    manifests recorded the source rate in ``fps``, so the rate is
+    recovered via pipeline.manifest_fps (exports.fps, else the
+    request fingerprint's export_fps, else fps).
+    """
+    from .pipeline import manifest_fps
+    return manifest_fps(_manifest(job_dir), default)
 
 
 def pass_frame_count(job_dir, name):

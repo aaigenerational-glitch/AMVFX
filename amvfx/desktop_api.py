@@ -555,7 +555,11 @@ def _persist_generate_settings(profile, requested_mode, om, nums):
         "video_container": om["video_container"],
         "video_codec": om["video_codec"],
         "video_crf": nums["video_crf"],
-        "export_fps": round(nums["export_fps"]),
+        # Float end to end: round() here silently turned a dialled
+        # 23.976/29.97 into 24/30 on the next launch (the field kept
+        # showing the fractional rate, masking the change), while
+        # the change-save path stored it correctly.
+        "export_fps": nums["export_fps"],
         "max_width": nums.get("max_width", 0),
     })
 
@@ -768,17 +772,30 @@ def _run_job(kind, body, progress, cancel_event=None):
         info = updater.check_for_update(APP_DIR)
         if info.get("error"):
             raise RuntimeError(info["error"])
-        if not info["update_available"]:
-            return {"updated": False, **info}
-        progress(f"Downloading v{info['latest']}…", 0.4)
         # Installer GUI opt-out only: anything but an explicit
         # False updates the host extensions as before.
         update_extensions = body.get("update_extensions") is not False
+        if not info["update_available"]:
+            # App current != host copies current. The installer GUI
+            # used to stop here, leaving AE/Blender/Resolve running
+            # install-day extensions forever (John, 2026-12-11).
+            sync_report = []
+            if update_extensions:
+                from . import host_extensions
+                progress("Syncing host extensions…", 0.8)
+                sync_report = host_extensions.sync_host_extensions(
+                    APP_DIR, log=lambda m: progress(m, 0.9))
+            return {"updated": False, **info,
+                    "extensions_updated": update_extensions,
+                    "extension_sync": sync_report}
+        progress(f"Downloading v{info['latest']}…", 0.4)
+        result = {}
         new = updater.apply_update(
             APP_DIR, log=lambda m: progress(m, 0.8),
-            skip_extensions=not update_extensions)
+            skip_extensions=not update_extensions, result=result)
         return {"updated": True, "version": new,
                 "extensions_updated": update_extensions,
+                "extension_sync": result.get("extension_sync", []),
                 "model_changes": info.get("model_changes", [])}
     if kind == "install-model":
         from . import models_library
@@ -943,18 +960,12 @@ def job_frames(job_dir, pass_name="source"):
         warning = (f"no {pass_name} sequence, per-pass movie or EXR "
                    "frames found in that folder -- pick a generated "
                    "AMVFX job folder")
-    fps = 24.0
-    try:
-        raw_fps = manifest.get("fps")
-        if isinstance(raw_fps, bool):
-            raise ValueError("bool fps")
-        raw_fps = float(raw_fps or 24.0)
-        # A corrupt manifest (NaN/inf/negative fps) must not break the
-        # player's frame timing; fall back to 24 and clamp the rest.
-        if raw_fps == raw_fps and 0 < raw_fps != float("inf"):
-            fps = min(raw_fps, 240.0)
-    except Exception:
-        pass
+    # Effective playback rate (export rate when set), recovered
+    # from the fingerprint for pre-v0.185.0 jobs whose manifest
+    # fps recorded the source rate; corrupt values fall back to 24
+    # inside manifest_fps so player timing never breaks.
+    from .pipeline import manifest_fps
+    fps = manifest_fps(manifest)
     count = len(frames)
     if kind == "exr":
         count = len(exr_frames)
@@ -1638,6 +1649,10 @@ def _handle(method, path, body=None):
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":
         return 200, _run_sync("update-apply", body)
+    if method == "POST" and path == "/api/extensions/sync":
+        from . import host_extensions
+        return 200, {"extension_sync":
+                     host_extensions.sync_host_extensions(APP_DIR)}
     return 404, {"error": f"no route {method} {path}"}
 
 
@@ -1787,6 +1802,20 @@ def main(argv=None):
         os.environ["AMVFX_API_TOKEN"] = secrets.token_urlsafe(32)
         print(f"AMVFX_API_TOKEN={os.environ['AMVFX_API_TOKEN']}",
               flush=True)
+    # App + host extensions always move together: repair any stale
+    # AE/Blender/Resolve copy on startup, in the background so a
+    # locked host folder can never delay the app opening.
+    def _startup_extension_sync():
+        try:
+            from . import host_extensions
+            host_extensions.sync_host_extensions(
+                APP_DIR, log=lambda m: print(f"[AMVFX] {m}",
+                                             flush=True))
+        except Exception as exc:  # never block startup on sync
+            print(f"[AMVFX] host extension sync skipped: {exc}",
+                  flush=True)
+    threading.Thread(target=_startup_extension_sync,
+                     daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"AMVFX_API_PORT={server.server_address[1]}", flush=True)
     try:

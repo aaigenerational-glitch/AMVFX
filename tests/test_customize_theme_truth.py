@@ -46,7 +46,7 @@ def test_cep_accent_and_background_video_motion():
     assert "bgVideo.pause()" in js
     # No unconditional autoplay when animations are off.
     assert "'<video autoplay" not in js
-    assert 'loadCustomize().animations === false ? "" : " autoplay"' in js
+    assert 'motionOff(loadCustomize()) ? "" : " autoplay"' in js
 
 
 def test_ensure_icons_repairs_missing_or_corrupt(tmp_path, monkeypatch):

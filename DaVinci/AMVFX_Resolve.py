@@ -85,6 +85,19 @@ def _sequence(job_dir, folder, ext):
             return None, len(frames), problems
     except OSError:
         return None, 0, problems
+    empty = []
+    for _n, name in frames[1:]:
+        try:
+            if os.path.getsize(os.path.join(path, name)) == 0:
+                empty.append(name)
+        except OSError:
+            empty.append(name)
+    if empty:
+        problems.append(
+            f"{folder}: {len(empty)} frame(s) empty/unreadable "
+            f"({', '.join(empty[:6])}"
+            f"{'...' if len(empty) > 6 else ''}) "
+            "— Resolve will show them blank/offline")
     numbers = [n for n, _ in frames]
     missing = [n for n in range(numbers[0], numbers[-1] + 1)
                if n not in set(numbers)]
@@ -117,6 +130,32 @@ def _movie(job_dir, name, containers=VIDEO_CONTAINERS):
                 return path
         except OSError:
             continue
+    return None
+
+
+def _manifest_fps(manifest, relight=None):
+    """Effective playback fps, mirroring amvfx.pipeline.manifest_fps
+    (exports.fps -> request.export_fps -> fps; finite, >0, capped
+    240), with the relight record's fps as a last resort. None when
+    nothing usable is recorded — never invent a rate."""
+    exports = manifest.get("exports")
+    exports = exports if isinstance(exports, dict) else {}
+    request = manifest.get("request")
+    request = request if isinstance(request, dict) else {}
+    candidates = [exports.get("fps"), request.get("export_fps"),
+                  manifest.get("fps")]
+    if isinstance(relight, dict):
+        candidates.append(relight.get("fps"))
+    for cand in candidates:
+        if isinstance(cand, bool):
+            continue
+        if isinstance(cand, int):
+            if cand > 0:
+                return float(min(cand, 240))
+        elif isinstance(cand, float) and cand == cand \
+                and cand not in (float("inf"), float("-inf")) \
+                and cand > 0:
+            return min(cand, 240.0)
     return None
 
 
@@ -273,7 +312,8 @@ def job_import_plan(job_dir):
     # Canonical pass order regardless of discovery order.
     rank = {name: i for i, name in enumerate(PASSES)}
     items.sort(key=lambda it: rank.get(it[0], len(PASSES)))
-    return {"items": items, "problems": problems}
+    return {"items": items, "problems": problems,
+            "fps": _manifest_fps(manifest, relight)}
 
 
 def job_sequences(job_dir):
@@ -283,13 +323,37 @@ def job_sequences(job_dir):
             in job_import_plan(job_dir)["items"]]
 
 
+def _pick_job_dir():
+    """Folder dialog for Workspace > Scripts launches, where neither
+    AMVFX_JOB_DIR nor argv is set. '' on cancel/unavailable."""
+    try:
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            return filedialog.askdirectory(
+                title="Pick an AMVFX job folder") or ""
+        finally:
+            root.destroy()
+    except Exception:
+        return ""
+
+
 def main(job_dir=None):
     if not job_dir:
         job_dir = os.environ.get("AMVFX_JOB_DIR", "")
     if not job_dir and len(sys.argv) > 1:
         job_dir = sys.argv[1]
     if not job_dir:
-        print("AMVFX Resolve: set AMVFX_JOB_DIR or pass a job folder.")
+        job_dir = _pick_job_dir()
+    if not job_dir:
+        print("AMVFX Resolve: no job folder picked — run again and "
+              "choose one, set AMVFX_JOB_DIR, or pass a job folder.")
         return 1
     job_dir = os.path.normpath(str(job_dir))
     if not os.path.isdir(job_dir):
@@ -316,6 +380,9 @@ def main(job_dir=None):
         for name, path, kind, frames in items:
             detail = f"{kind}, {frames} frames" if frames else kind
             print(f"  {name} ({detail}): {path}")
+        if plan.get("fps"):
+            print(f"  sequence/EXR clips would be set to "
+                  f"{plan['fps']:g} fps (manifest rate)")
         return 0
     project = resolve.GetProjectManager().GetCurrentProject()
     if project is None:
@@ -335,12 +402,57 @@ def main(job_dir=None):
         print(f"AMVFX Resolve: could not create/find bin {bin_name}")
         return 1
     pool.SetCurrentFolder(folder)
-    clips = pool.ImportMedia([path for _n, path, _k, _f in items])
+    # Re-running (e.g. after relighting) must not duplicate every
+    # pass already in the reused bin: skip items whose file is
+    # already there. Sequence clips report their first frame (or a
+    # pattern path) as File Path, so compare normalised full paths
+    # and directory+stem.
+    def _clip_keys(path):
+        norm = os.path.normpath(str(path)).lower()
+        stem, _ext = os.path.splitext(norm)
+        return {norm, stem}
+    existing_keys = set()
+    try:
+        for clip in folder.GetClipList() or []:
+            try:
+                fp = clip.GetClipProperty("File Path")
+            except Exception:
+                fp = None
+            if fp:
+                existing_keys |= _clip_keys(fp)
+    except Exception:
+        existing_keys = set()
+    todo = [it for it in items
+            if not (_clip_keys(it[1]) & existing_keys)]
+    skipped = [it for it in items if it not in todo]
+    clips = pool.ImportMedia([path for _n, path, _k, _f in todo]) \
+        if todo else []
     imported = len(clips or [])
-    print(f"AMVFX Resolve: imported {imported}/{len(items)} passes "
+    # Image sequences/EXR carry no fps metadata: set the job's
+    # effective rate (manifest/export fps) so passes do not land at
+    # Resolve's default and drift against the relit movie/timeline.
+    # Movies carry their own rate and are left alone. A refused set
+    # is named, never silently assumed.
+    fps = plan.get("fps")
+    if fps and clips:
+        for (name, _p, kind, _f), clip in zip(todo, clips):
+            if kind in ("sequence", "exr"):
+                try:
+                    ok = clip.SetClipProperty("FPS", f"{fps:g}")
+                except Exception:
+                    ok = False
+                if not ok:
+                    print(f"AMVFX Resolve: WARNING: could not set "
+                          f"{name} to {fps:g} fps — set it in Clip "
+                          "Attributes > Video Frame Rate.")
+    done = imported + len(skipped)
+    print(f"AMVFX Resolve: imported {done}/{len(items)} passes "
           f"into bin {bin_name}: "
-          + ", ".join(name for name, _p, _k, _f in items))
-    if imported != len(items):
+          + ", ".join(name for name, _p, _k, _f in items)
+          + (f" ({len(skipped)} already in bin, skipped: "
+             + ", ".join(n for n, _p, _k, _f in skipped) + ")"
+             if skipped else ""))
+    if imported != len(todo):
         print("AMVFX Resolve: WARNING: Resolve accepted fewer clips "
               "than planned — check the Media Pool for which passes "
               "are missing (unsupported codec/container?).")
