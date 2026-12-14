@@ -23,8 +23,11 @@ let apiPort = null;
 // process + the trusted local renderer (for /file media URLs).
 const apiToken = crypto.randomBytes(32).toString("hex");
 let apiProc = null;
+let apiStarting = null;
 let mainWindow = null;
+let installerWindow = null;
 let updateTimer = null;
+let updateScheduleSeq = 0;
 
 function pythonCmd() {
   const venvPy = process.platform === "win32"
@@ -36,6 +39,16 @@ function pythonCmd() {
 
 function startApi() {
   if (apiPort) return Promise.resolve(apiPort);
+  // Single-flight: boot() on app-ready and again on macOS
+  // "activate" (or a second boot while the first engine was still
+  // starting) each spawned an engine; the loser's process leaked
+  // and apiPort pointed at whichever announced last.
+  if (apiStarting) return apiStarting;
+  apiStarting = startApiOnce().finally(() => { apiStarting = null; });
+  return apiStarting;
+}
+
+function startApiOnce() {
   return new Promise((resolve, reject) => {
     let settled = false;
     const settle = (fn, v) => { if (!settled) { settled = true;
@@ -81,6 +94,9 @@ function startApi() {
 }
 
 function api(method, route, body) {
+  if (!apiPort) return Promise.reject(new Error(
+    "AMVFX engine is not running — restart AMVFX; if it keeps " +
+    "happening, run the installer (Install / Update) to repair it"));
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const req = http.request(
@@ -108,14 +124,17 @@ function api(method, route, body) {
 // ---- auto-update: scheduled checks, notify, countdown, then apply ----
 async function scheduleAutoUpdate() {
   clearTimeout(updateTimer);
+  const seq = ++updateScheduleSeq;
   let settings;
   try { settings = (await api("GET", "/api/status")).settings; }
   catch (e) { return; }
+  if (seq !== updateScheduleSeq) return; // a newer schedule owns it
   if (!settings || !settings.auto_update) return;
   const intervalMs = Math.max(1, settings.update_interval_hours) * 3600e3;
   const last = (settings.last_update_check || 0) * 1000;
   const wait = Math.max(60e3, last + intervalMs - Date.now());
   updateTimer = setTimeout(async () => {
+    if (seq !== updateScheduleSeq) return;
     const info = await api("GET", "/api/update/check").catch(() => null);
     // Patch only the timestamp: posting the whole settings object
     // read before the (slow) check would revert any preference
@@ -124,11 +143,23 @@ async function scheduleAutoUpdate() {
       { last_update_check: Math.floor(Date.now() / 1000) })
       .catch(() => {});
     if (info && info.update_available) {
+      // Re-read settings: the copy captured when the timer was
+      // armed can be hours old. Turning auto-update OFF (or
+      // changing the countdown) in the meantime must be honoured,
+      // not overridden by the stale snapshot.
+      let fresh = null;
+      try { fresh = (await api("GET", "/api/status")).settings; }
+      catch (e) { /* fall back to the armed snapshot below */ }
+      if (fresh && !fresh.auto_update) {
+        scheduleAutoUpdate();
+        return;
+      }
+      const effective = fresh || settings;
       // 0 is a real setting ("update immediately", range 0-3600);
       // `|| 60` silently turned it back into a 60s countdown.
       const countdown = Number.isFinite(
-        settings.update_countdown_seconds)
-        ? settings.update_countdown_seconds : 60;
+        effective.update_countdown_seconds)
+        ? effective.update_countdown_seconds : 60;
       const modelNote = (info.model_changes || [])
         .map((c) => `Model ${c.change}: ${c.model}`).join("\n");
       if (Notification.isSupported()) {
@@ -200,6 +231,14 @@ ipcMain.handle("save-file", async (_e, defaultName) => {
 });
 ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
 ipcMain.handle("open-installer", () => {
+  // One installer window: every click used to open another, and
+  // two installer windows could run update-apply over the same
+  // install folder at once (each with its own busy flag).
+  if (installerWindow) {
+    if (installerWindow.isMinimized()) installerWindow.restore();
+    installerWindow.focus();
+    return true;
+  }
   const win = new BrowserWindow({
     width: 880, height: 640, backgroundColor: "#0b0b14",
     title: "AMVFX Installer", autoHideMenuBar: true,
@@ -208,6 +247,8 @@ ipcMain.handle("open-installer", () => {
     webPreferences: { preload: path.join(__dirname, "preload.js"),
       contextIsolation: true, nodeIntegration: false },
   });
+  installerWindow = win;
+  win.on("closed", () => { installerWindow = null; });
   win.loadFile(path.join(__dirname, "renderer", "installer.html"));
   return true;
 });
@@ -259,6 +300,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 app.on("window-all-closed", () => {
+  clearTimeout(updateTimer);
+  updateScheduleSeq++; // an armed check must not fire into a dead engine
   if (apiProc) apiProc.kill();
   if (process.platform !== "darwin") app.quit();
 });

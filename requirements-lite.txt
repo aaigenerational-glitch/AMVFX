@@ -9,3 +9,4 @@ OpenEXR
 # (forged Host: localhost) affects <=6.31.99; fixed in 6.32.0.
 # 6.33.0 (1 Dec 2026) is the latest stable; 7.0.0.dev0 is a pre-release.
 gradio>=6.33.0
+imageio-ffmpeg

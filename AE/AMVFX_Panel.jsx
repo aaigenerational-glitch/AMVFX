@@ -85,12 +85,24 @@
         g1.orientation = "column";
         g1.alignChildren = ["fill", "top"];
         g1.add("statictext", undefined, "AMVFX install folder:");
-        var amvfxDir = g1.add("edittext", undefined,
-            isWin ? "C:\\AMVFX" : "~/AMVFX");
+        // Installer default on Windows is %LOCALAPPDATA%\AMVFX
+        // (was C:\AMVFX, where nothing is installed by default, so
+        // Generate failed until the folder was corrected by hand).
+        var defaultDir = "~/AMVFX";
+        if (isWin) {
+            var localAppData = $.getenv("LOCALAPPDATA");
+            defaultDir = localAppData ? localAppData + "\\AMVFX"
+                                      : "C:\\AMVFX";
+        }
+        var amvfxDir = g1.add("edittext", undefined, defaultDir);
         amvfxDir.characters = 42;
         var gPy = pal.add("group");
         gPy.add("statictext", undefined, "Python:");
-        var pyCmd = gPy.add("edittext", undefined, isWin ? "py" : "python3");
+        // The install's own venv python (deps live there); a bare
+        // "py"/"python3" usually lacks them and failed generically.
+        var pyCmd = gPy.add("edittext", undefined,
+            defaultDir + (isWin ? "\\.venv\\Scripts\\python.exe"
+                                : "/.venv/bin/python"));
         pyCmd.characters = 12;
 
         var g2 = pal.add("group");
@@ -109,6 +121,11 @@
         // Frame range from the selected layer's in/out points; -1/-1
         // means "whole file" (set by "Use Selected Clip" below).
         var selRange = {start: -1, end: -1};
+        srcPath.onChange = function () {
+            // Hand-editing the path kept the timeline layer's
+            // frame range and trimmed the new file to it.
+            selRange = {start: -1, end: -1};
+        };
         var btnSel = pal.add("button", undefined,
             "Use Selected Clip (timeline selection)");
         btnSel.onClick = function () {
@@ -196,10 +213,25 @@ function amvfxSafeJobName(stem) {
 
         btnGen.onClick = function () {
             if (!srcPath.text) { alert("Pick a source file first."); return; }
+            if (!(new File(srcPath.text)).exists) {
+                alert("Source file not found: " + srcPath.text +
+                      " -- pick an existing clip.");
+                return;
+            }
             var chosen = [];
             for (var i = 0; i < PASSES.length; i++)
                 if (checks[PASSES[i]].value) chosen.push(PASSES[i]);
+            if (!chosen.length) {
+                alert("Choose at least one pass to generate.");
+                return;
+            }
             var out = outFolder();
+            // A manifest from a PREVIOUS run must not certify this
+            // one: generation could fail (wrong folder/python) and
+            // the panel still said Done over the stale job.
+            var priorManifest = new File(out.fsName + "/manifest.json");
+            var priorStamp = priorManifest.exists
+                ? priorManifest.modified.getTime() : 0;
             var cmd;
             var cd = 'cd /d ' + q(amvfxDir.text);
             var run = q(pyCmd.text) + ' -m amvfx ' + q(srcPath.text) +
@@ -216,9 +248,11 @@ function amvfxSafeJobName(stem) {
             pal.update();
             system.callSystem(cmd);
             var manifest = new File(out.fsName + "/manifest.json");
-            if (manifest.exists) status.text = "Done: " + out.fsName;
+            if (manifest.exists &&
+                    manifest.modified.getTime() > priorStamp)
+                status.text = "Done: " + out.fsName;
             else {
-                status.text = "Generation failed - no manifest.json.";
+                status.text = "Generation failed - no new manifest.json.";
                 alert("AMVFX generation failed: no manifest.json in " +
                       out.fsName + ". Check the AMVFX install folder (" +
                       amvfxDir.text + ") and Python (" + pyCmd.text +

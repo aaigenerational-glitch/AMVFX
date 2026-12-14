@@ -83,7 +83,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 191, 0),
+    "version": (0, 195, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "

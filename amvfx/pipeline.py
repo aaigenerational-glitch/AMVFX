@@ -9,14 +9,17 @@ it, or that it was deterministically derived from other passes.
 """
 import json
 import math
+import re
 import time
 import os
 import shutil
 import tempfile
+import threading
 
 import numpy as np
 
-from . import devices, geometry, io_utils, naming, output_module
+from . import (__version__ as APP_VERSION, devices, geometry,
+               io_utils, naming, output_module, speed as speed_mod)
 
 class CancelledError(RuntimeError):
     """A generate/run was cancelled cooperatively (per-frame check).
@@ -45,7 +48,7 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                         key_smoothness, max_frames, max_width, start_frame,
                         end_frame, output_mode, exr_companion, image_format,
                         video_container, video_codec, video_crf,
-                        export_fps, device):
+                        export_fps, device, speed_settings=None):
     """Everything that decides a job's output, for resume matching.
 
     The manifest used to record only the input's basename, so two
@@ -54,6 +57,16 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
     model generate (and desktop re-checked model installs) even when
     a complete job already sat in the folder. Size + mtime identify
     the input file without hashing a multi-GB clip.
+
+    Only settings that can affect the chosen mode/passes/profile
+    are recorded (the rest canonicalise to None): video_crf in
+    sequence mode, key_* without a chroma alpha, marigold_steps on
+    lite, alpha_quality/alpha_size without a BiRefNet alpha,
+    depth_size for a gpu normal-only job (Marigold normals, no
+    Depth Anything stage), trim on a still, the speed-profile name
+    when the effective sizes are the same, and so on used to bust
+    the resume cache and re-burn an identical job. Passes are
+    sorted: pass order is presentation, not output.
     """
     try:
         st = os.stat(input_path)
@@ -62,22 +75,113 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
     except OSError:
         identity = {"name": os.path.basename(str(input_path)),
                     "size": None, "mtime_ns": None}
-    return {"input": identity, "profile": profile,
-            "passes": list(passes), "alpha_quality": bool(alpha_quality),
-            "marigold_steps": marigold_steps,
-            "normal_format": normal_format,
-            "normal_backend": normal_backend,
-            "alpha_backend": alpha_backend, "key_color": key_color,
-            "key_similarity": key_similarity,
-            "key_smoothness": key_smoothness,
-            "max_frames": max_frames, "max_width": max_width,
-            "start_frame": start_frame, "end_frame": end_frame,
-            "output_mode": output_mode,
-            "exr_companion": bool(exr_companion),
-            "image_format": image_format,
-            "video_container": video_container,
-            "video_codec": video_codec, "video_crf": video_crf,
-            "export_fps": export_fps, "device": device}
+    chosen = sorted(set(passes or []))
+    chosen_set = set(chosen)
+    mode = str(output_mode).lower() if output_mode else None
+    codec = str(video_codec).lower() if video_codec else None
+    is_video = output_module.is_video_input(input_path)
+    has_alpha = "alpha" in chosen_set
+    chroma = has_alpha and alpha_backend == "chroma"
+    birefnet = has_alpha and alpha_backend != "chroma"
+    has_normal = "normal" in chosen_set
+    # Marigold runs only on gpu, for intrinsics or normals. A
+    # NormalCrafter job still generates Marigold/lite normals first
+    # (they are the fallback for frames it does not replace), so
+    # those settings stay relevant there.
+    marigold = profile == "gpu" and bool(
+        chosen_set & {"basecolor", "roughness", "metallic",
+                      "specular", "normal"})
+    # Depth Anything runs for depth/ao, and for lite normals
+    # (derived from depth) -- never for a gpu normal-only job.
+    depth_stage = bool(chosen_set & {"depth", "ao"}) or (
+        has_normal and profile != "gpu")
+    model_stage = depth_stage or birefnet or marigold
+    video = mode == "video"
+    # CRF/preset decide nothing for ProRes (fixed profile) and
+    # nothing at all outside video mode.
+    crf_matters = video and codec != "prores"
+    speed_in = speed_settings or {}
+    speed = {
+        "alpha_size": speed_in.get("alpha_size") if birefnet else None,
+        "depth_size": speed_in.get("depth_size") if depth_stage else None,
+        "marigold_steps": (speed_in.get("marigold_steps")
+                           if marigold else None),
+        "encode_preset": (speed_in.get("encode_preset")
+                          if crf_matters else None),
+        # The profile name itself decides nothing once the
+        # effective per-pass sizes above are recorded.
+        "speed_profile": None,
+        "alpha_quality": (bool(speed_in.get("alpha_quality"))
+                          if birefnet and "alpha_quality" in speed_in
+                          else None),
+    }
+    return {"input": identity,
+            # Profile only changes output via Marigold passes; a
+            # lite/gpu source/depth/alpha job is the same job.
+            "profile": "gpu" if marigold else "lite",
+            "passes": chosen,
+            "alpha_quality": (bool(alpha_quality)
+                              if birefnet else None),
+            "marigold_steps": marigold_steps if marigold else None,
+            "normal_format": normal_format if has_normal else None,
+            "normal_backend": normal_backend if has_normal else None,
+            "alpha_backend": alpha_backend if has_alpha else None,
+            "key_color": key_color if chroma else None,
+            "key_similarity": key_similarity if chroma else None,
+            "key_smoothness": key_smoothness if chroma else None,
+            "max_frames": max_frames if is_video else None,
+            "max_width": max_width,
+            "start_frame": start_frame if is_video else None,
+            "end_frame": end_frame if is_video else None,
+            "output_mode": mode,
+            "exr_companion": (bool(exr_companion)
+                              if mode != "exr" else False),
+            "image_format": image_format if mode == "sequence" else None,
+            "video_container": video_container if video else None,
+            "video_codec": codec if video else None,
+            "video_crf": video_crf if crf_matters else None,
+            "export_fps": export_fps,
+            "device": device if model_stage else None,
+            "speed": speed}
+
+
+def _sequence_frame_dims(path):
+    """(width, height) of a sequence frame, or None if corrupt.
+
+    EXR dimensions come from the header dataWindow; raster frames
+    are actually decoded (a truncated PNG with a valid header is
+    still corrupt). Without OpenEXR an EXR frame can only be
+    magic-number checked: (-1, -1) means "looks like EXR,
+    dimensions unverifiable" and the caller skips the dimension
+    comparison for it."""
+    if str(path).lower().endswith(".exr"):
+        try:
+            import OpenEXR
+            f = OpenEXR.InputFile(path)
+            try:
+                dw = f.header()["dataWindow"]
+                return (dw.max.x - dw.min.x + 1,
+                        dw.max.y - dw.min.y + 1)
+            finally:
+                f.close()
+        except ImportError:
+            # No OpenEXR: verify the EXR magic number at least.
+            try:
+                with open(path, "rb") as fh:
+                    magic = fh.read(4)
+            except OSError:
+                return None
+            return (-1, -1) if magic == b"\x76\x2f\x31\x01" else None
+        except Exception:
+            return None
+    try:
+        import cv2
+        img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    except Exception:
+        return None
+    if img is None or img.size == 0:
+        return None
+    return int(img.shape[1]), int(img.shape[0])
 
 
 def check_resume(out_dir, fingerprint):
@@ -201,6 +305,37 @@ def check_resume(out_dir, fingerprint):
                      for i in range(frames)]
     if not expected:
         return None, "previous manifest lists no output files"
+    # Extra stale managed frames: a previous longer/different job's
+    # frames beyond this manifest's count (or in a dropped pass
+    # folder / wrong format) sitting beside the claimed outputs
+    # make hosts read a chimera sequence. Their presence is a
+    # resume miss (regeneration cleans them at publish), never a
+    # silent "already complete". relit/ is excluded: relight
+    # output legitimately coexists with the generate job.
+    expected_set = set(expected)
+    stale = []
+    frame_re = re.compile(r"^frame_(\d+)\.(png|jpg|jpeg|tif|tiff|exr)$",
+                          re.IGNORECASE)
+    for sub in list(ALL_PASSES) + ["exr"]:
+        folder = os.path.join(out_dir, sub)
+        if not os.path.isdir(folder):
+            continue
+        for fn in sorted(os.listdir(folder)):
+            m = frame_re.match(fn)
+            if not m:
+                continue
+            rel = os.path.join(sub, fn)
+            if rel not in expected_set:
+                stale.append((rel, int(m.group(1))))
+    if stale:
+        beyond = [rel for rel, idx in stale if idx >= frames]
+        shown = ", ".join(rel for rel, _ in stale[:4])
+        detail = (f" beyond the manifest's {frames}-frame count"
+                  if beyond else " not claimed by the manifest")
+        return None, (f"previous job folder holds {len(stale)} "
+                      f"stale managed frame(s){detail} (e.g. "
+                      f"{shown}) — regenerating so hosts never read "
+                      "a mixed sequence")
     missing_files = [rel for rel in expected
                      if not os.path.isfile(os.path.join(out_dir, rel))
                      or os.path.getsize(os.path.join(out_dir, rel)) == 0]
@@ -214,6 +349,45 @@ def check_resume(out_dir, fingerprint):
         return None, (f"previous job is incomplete (missing {shown}"
                       f"{more}; {len(missing_files)} missing of "
                       f"{len(expected)} files)")
+    # Decode-check the first/last sequence frame of each pass
+    # against the manifest resolution: existence + non-zero size
+    # (the old check) resumed jobs whose frames were corrupt
+    # (truncated encode, disk damage) or the wrong dimensions
+    # (a different job's frames under this manifest). Only when
+    # the manifest declares a resolution -- every real job does;
+    # pre-resolution manifests have nothing to verify against.
+    resolution = manifest.get("resolution")
+    if resolution is not None:
+        if (not isinstance(resolution, (list, tuple))
+                or len(resolution) != 2
+                or not all(_is_int(v) and v > 0
+                           for v in resolution)):
+            return None, ("previous manifest's resolution record "
+                          f"is corrupt ({resolution!r})")
+        want_w, want_h = int(resolution[0]), int(resolution[1])
+        seq_rels = [rel for rel in expected
+                    if os.path.dirname(rel)]
+        check_rels = []
+        by_dir = {}
+        for rel in seq_rels:
+            by_dir.setdefault(os.path.dirname(rel), []).append(rel)
+        for rels in by_dir.values():
+            check_rels.append(rels[0])
+            if len(rels) > 1:
+                check_rels.append(rels[-1])
+        for rel in check_rels:
+            path = os.path.join(out_dir, rel)
+            dims = _sequence_frame_dims(path)
+            if dims is None:
+                return None, (f"previous job frame {rel} is "
+                              "corrupt/undecodable — regenerating "
+                              "instead of resuming a broken "
+                              "sequence")
+            if dims != (-1, -1) and dims != (want_w, want_h):
+                return None, (f"previous job frame {rel} is "
+                              f"{dims[0]}x{dims[1]}, not the "
+                              f"manifest's {want_w}x{want_h} — "
+                              "regenerating")
     return manifest, (f"identical job already complete "
                       f"({frames} frame{'s' if frames != 1 else ''}, "
                       f"{len(passes)} passes, "
@@ -401,20 +575,75 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
     return chosen
 
 
-def _smooth_alpha(alphas, weight_prev: float = 0.35):
-    """Light exponential temporal smoothing for video mattes."""
+# Mean absolute source-frame difference above which a frame is a
+# scene cut for alpha smoothing. A hard cut changes most pixels
+# strongly; ordinary motion/camera moves stay well under this.
+ALPHA_SCENE_CUT_THRESHOLD = 0.30
+
+
+def _smooth_alpha(alphas, weight_prev: float = 0.35, frames=None,
+                  info=None):
+    """Light exponential temporal smoothing for video mattes.
+
+    Resets at scene cuts: blending the previous shot's matte into
+    the first frame of a new shot ghosts the old subject into it.
+    A cut is a large mean absolute difference between consecutive
+    source ``frames`` (when given; otherwise between the alphas
+    themselves at a stricter threshold, since a subject entering
+    frame also moves the matte). Cut frame indices are recorded
+    in ``info["scene_cuts"]`` for provenance."""
     out = []
     prev = None
-    for a in alphas:
+    prev_frame = None
+    cuts = []
+    for i, a in enumerate(alphas):
+        frame = frames[i] if frames is not None and i < len(frames) \
+            else None
+        is_cut = False
         if prev is not None and prev.shape == a.shape:
-            a = (1 - weight_prev) * a + weight_prev * prev
+            if frame is not None and prev_frame is not None \
+                    and frame.shape == prev_frame.shape:
+                diff = float(np.mean(np.abs(
+                    np.asarray(frame, dtype=np.float32)
+                    - np.asarray(prev_frame, dtype=np.float32))))
+                is_cut = diff > ALPHA_SCENE_CUT_THRESHOLD
+            else:
+                diff = float(np.mean(np.abs(
+                    np.asarray(a, dtype=np.float32)
+                    - np.asarray(prev, dtype=np.float32))))
+                is_cut = diff > 0.60
+            if is_cut:
+                cuts.append(i)
+            else:
+                a = (1 - weight_prev) * a + weight_prev * prev
         out.append(a)
         prev = a
+        prev_frame = frame
+    if info is not None:
+        info["scene_cuts"] = cuts
+        info["weight_prev"] = weight_prev
+        info["scene_cut_threshold"] = ALPHA_SCENE_CUT_THRESHOLD
     return out
 
 
+def _temporal_note(n, smooth_info):
+    """Provenance suffix for alpha temporal smoothing + cuts."""
+    if n <= 1:
+        return ""
+    cuts = (smooth_info or {}).get("scene_cuts") or []
+    note = ", light temporal smoothing (resets at scene cuts"
+    if cuts:
+        shown = ", ".join(str(c) for c in cuts[:12])
+        note += f": frame{'s' if len(cuts) != 1 else ''} {shown}"
+        if len(cuts) > 12:
+            note += f" and {len(cuts) - 12} more"
+    return note + ")"
+
+
 def generate(frames, profile: str = "lite", passes=None,
-            alpha_quality: bool = False, marigold_steps: int = 4,
+            alpha_quality=None, marigold_steps: int = 0,
+            speed_profile: str = "balanced", alpha_size: int = 0,
+            depth_size: int = 0,
             normal_format: str = "opengl", progress=None,
             alpha_backend: str = "birefnet", key_color: str = "green",
             key_similarity: float = 0.25, key_smoothness: float = 0.15,
@@ -429,6 +658,13 @@ def generate(frames, profile: str = "lite", passes=None,
     Returns (per_frame_passes, provenance) where per_frame_passes is a list
     of dicts pass_name -> float array.
     """
+    eff = speed_mod.resolve(speed_profile,
+                            alpha_quality=alpha_quality,
+                            alpha_size=alpha_size,
+                            depth_size=depth_size,
+                            marigold_steps=marigold_steps)
+    alpha_quality = eff["alpha_quality"]
+    marigold_steps = eff["marigold_steps"]
     passes = validate_request(profile, passes, marigold_steps,
                               normal_format, alpha_backend, key_color,
                               key_similarity, key_smoothness, device,
@@ -454,8 +690,14 @@ def generate(frames, profile: str = "lite", passes=None,
     # stage message then silence for minutes, which reads as a hang.
     # Each model stage now reports frame i/N with elapsed + ETA and a
     # real fraction of the whole generate.
+    # Depth Anything only when something consumes its depth: the
+    # depth/ao passes, or a lite normal (derived from depth). A gpu
+    # normal comes from Marigold, so a gpu normal-only job must not
+    # run (or download, or wait on) the Depth Anything stage at all.
+    needs_depth = (any(p in passes for p in ("depth", "ao"))
+                   or ("normal" in passes and profile != "gpu"))
     _stages = []
-    if "depth" in passes or "normal" in passes or "ao" in passes:
+    if needs_depth:
         _stages.append("depth")
     if "alpha" in passes:
         _stages.append("alpha")
@@ -480,7 +722,28 @@ def generate(frames, profile: str = "lite", passes=None,
             eta_txt = f" · ~{eta:.0f}s left in stage" if eta else ""
             say(f"{label} — frame {i + 1}/{n} · {elapsed:.0f}s elapsed"
                 f"{eta_txt}", 0.05 + 0.9 * done_frac)
-            out.append(fn(frame))
+            # Heartbeat: one long frame (alpha 1024) used to freeze
+            # the bar for its whole inference. Emit elapsed/ETA
+            # every 2s inside the frame; fraction creeps within
+            # this frame's slice, never past it.
+            stop_hb = threading.Event()
+            frame_start = time.monotonic()
+            def _heartbeat():
+                while not stop_hb.wait(2.0):
+                    el = time.monotonic() - start
+                    in_frame = time.monotonic() - frame_start
+                    creep = min(0.9, in_frame / 30.0)
+                    frac = (idx + (i + creep) / max(1, n)) / total_stages
+                    say(f"{label} — frame {i + 1}/{n} · "
+                        f"{el:.0f}s elapsed · still working on "
+                        f"this frame ({in_frame:.0f}s)",
+                        0.05 + 0.9 * frac)
+            hb = threading.Thread(target=_heartbeat, daemon=True)
+            hb.start()
+            try:
+                out.append(fn(frame))
+            finally:
+                stop_hb.set()
         say(f"{label} — done ({n} frame{'s' if n != 1 else ''}, "
             f"{time.monotonic() - start:.0f}s)",
             0.05 + 0.9 * (idx + 1) / total_stages)
@@ -491,8 +754,9 @@ def generate(frames, profile: str = "lite", passes=None,
     # ---- AI passes, frame by frame -------------------------------------
     from .backends import DepthAnythingOnnx, BiRefNetOnnx
     raw_depths = None
-    if "depth" in passes or "normal" in passes or "ao" in passes:
-        depth_model = DepthAnythingOnnx(device=device)
+    if needs_depth:
+        depth_model = DepthAnythingOnnx(device=device,
+                                       size=eff["depth_size"])
         device_info["onnx_depth"] = depth_model.device_info
         raw_depths = run_stage(
             "depth",
@@ -517,31 +781,38 @@ def generate(frames, profile: str = "lite", passes=None,
                     smoothness=key_smoothness))
             alphas = [a for a, _ in keyed]
             despilled = [d for _, d in keyed]
+            smooth_info = {}
             if n > 1:
-                alphas = _smooth_alpha(alphas)
+                alphas = _smooth_alpha(alphas, frames=frames,
+                                       info=smooth_info)
+                provenance["alpha_temporal"] = smooth_info
             provenance["alpha"] = (
                 f"chroma key (classic RGB-distance key, no model): "
                 f"key={key_color}, similarity={key_similarity}, "
                 f"smoothness={key_smoothness}"
-                + (", light temporal smoothing" if n > 1 else ""))
+                + _temporal_note(n, smooth_info))
             provenance["source"] = ("input frame, despilled "
                                     "(chroma key spill removal)")
         elif alpha_backend == "birefnet":
             alpha_model = BiRefNetOnnx(quality=alpha_quality,
-                                       device=device)
+                                       device=device,
+                                       size=eff["alpha_size"])
             device_info["onnx_alpha"] = alpha_model.device_info
             alphas = run_stage(
                 "alpha",
                 f"Alpha: BiRefNet {'1024 quality' if alpha_quality else '512'} "
                 f"(ONNX {alpha_model.device_info['provider']})",
                 alpha_model.alpha)
+            smooth_info = {}
             if n > 1:
-                alphas = _smooth_alpha(alphas)
+                alphas = _smooth_alpha(alphas, frames=frames,
+                                       info=smooth_info)
+                provenance["alpha_temporal"] = smooth_info
             provenance["alpha"] = (
                 "model: ZhengPeng7/BiRefNet (MIT), "
                 + ("1024 quality" if alpha_quality else "512")
                 + f", ONNX {alpha_model.device_info['provider']}"
-                + (", light temporal smoothing" if n > 1 else ""))
+                + _temporal_note(n, smooth_info))
             del alpha_model
         else:
             raise ValueError(f"unknown alpha backend: {alpha_backend!r} "
@@ -563,16 +834,23 @@ def generate(frames, profile: str = "lite", passes=None,
                 f"(albedo/roughness/metallic, torch {marigold.device})",
                 lambda f: marigold.intrinsics(f, steps=marigold_steps))
             marigold.free_iid()
-            provenance["basecolor"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)"
-            provenance["roughness"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)"
-            provenance["metallic"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)"
+            seed = getattr(marigold, "seed", None)
+            provenance["marigold_seed"] = seed
+            _seed_note = f", seed {seed}" if seed is not None else ""
+            provenance["basecolor"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)" + _seed_note
+            provenance["roughness"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)" + _seed_note
+            provenance["metallic"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)" + _seed_note
         if need_normals:
             normals_model = run_stage(
                 "normals",
                 f"Normals: Marigold Normals (torch {marigold.device})",
                 lambda f: marigold.normals(f, steps=marigold_steps))
             marigold.free_normals()
-            provenance["normal"] = "model: prs-eth/marigold-normals-v1-1 (RAIL++-M)"
+            seed = getattr(marigold, "seed", None)
+            provenance["marigold_seed"] = seed
+            provenance["normal"] = (
+                "model: prs-eth/marigold-normals-v1-1 (RAIL++-M)"
+                + (f", seed {seed}" if seed is not None else ""))
 
     # ---- Assemble per-frame pass dicts ---------------------------------
     lo = hi = None
@@ -618,12 +896,101 @@ def generate(frames, profile: str = "lite", passes=None,
             provenance["ao"] = "derived: local depth-occlusion approximation"
         results.append(d)
     provenance.setdefault("source", "input frame")
+    provenance["app_version"] = APP_VERSION
     provenance["devices"] = device_info
+    provenance["speed"] = eff
     return results, provenance
 
 
+def _apply_normalcrafter(per_frame, frames, input_path, fps,
+                         trimmed, backend, normal_format="opengl",
+                         progress=None, fallback_provenance=""):
+    """Replace normals with NormalCrafter's; return provenance text.
+
+    Truth rules: output is staged in a temp folder, never written
+    into the live job folder (a failed/cancelled NC run used to
+    leave normalcrafter_out/ inside the previous job); a trimmed
+    job feeds NC a staged clip of exactly the decoded (trimmed /
+    downscaled) frames instead of the whole source file, so its
+    frames align with the job; and the full-replacement claim
+    requires an EXACT frame-count match -- extra or missing
+    frames are named in provenance and warned, never rounded up
+    to "temporally consistent video normals" for the sequence.
+    """
+    import cv2
+    if progress:
+        progress("Normals: NormalCrafter (video diffusion, GPU)")
+    with tempfile.TemporaryDirectory(
+            prefix="amvfx_normalcrafter_") as staging:
+        video_for_nc = input_path
+        if trimmed:
+            # Honour the trim/max_frames/max_width exactly: stage
+            # the decoded frames as the clip NC sees.
+            video_for_nc = os.path.join(staging, "trimmed_input.mp4")
+            h, w = frames[0].shape[:2]
+            writer = cv2.VideoWriter(
+                video_for_nc,
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                float(fps) if fps and fps > 0 else 24.0, (w, h))
+            if not writer.isOpened():
+                raise RuntimeError(
+                    "could not stage the trimmed clip for "
+                    "NormalCrafter (mp4v VideoWriter unavailable) "
+                    "— run without trim/max_frames/max_width, or "
+                    "use normal_backend='auto'")
+            try:
+                for frame in frames:
+                    bgr = cv2.cvtColor(
+                        io_utils.to_uint8(frame), cv2.COLOR_RGB2BGR)
+                    writer.write(bgr)
+            finally:
+                writer.release()
+        pngs = backend.normals_for_video(video_for_nc, staging)
+        replaced = 0
+        for i, d in enumerate(per_frame):
+            if i < len(pngs):
+                img = cv2.imread(pngs[i], cv2.IMREAD_COLOR)
+                if img is not None:
+                    img = cv2.cvtColor(
+                        img, cv2.COLOR_BGR2RGB).astype(np.float32) \
+                        / 255.0
+                    if img.shape[:2] != frames[i].shape[:2]:
+                        img = cv2.resize(
+                            img, (frames[i].shape[1],
+                                  frames[i].shape[0]))
+                    if normal_format != "opengl":
+                        img = geometry.convert_normal_format(
+                            img, normal_format)
+                    d["normal"] = img
+                    replaced += 1
+    total = len(per_frame)
+    if len(pngs) == total and replaced == total:
+        return ("model: NormalCrafter (ICCV 2025, MIT code / "
+                "Apache-2.0-tagged weights), temporally consistent "
+                "video normals")
+    if progress:
+        if replaced:
+            progress(
+                f"Warning: NormalCrafter produced {len(pngs)} "
+                f"normal frame(s) for a {total}-frame job "
+                f"({replaced} readable/replaced) — frame-count "
+                "mismatch, provenance records the partial "
+                "replacement")
+        else:
+            progress("Warning: NormalCrafter produced no readable "
+                     "normals; keeping the generated normal pass")
+    if replaced:
+        return (f"model: NormalCrafter on {replaced}/{total} "
+                f"frames (produced {len(pngs)}), remaining "
+                "frames: " + (fallback_provenance
+                               or "depth-derived"))
+    return fallback_provenance or "derived: screen-space gradient of the depth pass"
+
+
 def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
-        alpha_quality: bool = False, marigold_steps: int = 4,
+        alpha_quality=None, marigold_steps: int = 0,
+        speed_profile: str = "balanced", alpha_size: int = 0,
+        depth_size: int = 0, encode_preset: str = "",
         normal_format: str = "opengl", normal_backend: str = "auto",
         alpha_backend: str = "birefnet", key_color: str = "green",
         key_similarity: float = 0.25, key_smoothness: float = 0.15,
@@ -652,6 +1019,14 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Fail fast: validate everything checkable before decoding frames or
     # running models (a bad NormalCrafter request used to surface only
     # after the full generate had already burned minutes).
+    eff = speed_mod.resolve(speed_profile,
+                            alpha_quality=alpha_quality,
+                            alpha_size=alpha_size,
+                            depth_size=depth_size,
+                            marigold_steps=marigold_steps,
+                            encode_preset=encode_preset)
+    alpha_quality = eff["alpha_quality"]
+    marigold_steps = eff["marigold_steps"]
     chosen = validate_request(profile, passes, marigold_steps,
                               normal_format, alpha_backend, key_color,
                               key_similarity, key_smoothness, device,
@@ -692,6 +1067,20 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     requested_out_dir = out_dir
     out_dir = output_module.resolve_output_dir(
         out_dir, collision_policy, ALL_PASSES)
+    # Input inside the (resolved) output folder: overwrite cleaning
+    # / publishing could delete or replace the input itself (an
+    # input named like a managed output, or nested in a pass
+    # folder). Refuse before resume, decode, or any model work --
+    # checked against the actual folder that will be written, so a
+    # 'version' sibling that does not contain the input is fine.
+    from . import preflight as _preflight_in
+    if _preflight_in.input_inside_output(input_path, out_dir):
+        raise ValueError(
+            f"input {input_path!r} is inside the output folder "
+            f"{out_dir!r} — generating there could overwrite/delete "
+            "the input itself; move the input out of the output "
+            "folder, or choose an output folder that does not "
+            "contain the input")
     if not isinstance(resume, bool):
         raise ValueError(f"resume must be true or false, got {resume!r}")
     image_format = om["image_format"]
@@ -736,7 +1125,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         output_mode=om["mode"], exr_companion=om["exr_companion"],
         image_format=image_format, video_container=video_container,
         video_codec=video_codec, video_crf=video_crf,
-        export_fps=export_fps, device=device)
+        export_fps=export_fps, device=device, speed_settings=eff)
     # Resume/cache: an identical, verified-complete job in the folder
     # is reused instead of re-burning the model generate. Only the
     # overwrite policy can resume (version/fail chose a different
@@ -796,6 +1185,15 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 progress(f"Resume: {reason} — regenerating", 0.02)
             except TypeError:
                 progress(f"Resume: {reason} — regenerating")
+    # NormalCrafter availability BEFORE decode/generate: it used
+    # to surface only after the full generate burned minutes, when
+    # normals_for_video finally raised. (After the resume check: a
+    # verified-complete job needs no GPU to reuse.)
+    if normal_backend == "normalcrafter":
+        from .backends import NormalCrafterBackend
+        reason = NormalCrafterBackend().availability_reason()
+        if reason:
+            raise RuntimeError(reason)
     _check_cancel(cancel_event, "preflight")
     # Preflight before decoding/model work: missing input, undecodable
     # clip, unwritable output, trim past EOF, missing deps all fail in
@@ -810,7 +1208,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             export_exr=om["mode"] == "exr" or om["exr_companion"],
             start_frame=start_frame, end_frame=end_frame,
             max_frames=max_frames, max_width=max_width,
-            output=om)
+            output=om, normal_backend=normal_backend)
     if not preflight_report.get("ok", True):
         raise RuntimeError("preflight failed: "
                            + "; ".join(preflight_report.get("errors")
@@ -822,15 +1220,71 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         except TypeError:
             progress(_preflight.summary_line(preflight_report))
     decode_info = {}
+
+    def _decode_progress(msg, fraction=None):
+        if not progress:
+            return
+        # Decode owns 0.04-0.05; generate stages start at 0.05.
+        mapped = 0.04 + 0.01 * fraction if fraction is not None \
+            else 0.04
+        try:
+            progress(msg, mapped)
+        except TypeError:
+            progress(msg)
+
     if is_video:
-        frames, fps = io_utils.extract_frames(
-            input_path, max_frames, max_width, start_frame, end_frame,
-            info=decode_info)
+        try:
+            frames, fps = io_utils.extract_frames(
+                input_path, max_frames, max_width, start_frame,
+                end_frame, info=decode_info,
+                progress=_decode_progress,
+                cancel_event=cancel_event)
+        except io_utils.DecodeCancelled as exc:
+            raise CancelledError(str(exc)) from exc
     else:
         frames, fps = [io_utils.load_image(input_path, max_width)], 24.0
+        try:
+            decode_info["image_probe"] = io_utils.probe_image(
+                input_path)
+        except RuntimeError:
+            pass  # load_image already succeeded; probe is advisory
     if not frames:
         raise RuntimeError("No frames decoded from input")
     decode_warnings = []
+    # Decoded-count shortfall vs the container/trim expectation.
+    decode_warnings.extend(decode_info.get("warnings") or [])
+    # Input fidelity (audio/alpha/HDR/EXIF): preflight already
+    # warned when it probed; only add what it did not say, so the
+    # manifest/progress never double-warn the same loss.
+    _preflight_warnings = set(preflight_report.get("warnings") or [])
+    if is_video:
+        fidelity = ((preflight_report.get("info") or {})
+                    .get("input_fidelity"))
+        if not fidelity:
+            fidelity = io_utils.probe_video_fidelity(input_path)
+        decode_info["fidelity"] = fidelity
+        for warning in fidelity.get("warnings") or []:
+            if warning not in _preflight_warnings:
+                decode_warnings.append(warning)
+    else:
+        probe = decode_info.get("image_probe") or {}
+        if probe.get("alpha_nonopaque"):
+            warning = ("input image has a non-opaque embedded "
+                       "alpha channel — decode drops it; the "
+                       "source pass is opaque and the alpha pass "
+                       "comes from the selected alpha backend, "
+                       "not the file")
+            if warning not in _preflight_warnings:
+                decode_warnings.append(warning)
+        if probe.get("exif_orientation") not in (None, 1):
+            warning = (f"EXIF orientation "
+                       f"{probe['exif_orientation']} applied — "
+                       f"the job generates at the displayed "
+                       f"{frames[0].shape[1]}x{frames[0].shape[0]}"
+                       ", not the stored pixel order")
+            if not any(w.startswith("EXIF orientation")
+                       for w in _preflight_warnings):
+                decode_warnings.append(warning)
     if decode_info.get("variable_resolution"):
         decode_warnings.append(
             "input changes resolution mid-stream "
@@ -864,6 +1318,9 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     per_frame, provenance = generate(frames, profile=profile, passes=chosen,
                                      alpha_quality=alpha_quality,
                                      marigold_steps=marigold_steps,
+                                     speed_profile=speed_profile,
+                                     alpha_size=alpha_size,
+                                     depth_size=depth_size,
                                      normal_format=normal_format,
                                      alpha_backend=alpha_backend,
                                      key_color=key_color,
@@ -872,43 +1329,19 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                                      device=device,
                                      cancel_event=cancel_event,
                                      progress=progress)
-    # Optional: replace normals with NormalCrafter's temporally consistent
-    # video normals (GPU machines only; upstream repo clone required).
+    # Optional: replace normals with NormalCrafter's temporally
+    # consistent video normals (GPU machines only; upstream repo
+    # clone required). Availability was checked before generate;
+    # output stages in temp, never the live job folder.
     if normal_backend == "normalcrafter":
         from .backends import NormalCrafterBackend
-        backend = NormalCrafterBackend()
-        if progress:
-            progress("Normals: NormalCrafter (video diffusion, GPU)")
-        pngs = backend.normals_for_video(input_path, out_dir)
-        import cv2
-        replaced = 0
-        for i, d in enumerate(per_frame):
-            if i < len(pngs):
-                img = cv2.imread(pngs[i], cv2.IMREAD_COLOR)
-                if img is not None:
-                    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                    if img.shape[:2] != frames[i].shape[:2]:
-                        img = cv2.resize(img, (frames[i].shape[1], frames[i].shape[0]))
-                    if normal_format != "opengl":
-                        img = geometry.convert_normal_format(img, normal_format)
-                    d["normal"] = img
-                    replaced += 1
-        if replaced == len(per_frame):
-            provenance["normal"] = ("model: NormalCrafter (ICCV 2025, MIT code / "
-                                    "Apache-2.0-tagged weights), temporally consistent "
-                                    "video normals")
-        elif replaced:
-            # Partial replacement must not claim the whole sequence.
-            provenance["normal"] = (
-                f"model: NormalCrafter on {replaced}/{len(per_frame)} "
-                "frames, remaining frames: "
-                + provenance.get("normal", "depth-derived"))
-            if progress:
-                progress(f"Warning: NormalCrafter produced normals for "
-                         f"only {replaced}/{len(per_frame)} frames")
-        elif progress:
-            progress("Warning: NormalCrafter produced no readable "
-                     "normals; keeping the generated normal pass")
+        provenance["normal"] = _apply_normalcrafter(
+            per_frame, frames, input_path, fps,
+            trimmed=bool(start_frame or end_frame or max_frames
+                         or max_width),
+            backend=NormalCrafterBackend(),
+            normal_format=normal_format, progress=progress,
+            fallback_provenance=provenance.get("normal", ""))
     os.makedirs(out_dir, exist_ok=True)
     # Atomic publish (v0.139.0): exports build in a staging folder
     # inside the job folder and replace the previous job only after
@@ -918,23 +1351,65 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     staging = tempfile.mkdtemp(dir=out_dir, prefix=".amvfx_export_")
     previous_job = os.path.isfile(os.path.join(out_dir, "manifest.json"))
     removed_stale = []
+    stale_warnings = []
     try:
         produced = [p for p in per_frame[0].keys()]
         for warning in om["warnings"]:
             if progress:
                 progress(f"Warning: {warning}")
         seq_ext = io_utils.IMAGE_FORMATS[image_format]
+        # Export progress + cancel, per frame: generate reports up
+        # to 0.95, export owns 0.95-0.97 (preset previews follow at
+        # 0.97 on desktop), fractions only ever move forward, and
+        # cancel is checked before every frame write -- a long
+        # sequence/video-temp/EXR export used to emit nothing and
+        # ignore cancel until the next pass (or publish).
+        exr_wanted = om["mode"] == "exr" or om["exr_companion"]
+        exr_available = io_utils.has_exr() if exr_wanted else False
+        export_total = 0
+        if om["mode"] in ("sequence", "video"):
+            export_total += len(produced) * len(per_frame)
+        if exr_wanted and exr_available:
+            export_total += len(per_frame)
+        export_done = [0]
+
+        def export_progress(msg):
+            if not progress:
+                return
+            fraction = 0.95 + 0.02 * (
+                export_done[0] / export_total if export_total else 1.0)
+            try:
+                progress(msg, fraction)
+            except TypeError:
+                progress(msg)
+
+        def export_frame_done(msg):
+            export_done[0] += 1
+            export_progress(msg)
+
+        export_progress(
+            f"Exporting {om['mode']} output — "
+            f"{len(per_frame)} frame"
+            f"{'s' if len(per_frame) != 1 else ''}, "
+            f"{len(produced)} pass"
+            f"{'es' if len(produced) != 1 else ''}")
         if om["mode"] == "sequence":
             for pname in produced:
-                _check_cancel(cancel_event, f"exporting {pname} sequence")
                 pdir = os.path.join(staging, pname)
                 for i, d in enumerate(per_frame):
+                    _check_cancel(
+                        cancel_event,
+                        f"exporting {pname} sequence frame "
+                        f"{i + 1}/{len(per_frame)}")
                     # Exactly one sequence in the chosen format. The old
                     # PNG mirror next to JPEG/TIFF was a second exported
                     # sequence; relight now reads jpg/tif directly.
                     io_utils.save_image(
                         os.path.join(pdir, f"frame_{i:04d}{seq_ext}"),
                         d[pname], image_format)
+                    export_frame_done(
+                        f"Exporting {pname} sequence — frame "
+                        f"{i + 1}/{len(per_frame)}")
         # Per-pass video: encode from the exported PNG sequence when there
         # is one, otherwise from a throwaway sequence — asking for video
         # without PNG sequences used to silently produce no video at all
@@ -949,28 +1424,45 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     _check_cancel(cancel_event, f"encoding {pname} video")
                     pdir = os.path.join(tmp, pname)
                     for i, d in enumerate(per_frame):
+                        _check_cancel(
+                            cancel_event,
+                            f"exporting {pname} video frames "
+                            f"{i + 1}/{len(per_frame)}")
                         io_utils.save_png(
                             os.path.join(pdir, f"frame_{i:04d}.png"),
                             d[pname])
+                        export_frame_done(
+                            f"Exporting {pname} video frames — "
+                            f"frame {i + 1}/{len(per_frame)}")
+                    _check_cancel(cancel_event,
+                                  f"encoding {pname} video")
                     out_name = f"{pname}.{video_container}"
+                    export_progress(f"Encoding {out_name}…")
                     ok = io_utils.encode_video(
                         pdir, os.path.join(staging, out_name),
                         effective_fps, video_container, video_codec,
-                        video_crf)
+                        video_crf, preset=eff["encode_preset"])
+                    _check_cancel(cancel_event,
+                                  f"encoding {pname} video")
                     if ok:
                         video_files.append(out_name)
+                        export_progress(f"Encoded {out_name}")
                     elif progress:
                         progress(f"Warning: could not encode {out_name}: "
                                  f"{io_utils.last_encode_error()}")
         exr_written = False
-        if (om["mode"] == "exr" or om["exr_companion"]) and io_utils.has_exr():
+        if exr_wanted and exr_available:
             exr_dir = os.path.join(staging, "exr")
             for i, d in enumerate(per_frame):
-                _check_cancel(cancel_event, "exporting EXR")
+                _check_cancel(cancel_event,
+                              f"exporting EXR frame "
+                              f"{i + 1}/{len(per_frame)}")
                 io_utils.write_multilayer_exr(
                     os.path.join(exr_dir, f"frame_{i:04d}.exr"), d)
+                export_frame_done(
+                    f"Exporting EXR — frame {i + 1}/{len(per_frame)}")
             exr_written = True
-        elif (om["mode"] == "exr" or om["exr_companion"]) and progress:
+        elif exr_wanted and progress:
             progress("Warning: OpenEXR package not available — "
                      "multi-layer EXR was not written")
         # Completeness gate: a primary output that is missing/empty
@@ -1004,10 +1496,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         # policy cleans managed outputs; unrelated files stay).
         if collision_policy == "overwrite":
             removed_stale = output_module.clean_managed_outputs(
-                out_dir, ALL_PASSES)
+                out_dir, ALL_PASSES, warnings=stale_warnings)
             if removed_stale and progress:
                 progress(f"Replaced previous job in {out_dir}: removed "
                          f"{len(removed_stale)} stale managed file(s)")
+            for warning in stale_warnings:
+                if progress:
+                    progress(f"Warning: {warning}")
         for entry in sorted(os.listdir(staging)):
             src = os.path.join(staging, entry)
             dst = os.path.join(out_dir, entry)
@@ -1024,6 +1519,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     shutil.rmtree(staging, ignore_errors=True)
     manifest = {
         "app": "AMVFX",
+        "app_version": APP_VERSION,
+        "marigold_seed": provenance.get("marigold_seed"),
         "input": os.path.basename(input_path),
         "kind": "video" if is_video else "image",
         "frames": len(frames),
@@ -1032,12 +1529,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "fps": effective_fps,
         "source_fps": float(fps),
         "input_decode": decode_info,
-        "warnings": decode_warnings,
+        "warnings": decode_warnings + stale_warnings,
         "resolution": [int(frames[0].shape[1]), int(frames[0].shape[0])],
         "profile": profile,
         "device": device,
         "devices": provenance.get("devices", {"requested": device}),
         "alpha_quality": bool(alpha_quality),
+        "speed": eff,
         "request": fingerprint,
         "resumed": False,
         "preflight": {"warnings": preflight_report.get("warnings", []),
@@ -1048,13 +1546,19 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "normal_format": normal_format,
         "normal_space": "object (plate frame; see amvfx/geometry.py note)",
         "passes": produced,
-        "provenance": {k: provenance.get(k, "") for k in produced},
+        "provenance": {**{k: provenance.get(k, "")
+                           for k in produced},
+                       **({"alpha_temporal":
+                           provenance["alpha_temporal"]}
+                          if "alpha_temporal" in provenance
+                          else {})},
         "output_dir": out_dir,
         "exports": {"output_mode": om["mode"],
                     "collision_policy": collision_policy,
                     "requested_output_dir": requested_out_dir,
                     "job_folder": naming.folder_name(out_dir),
                     "stale_files_removed": len(removed_stale),
+                    "stale_file_warnings": stale_warnings,
                     "output_published": True,
                     "previous_job_replaced": bool(previous_job and collision_policy == "overwrite"),
                     "exr_companion": om["exr_companion"],

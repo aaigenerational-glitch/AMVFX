@@ -24,12 +24,17 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
 
 IS_WIN = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
                                 "*.zip", ".DS_Store")
 STAMP = ".amvfx-version"
+# Startup sync, the Sync button and update-apply can all call in
+# at once; they shared staging paths (dst + ".amvfx-new"), so two
+# syncs deleted/replaced each other's staging tree mid-copy.
+_SYNC_LOCK = threading.Lock()
 
 
 # --------------------------------------------------------------------------
@@ -73,6 +78,34 @@ def detect_ae_panel_dirs():
         return sorted(glob.glob("/Applications/Adobe After Effects */"
                                 "Scripts/ScriptUI Panels"))
     return []
+
+
+def detect_ae_user_panel_dirs(app_dirs=None):
+    """Per-user ScriptUI Panels folders AE also loads:
+    Documents/Adobe/After Effects <year>/Scripts/ScriptUI Panels.
+    The app folder under Program Files needs admin (Errno 13,
+    John 2026-12-13); the per-user copy needs none and appears in
+    the same Window menu."""
+    override = os.environ.get("AMVFX_AE_USER_PANEL_DIRS")
+    if override:
+        return [p for p in override.split(os.pathsep) if p]
+    home = os.path.expanduser("~")
+    docs = os.path.join(home, "Documents", "Adobe")
+    found = sorted(glob.glob(os.path.join(
+        docs, "After Effects *", "Scripts", "ScriptUI Panels")))
+    if found:
+        return found
+    # Derive the year(s) from detected app installs so the folder
+    # can be created for exactly the AE versions present.
+    out = []
+    for d in app_dirs or []:
+        for part in d.replace("\\", "/").split("/"):
+            if part.startswith("Adobe After Effects "):
+                year = part.rsplit(" ", 1)[-1]
+                out.append(os.path.join(
+                    docs, f"After Effects {year}", "Scripts",
+                    "ScriptUI Panels"))
+    return sorted(set(out))
 
 
 def detect_cep_dir():
@@ -186,15 +219,28 @@ def _sync_tree(name, src, dst, version, log, report):
                        "status": "current", "version": version})
         log(f"{name}: already v{version} ({dst})")
         return
+    staging = dst + ".amvfx-new"
+    saved = dst + ".amvfx-old"
     try:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        staging = dst + ".amvfx-new"
         shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(saved, ignore_errors=True)
         shutil.copytree(src, staging, ignore=IGNORE)
-        if os.path.exists(dst):
-            shutil.rmtree(dst)
-        os.replace(staging, dst)
+        # Move the old copy aside instead of deleting it first: a
+        # failure between rmtree(dst) and replace left the host with
+        # NO extension at all, and the retry advice ("close the host
+        # and sync again") could not restore what was deleted.
+        if os.path.lexists(dst):
+            os.replace(dst, saved)
+        try:
+            os.replace(staging, dst)
+        except OSError:
+            if os.path.lexists(saved) and not os.path.lexists(dst):
+                os.replace(saved, dst)
+            raise
+        shutil.rmtree(saved, ignore_errors=True)
     except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
         report.append({"name": name, "destination": dst,
                        "status": "error", "detail": str(exc)})
         log(f"{name}: could not update {dst} ({exc}). Close the host "
@@ -218,12 +264,16 @@ def _sync_file(name, src, dst, version, log, report, fix_hint=""):
                        "status": "current", "version": version})
         log(f"{name}: already v{version} ({dst})")
         return
+    tmp = dst + ".amvfx-new"
     try:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        tmp = dst + ".amvfx-new"
         shutil.copy2(src, tmp)
         os.replace(tmp, dst)
     except OSError as exc:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         report.append({"name": name, "destination": dst,
                        "status": "error", "detail": str(exc)})
         log(f"{name}: could not update {dst} ({exc}). {fix_hint}")
@@ -300,7 +350,13 @@ def _ensure_cep_icons(app_dir, log):
 def sync_host_extensions(app_dir, log=print, version=None):
     """Replace every detected host copy that differs from the payload
     in app_dir. Returns a report list; never raises for one host's
-    failure (a locked AE folder must not fail the app update)."""
+    failure (a locked AE folder must not fail the app update).
+    Serialised: concurrent callers queue instead of racing staging."""
+    with _SYNC_LOCK:
+        return _sync_host_extensions(app_dir, log=log, version=version)
+
+
+def _sync_host_extensions(app_dir, log=print, version=None):
     app_dir = os.path.abspath(app_dir)
     version = version or app_version(app_dir)
     report = []
@@ -312,15 +368,52 @@ def sync_host_extensions(app_dir, log=print, version=None):
                                 "amvfx_blender_export"),
                    dst, version, log, report)
 
-    for d in detect_ae_panel_dirs():
-        _sync_file("After Effects panel",
-                   os.path.join(app_dir, "AE", "AMVFX_Panel.jsx"),
+    ae_src = os.path.join(app_dir, "AE", "AMVFX_Panel.jsx")
+    ae_app_dirs = detect_ae_panel_dirs()
+    ae_user_dirs = detect_ae_user_panel_dirs(ae_app_dirs)
+    ae_fallback_done = False
+    for d in ae_app_dirs:
+        before = len(report)
+        _sync_file("After Effects panel", ae_src,
                    os.path.join(d, "AMVFX_Panel.jsx"),
                    version, log, report,
                    fix_hint="The Adobe Program Files folder needs "
                             "admin; re-run the AMVFX installer as "
                             "administrator, or copy AE/AMVFX_Panel.jsx "
                             "there manually.")
+        entry = report[before] if len(report) > before else None
+        if entry and entry["status"] == "error" and ae_user_dirs \
+                and not ae_fallback_done:
+            # Errno 13 on Program Files is expected without admin;
+            # the per-user copy is the one AE loads for this user.
+            # Once only: with two AE versions installed the fallback
+            # re-synced (and re-reported) every per-user folder for
+            # each app folder that failed.
+            ae_fallback_done = True
+            report.pop(before)
+            for ud in ae_user_dirs:
+                ub = len(report)
+                _sync_file("After Effects panel", ae_src,
+                           os.path.join(ud, "AMVFX_Panel.jsx"),
+                           version, log, report,
+                           fix_hint="Copy AE/AMVFX_Panel.jsx into "
+                                    "Documents/Adobe/After Effects "
+                                    "<year>/Scripts/ScriptUI Panels "
+                                    "manually, or re-run the AMVFX "
+                                    "installer as administrator.")
+                if len(report) > ub and \
+                        report[ub]["status"] in ("updated", "current"):
+                    report[ub]["detail"] = (
+                        "per-user copy (app folder needs admin); "
+                        "restart After Effects to load it")
+                    log("After Effects panel: per-user copy synced "
+                        f"({ud}); the Program Files copy needs "
+                        "admin and was left as-is.")
+    if not ae_app_dirs:
+        for ud in ae_user_dirs:
+            _sync_file("After Effects panel", ae_src,
+                       os.path.join(ud, "AMVFX_Panel.jsx"),
+                       version, log, report)
 
     cep_base = detect_cep_dir()
     cep_dst = os.path.join(cep_base, "com.amvfx.panel")

@@ -1,6 +1,7 @@
 """AMVFX command line: python -m amvfx INPUT -o OUT [--profile lite|gpu]"""
 import argparse
 import json
+import math
 import sys
 
 from .pipeline import ALL_PASSES, run
@@ -972,7 +973,21 @@ def main(argv=None):
                     default="auto",
                     help="normalcrafter = temporally consistent video normals "
                          "(needs a NormalCrafter clone + CUDA GPU)")
-    ap.add_argument("--marigold-steps", type=int, default=4)
+    ap.add_argument("--speed-profile",
+                    choices=["speed", "balanced", "quality"],
+                    default="balanced",
+                    help="speed/balanced/quality per-pass defaults "
+                         "(alpha/depth size, Marigold steps, encode "
+                         "preset); per-pass flags override")
+    ap.add_argument("--alpha-size", type=int, default=0,
+                    choices=[0, 512, 1024])
+    ap.add_argument("--depth-size", type=int, default=0,
+                    choices=[0, 256, 384, 518])
+    ap.add_argument("--encode-preset", default="",
+                    help="x264 preset (ultrafast..veryslow); "
+                         "empty = speed profile")
+    ap.add_argument("--marigold-steps", type=int, default=0,
+                    help="0 = speed profile default")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--max-width", type=int, default=0)
     ap.add_argument("--start-frame", type=int, default=0,
@@ -997,6 +1012,9 @@ def main(argv=None):
                     help="must fit the container (prores=mov, "
                          "vp9=webm/mkv, h264/h265=mp4/mov/mkv)")
     ap.add_argument("--video-crf", type=int, default=18)
+    ap.add_argument("--export-fps", type=float, default=0,
+                    help="video export frame rate (e.g. 23.976); "
+                         "0 = source fps (default)")
     ap.add_argument("--collision", choices=["overwrite", "fail",
                                              "version"],
                     default="overwrite",
@@ -1015,11 +1033,26 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.end_frame and args.end_frame <= args.start_frame:
         ap.error("--end-frame must be greater than --start-frame")
+    if args.no_mp4 and args.output_mode not in (None, "sequence"):
+        # --no-mp4 means sequence output; combined with an explicit
+        # video/exr mode the explicit mode used to win silently and
+        # the user got movies they explicitly asked not to make.
+        ap.error(f"--no-mp4 conflicts with --output-mode "
+                 f"{args.output_mode}: --no-mp4 is sequence output; "
+                 "drop one of the two flags")
+    if not math.isfinite(args.export_fps) \
+            or not 0 <= args.export_fps <= 240:
+        ap.error("--export-fps must be a number in [0, 240] "
+                 f"(0 = source fps), got {args.export_fps!r}")
     passes = [p.strip() for p in args.passes.split(",") if p.strip()] or None
     try:
         manifest = run(args.input, args.out, profile=args.profile, passes=passes,
-                       alpha_quality=args.alpha_quality,
+                       alpha_quality=args.alpha_quality or None,
                        device=args.device,
+                       speed_profile=args.speed_profile,
+                       alpha_size=args.alpha_size,
+                       depth_size=args.depth_size,
+                       encode_preset=args.encode_preset,
                        marigold_steps=args.marigold_steps,
                        normal_format=args.normal_format,
                        normal_backend=args.normal_backend,
@@ -1036,11 +1069,24 @@ def main(argv=None):
                        video_container=args.video_container,
                        video_codec=args.video_codec,
                        video_crf=args.video_crf,
+                       export_fps=args.export_fps,
                        collision_policy=args.collision,
                        resume=not args.no_resume,
-                       progress=lambda m, *_: print(f"[amvfx] {m}", flush=True))
+                       # Progress goes to stderr: stdout carries the
+                       # manifest JSON alone, so `amvfx ... | jq`
+                       # parses instead of choking on [amvfx] lines.
+                       progress=lambda m, *_: print(
+                           f"[amvfx] {m}", file=sys.stderr,
+                           flush=True))
     except ValueError as exc:
         ap.error(str(exc))
+    except (RuntimeError, OSError) as exc:
+        # A missing model / unwritable output used to dump a raw
+        # traceback; one clean line + nonzero exit is the CLI
+        # contract scripts can actually surface.
+        print(f"error: {' '.join(str(exc).split())}",
+              file=sys.stderr)
+        return 1
     print(json.dumps(manifest, indent=2))
     return 0
 

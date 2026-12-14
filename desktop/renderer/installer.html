@@ -72,6 +72,10 @@ const progress = (pct) => { $("progress").style.width = pct + "%";
 // (offline / GitHub down) fell through to "Already on the latest
 // version (vundefined)" because update_available was simply falsy.
 let installerBusy = false;
+// Until the saved auto-update preference loads, the checkbox shows
+// a hardcoded tick: toggling it (or clicking Install) in that
+// window was overwritten by / wrote back the wrong value.
+let installerReady = false;
 function setInstallerBusy(busy) {
   installerBusy = busy;
   for (const id of ["install", "check", "opt-extensions", "opt-auto"])
@@ -88,18 +92,28 @@ async function api(method, route, body) {
     body: body ? JSON.stringify(body) : undefined });
   return r.json();
 }
+setInstallerBusy(true);
 (async () => {
-  const s = await api("GET", "/api/status").catch(() => null);
-  if (s) {
-    $("version").textContent = "installed v" + s.version +
-      " · desktop app + extensions";
-    // The auto-update checkbox must show the saved preference, not
-    // a hardcoded tick that Install then writes back over it.
-    if (s.settings) $("opt-auto").checked = !!s.settings.auto_update;
+  try {
+    const s = await api("GET", "/api/status").catch(() => null);
+    if (s && !s.error) {
+      $("version").textContent = "installed v" + s.version +
+        " · desktop app + extensions";
+      // The auto-update checkbox must show the saved preference, not
+      // a hardcoded tick that Install then writes back over it.
+      if (s.settings) $("opt-auto").checked = !!s.settings.auto_update;
+    } else {
+      log("Could not read the installed version/settings from the " +
+          "engine — the auto-update tick below may not match your " +
+          "saved preference.");
+    }
+  } finally {
+    installerReady = true;
+    setInstallerBusy(false);
   }
 })();
 $("check").addEventListener("click", async () => {
-  if (installerBusy) return;
+  if (installerBusy || !installerReady) return;
   setInstallerBusy(true);
   progress(20); log("Checking GitHub for the latest AMVFX…");
   try {
@@ -125,7 +139,7 @@ $("check").addEventListener("click", async () => {
   } finally { setInstallerBusy(false); }
 });
 $("install").addEventListener("click", async () => {
-  if (installerBusy) return;
+  if (installerBusy || !installerReady) return;
   setInstallerBusy(true);
   // Snapshot the choices at click time; they are real inputs now:
   // extensions opt-out skips the AE/Blender/Resolve payload, and
@@ -163,12 +177,32 @@ $("install").addEventListener("click", async () => {
           "extension copies to the same version…");
       const r = await api("POST", "/api/update/apply",
                           { update_extensions: updateExtensions });
+      if (!r || r.error) {
+        progress(0);
+        log("Extension sync failed: " +
+            ((r && r.error) || "no reply from the engine"));
+        $("status").textContent =
+          "App is up to date, but host extensions were not synced.";
+        return;
+      }
       (r.extension_sync || []).forEach((e) =>
         log(`${e.name}: ${e.status}` +
             (e.detail ? ` — ${e.detail}` : "")));
-      progress(100);
-      $("status").textContent = "Up to date; extensions synced. " +
-        `Auto-update ${autoUpdate ? "on" : "off"}.`;
+      const syncBad = (r.extension_sync || [])
+        .filter((e) => e.status === "error");
+      progress(syncBad.length ? 0 : 100);
+      $("status").textContent = syncBad.length
+        ? "App is up to date, but some host extensions could not " +
+          "sync: " + syncBad.map((e) => e.name).join(", ") +
+          " — close the host app and retry."
+        : !updateExtensions
+          ? "Up to date; host extensions left as installed. " +
+            `Auto-update ${autoUpdate ? "on" : "off"}.`
+          : (r.extension_sync || []).length
+            ? "Up to date; extensions synced. " +
+              `Auto-update ${autoUpdate ? "on" : "off"}.`
+            : "Up to date; no host extensions detected. " +
+              `Auto-update ${autoUpdate ? "on" : "off"}.`;
       return;
     }
     log(`Downloading v${info.latest}…`);
@@ -182,9 +216,16 @@ $("install").addEventListener("click", async () => {
       (r.extension_sync || []).forEach((e) =>
         log(`${e.name}: ${e.status}` +
             (e.detail ? ` — ${e.detail}` : "")));
+      const syncBad = (r.extension_sync || [])
+        .filter((e) => e.status === "error");
       $("status").textContent =
         "Done. Your customization, presets and models carried over. " +
-        `Auto-update ${autoUpdate ? "on" : "off"}.`;
+        `Auto-update ${autoUpdate ? "on" : "off"}.` +
+        (syncBad.length
+          ? ` ⚠ ${syncBad.length} host extension(s) could not ` +
+            "sync (see log) — close the host app and use Sync " +
+            "host extensions in the app."
+          : "");
     } else {
       progress(0);
       log("Update did not apply: " + ((r && r.error) || "unknown") +

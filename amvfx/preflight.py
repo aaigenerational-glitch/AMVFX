@@ -31,6 +31,119 @@ def _dep_missing(name):
         return True
 
 
+def input_inside_output(input_path, out_dir):
+    """True when the resolved input sits inside the resolved output
+    folder (or is the folder path itself). Overwrite cleaning /
+    publishing could then delete or replace the very file being
+    generated from, so generate refuses it outright. A sibling whose
+    name merely shares a prefix (job2 next to job) is not inside."""
+    if not input_path or not out_dir:
+        return False
+    resolved_in = os.path.normcase(os.path.realpath(str(input_path)))
+    resolved_out = os.path.normcase(os.path.realpath(str(out_dir)))
+    try:
+        return os.path.commonpath([resolved_in, resolved_out]) \
+            == resolved_out
+    except ValueError:
+        return False  # different drives: cannot be inside
+
+
+# Channels per pass (source/basecolor/normal/specular are RGB,
+# the rest single-channel) -- drives disk + RAM estimates.
+_PASS_CHANNELS = {"source": 3, "basecolor": 3, "normal": 3,
+                  "specular": 3, "alpha": 1, "depth": 1,
+                  "roughness": 1, "metallic": 1, "ao": 1}
+# Rough bytes/pixel/channel by container. Estimates, deliberately
+# mid-range: PNG of a noisy pass compresses poorly, JPEG well,
+# 16-bit TIFF is stored near-raw, EXR half-float ZIP ~1.4 B/chan,
+# CRF-18 video a fraction of a byte, ProRes HQ much more.
+_SEQ_BYTES = {"png": 0.9, "jpeg": 0.35, "tiff": 2.0}
+_VIDEO_BYTES = {"h264": 0.30, "h265": 0.20, "vp9": 0.22,
+                "prores": 1.60}
+
+
+def estimate_output_bytes(frames, width, height, passes, output=None,
+                          export_video=False, export_exr=False,
+                          previous_job=False):
+    """Disk + RAM estimate for a job, from what will actually be
+    written: OUTPUT resolution (after max_width), mode, image
+    format / video codec, EXR companion, and staging.
+
+    Peak disk is more than the final job: exports build in a
+    staging folder while the previous job is still in place
+    (overwrite), and video mode first writes a full temp PNG
+    sequence per pass. RAM: every decoded frame plus every pass
+    of every frame is held in memory as float32 at once, plus
+    model-stage intermediates -- long/high-res jobs OOM there,
+    not on disk. Returns a dict of byte counts (ints)."""
+    frames = max(0, int(frames or 0))
+    px = max(0, int(width or 0)) * max(0, int(height or 0))
+    channels = sum(_PASS_CHANNELS.get(p, 1) for p in passes)
+    output = output or {}
+    mode = output.get("mode") or ("video" if export_video
+                                  else "sequence")
+    exr = mode == "exr" or bool(output.get("exr_companion")) \
+        or (bool(export_exr) and not output)
+    final = 0.0
+    staging = 0.0
+    if mode == "sequence":
+        per = _SEQ_BYTES.get(str(output.get("image_format")
+                                 or "png").lower(), 0.9)
+        final += frames * px * channels * per
+    elif mode == "video":
+        per = _VIDEO_BYTES.get(str(output.get("video_codec")
+                                   or "h264").lower(), 0.30)
+        # Video bytes scale with passes, not channels (each pass
+        # movie is an RGB encode even for grayscale passes).
+        final += frames * px * max(1, len(passes)) * per
+        # Temp PNG sequence for every pass, held until all encodes
+        # finish (system temp, may be another volume).
+        staging += frames * px * channels * _SEQ_BYTES["png"]
+    if exr:
+        final += frames * px * channels * 1.4
+    # Publish staging: the new job exists in full beside the old
+    # one until the swap, so peak ~= final + previous job (~final
+    # again when overwriting a similar job).
+    peak = final + staging + (final if previous_job else 0)
+    # RAM: source frames (float32 RGB) + per-frame pass dicts +
+    # one model-stage intermediate list (depths/alphas) + slack.
+    ram = frames * px * (12 + channels * 4 + 4) * 1.25
+    return {"final_bytes": int(final), "staging_bytes": int(staging),
+            "peak_bytes": int(peak), "ram_bytes": int(ram),
+            "mode": mode, "exr": bool(exr)}
+
+
+def _system_ram_bytes():
+    """(total, available) RAM bytes, either may be None."""
+    total = available = None
+    try:
+        total = os.sysconf("SC_PHYS_PAGES") \
+            * os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError, AttributeError):
+        pass
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    available = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    return total, available
+
+
+def _ram_warning(ram_bytes, total=None, available=None):
+    """Warning text when the in-memory estimate threatens RAM."""
+    limit = available or (int(total * 0.7) if total else None)
+    if not limit or ram_bytes <= limit:
+        return None
+    return (f"memory: holding every frame and pass in RAM needs "
+            f"~{ram_bytes / 1e9:.1f} GB but only "
+            f"~{limit / 1e9:.1f} GB is available — trim frames, "
+            "lower max width, or drop passes, or the job may run "
+            "out of memory mid-generate")
+
+
 def _nearest_existing(path):
     path = os.path.abspath(path)
     while not os.path.exists(path):
@@ -45,7 +158,9 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                    alpha_backend="birefnet", device="auto",
                    export_video=True, export_exr=True,
                    start_frame=0, end_frame=0, max_frames=0,
-                   max_width=0, output=None):
+                   max_width=0, output=None, speed_profile="balanced",
+                   alpha_size=0, depth_size=0, marigold_steps=0,
+                   normal_backend="auto"):
     """Probe a generate request. Returns {ok, errors, warnings, info}.
 
     ``passes`` is the already-validated pass list (pipeline.validate_request);
@@ -58,6 +173,14 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         from .pipeline import LITE_PASSES, GPU_PASSES
         passes = list(LITE_PASSES if profile == "lite" else GPU_PASSES)
     info["passes"] = list(passes)
+
+    if input_inside_output(input_path, out_dir):
+        errors.append(
+            f"input {input_path!r} is inside the output folder "
+            f"{out_dir!r} — generating there could overwrite/delete "
+            "the input itself; move the input out of the output "
+            "folder, or choose an output folder that does not "
+            "contain the input")
 
     # ---- input exists and decodes (one frame) -------------------------
     ext = os.path.splitext(str(input_path))[1].lower()
@@ -149,6 +272,26 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                     info["fps"] = 24.0
                     info["source_frames"] = 1
                     info["input_depth"] = probe["depth"]
+                    info["input_fidelity"] = {
+                        "has_alpha": probe.get("has_alpha"),
+                        "alpha_nonopaque":
+                            probe.get("alpha_nonopaque"),
+                        "exif_orientation":
+                            probe.get("exif_orientation")}
+                    if probe.get("alpha_nonopaque"):
+                        warnings.append(
+                            "input image has a non-opaque embedded "
+                            "alpha channel — decode drops it; the "
+                            "source pass is opaque and the alpha "
+                            "pass comes from the selected alpha "
+                            "backend, not the file")
+                    if probe.get("exif_orientation") not in (None, 1):
+                        warnings.append(
+                            f"EXIF orientation "
+                            f"{probe['exif_orientation']} applied — "
+                            f"the job generates at the displayed "
+                            f"{width}x{height}, not the stored "
+                            "pixel order")
                     if probe["float_out_of_range"]:
                         warnings.append(
                             "float image values fall outside 0-1 "
@@ -174,6 +317,29 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         info["resolution"] = [width, height]
         info["output_resolution"] = [out_w, out_h]
     info["frames_estimate"] = frames_est
+
+    # ---- input fidelity (what decode will lose) ----------------------
+    if is_video and input_path and os.path.isfile(str(input_path)):
+        from . import io_utils as _io
+        fidelity = _io.probe_video_fidelity(str(input_path))
+        info["input_fidelity"] = fidelity
+        warnings.extend(fidelity.get("warnings") or [])
+
+    # ---- NormalCrafter availability (fail before generate) -----------
+    if normal_backend == "normalcrafter":
+        if not is_video:
+            errors.append("NormalCrafter backend works on video "
+                          "input only — use normal_backend='auto' "
+                          "for a still image")
+        if "normal" not in passes:
+            errors.append("NormalCrafter replaces the normal pass "
+                          "— include 'normal' in passes or use "
+                          "normal_backend='auto'")
+        from .backends import NormalCrafterBackend
+        reason = NormalCrafterBackend().availability_reason()
+        info["normalcrafter_available"] = reason is None
+        if reason:
+            errors.append(reason)
 
     # ---- output naming (Windows-safe, length-bounded) -----------------
     # Before v0.124.0 preflight said OK for CON / "job. " / illegal
@@ -226,21 +392,49 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
     try:
         free = shutil.disk_usage(anchor).free
         info["disk_free_bytes"] = free
-        if frames_est and width and height:
-            # Rough: float passes in RAM + PNG/EXR/video on disk. Warn,
-            # never block on an estimate.
-            est = frames_est * width * height * max(1, len(passes)) * 4
-            info["output_estimate_bytes"] = est
-            if free < est:
-                warnings.append(
-                    f"low disk space: ~{est / 1e9:.1f} GB estimated "
-                    f"output but only {free / 1e9:.1f} GB free at "
-                    f"{anchor!r} — trim frames or free space")
     except OSError:
-        pass
+        free = None
+    if frames_est and width and height:
+        # Estimate from the OUTPUT resolution/mode/format/EXR
+        # companion/staging (the old estimate used source
+        # resolution x passes x 4 regardless of max_width, JPEG
+        # vs TIFF, video vs sequence, or the EXR companion).
+        # Warn, never block on an estimate.
+        out_res = info.get("output_resolution") or [width, height]
+        previous = bool(out_dir and os.path.isfile(
+            os.path.join(str(out_dir), "manifest.json")))
+        est = estimate_output_bytes(
+            frames_est, out_res[0], out_res[1], passes,
+            output=output, export_video=export_video,
+            export_exr=export_exr, previous_job=previous)
+        info["output_estimate"] = est
+        info["output_estimate_bytes"] = est["peak_bytes"]
+        info["ram_estimate_bytes"] = est["ram_bytes"]
+        total_ram, avail_ram = _system_ram_bytes()
+        info["ram_total_bytes"] = total_ram
+        info["ram_available_bytes"] = avail_ram
+        ram_warn = _ram_warning(est["ram_bytes"], total_ram,
+                                avail_ram)
+        if ram_warn:
+            warnings.append(ram_warn)
+        if free is not None and free < est["peak_bytes"]:
+            warnings.append(
+                f"low disk space: ~{est['peak_bytes'] / 1e9:.1f} GB "
+                f"peak estimated ({est['mode']} output"
+                + (" + EXR" if est["exr"] else "")
+                + (", incl. staging beside the previous job"
+                   if previous else ", incl. staging")
+                + f") but only {free / 1e9:.1f} GB free at "
+                f"{anchor!r} — trim frames, lower max width, or "
+                "free space")
 
     # ---- dependencies for the passes actually requested ---------------
-    needs_onnx = (any(p in passes for p in ("depth", "normal", "ao"))
+    # Depth Anything (ONNX) runs for depth/ao, and for lite normals
+    # (derived from depth). A gpu normal comes from Marigold
+    # (torch/diffusers below) and must not demand ONNX deps -- a
+    # gpu normal-only job used to block on a model it never runs.
+    needs_onnx = (any(p in passes for p in ("depth", "ao"))
+                  or ("normal" in passes and profile != "gpu")
                   or ("alpha" in passes and alpha_backend == "birefnet"))
     if needs_onnx:
         for dep, fix in (("onnxruntime", "pip install onnxruntime "
@@ -271,13 +465,72 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         errors.append(str(exc))
 
     # ---- export helpers ------------------------------------------------
-    info["ffmpeg"] = shutil.which("ffmpeg")
-    if export_video and is_video and not info["ffmpeg"]:
-        warnings.append("ffmpeg not found on PATH — per-pass videos "
-                        "will be skipped (image sequences still "
-                        "export); install ffmpeg for video output")
-    from . import io_utils
+    from . import ffmpeg_tools
+    info["ffmpeg"] = ffmpeg_tools.find_ffmpeg()
+    info["ffmpeg_status"] = ffmpeg_tools.ffmpeg_status()
+    # Video mode is authoritative when the resolved output is known;
+    # the legacy export_video flag alone implies the default codec.
+    _out_mode = output.get("mode") if output else None
+    video_mode = (_out_mode == "video" if _out_mode
+                  else bool(export_video))
+    if video_mode:
+        from . import output_module
+        codec = str((output or {}).get("video_codec")
+                    or "h264").lower()
+        spec = output_module.CODEC_SPECS.get(codec) or {}
+        encoder = spec.get("ffmpeg")
+        info["video_codec"] = codec
+        info["ffmpeg_encoder"] = encoder
+        if not info["ffmpeg"]:
+            # Not a blocker and not a skip: video encode auto-installs
+            # the bundled ffmpeg. Sequence/EXR/still never need it.
+            warnings.append("ffmpeg not found yet — it will be "
+                            "installed automatically before encoding "
+                            "(image sequence / EXR output never needs "
+                            "ffmpeg)")
+        elif encoder:
+            available = ffmpeg_tools.encoder_available(encoder)
+            info["ffmpeg_encoder_available"] = available
+            if available is False:
+                # ffmpeg exists but cannot encode the chosen codec:
+                # auto-install will not replace a present binary, so
+                # this used to burn the whole generate and fail at
+                # encode. Block now, naming encoder + fix.
+                errors.append(
+                    f"ffmpeg at {info['ffmpeg']!r} has no "
+                    f"{encoder} encoder, so "
+                    f"{spec.get('label', codec)} video cannot be "
+                    "encoded — install a full ffmpeg build with "
+                    f"{encoder} and put it on PATH (or point "
+                    "AMVFX_FFMPEG at one), choose a different video "
+                    "codec/container, or use image sequence output "
+                    "(no ffmpeg needed)")
+            elif available is None:
+                warnings.append(
+                    f"could not verify that ffmpeg provides the "
+                    f"{encoder} encoder for "
+                    f"{spec.get('label', codec)} video; encoding may "
+                    "fail at export — a full ffmpeg build on PATH "
+                    "fixes it")
+    from . import io_utils, speed as speed_mod
     info["exr_available"] = io_utils.has_exr()
+    # Time estimate per speed profile, so the choice is informed
+    # before a long alpha-1024 run starts.
+    try:
+        out_res = info.get("output_resolution") or [width, height]
+        gpu = bool(((info.get("devices") or {}).get("onnx") or {})
+                   .get("is_gpu"))
+        info["time_estimates"] = {
+            name: speed_mod.estimate_seconds(
+                info.get("frames_estimate") or 1,
+                out_res[0], out_res[1], passes, profile=profile,
+                speed_profile=name, alpha_size=alpha_size,
+                depth_size=depth_size,
+                marigold_steps=marigold_steps, gpu=gpu)
+            for name in ("speed", "balanced", "quality")}
+        info["speed_profile"] = speed_profile
+    except Exception:
+        info["time_estimates"] = {}
     if export_exr and not info["exr_available"]:
         warnings.append("OpenEXR package not available — multi-layer "
                         "EXR will be skipped (sequences still export)")
@@ -298,6 +551,11 @@ def summary_line(report):
                     + ("s" if info["frames_estimate"] != 1 else ""))
     if info.get("fps"):
         bits.append(f"{info['fps']:.0f} fps")
+    est = (info.get("time_estimates") or {}).get(
+        info.get("speed_profile") or "balanced")
+    if est:
+        bits.append(f"~{est:.0f}s estimated "
+                    f"({info.get('speed_profile') or 'balanced'})")
     head = "Preflight OK" + (f" ({', '.join(bits)})" if bits else "")
     preview = info.get("output_preview") or {}
     if preview.get("output_dir"):

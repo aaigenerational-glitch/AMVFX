@@ -50,3 +50,18 @@ recording exactly which model (or derivation) produced each pass.
 - **gpu** — adds the Marigold diffusion models for base color, roughness,
   metallic and model normals, plus the derived specular pass. This is the
   full 7-pass Beeble-equivalent set.
+
+
+## FFmpeg (video encode only)
+
+Image-sequence, EXR and still generation never need FFmpeg. For
+video output AMVFX resolves, in order: `$AMVFX_FFMPEG`, PATH, the
+static binary bundled by the `imageio-ffmpeg` wheel (in
+requirements; auto-installed into the app venv on demand if
+missing), then an app-local `tools/` folder. Licence honesty: the
+imageio-ffmpeg Python wrapper is BSD-2-Clause; the static FFmpeg
+binary it bundles is a separate work under LGPL/GPL depending on
+build configuration (the Windows build enables GPL components such
+as libx264). AMVFX invokes it as a subprocess only; redistributing
+a frozen build that bundles the binary must satisfy that binary's
+licence (notices/source offer) for the exact build shipped.

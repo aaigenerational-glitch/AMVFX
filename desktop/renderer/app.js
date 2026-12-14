@@ -65,11 +65,27 @@ async function runJobInner(kind, body, barId) {
   // this bar starts inside that delay, the old timer must not hide
   // the new job's progress (and Cancel button) with it.
   const jobSeq = (bar._jobSeq = (bar._jobSeq || 0) + 1);
+  let shownPercent = 0;
   const set = (percent, text) => {
-    fill.style.width = percent + "%";
-    pct.textContent = percent + "%";
+    // Monotonic + clamped in the renderer too: a corrupt/stale
+    // percent (NaN, >100, or a stage estimate below the last one)
+    // painted the bar backwards or to NaN% width.
+    const n = Number(percent);
+    if (Number.isFinite(n))
+      shownPercent = Math.max(shownPercent,
+                              Math.min(100, Math.max(0, Math.round(n))));
+    fill.style.width = shownPercent + "%";
+    pct.textContent = shownPercent + "%";
+    bar.setAttribute("aria-valuenow", String(shownPercent));
     if (text) stage.textContent = text;
   };
+  // The previous job's Cancel button (and its closure over the old
+  // job id) stayed clickable while this job was starting: clicking
+  // it cancelled the OLD job and painted over this one's start.
+  const staleCancel = bar.querySelector(".progress-cancel");
+  if (staleCancel) { staleCancel.hidden = true;
+                     staleCancel.disabled = true;
+                     staleCancel.onclick = null; }
   set(2, "Starting…");
   let started;
   try { started = await api("POST", "/api/job/start", { kind, ...body }); }
@@ -152,6 +168,7 @@ async function runJobInner(kind, body, barId) {
     if (job.status === "error") {
       hideCancel();
       bar.classList.add("error");
+      set(job.percent, "Error: " + (job.error || "job failed"));
       throw new Error(job.error || "job failed");
     }
   }
@@ -304,6 +321,11 @@ function applySettings(s, forceKeys) {
   // change event fires here), silently using the lite alpha model.
   restoreSelect("gen-device", s.device, "auto");
   $("gen-alpha-quality").checked = !!s.alpha_quality;
+  restoreSelect("gen-speed-profile", s.speed_profile, "balanced");
+  restoreSelect("gen-alpha-size", String(s.alpha_size ?? 0), "0");
+  restoreSelect("gen-depth-size", String(s.depth_size ?? 0), "0");
+  $("gen-marigold-steps").value = s.marigold_steps ?? 0;
+  restoreSelect("gen-encode-preset", s.encode_preset || "", "");
   restoreSelect("gen-collision", s.collision_policy, "overwrite");
   $("gen-resume").checked = s.resume !== false;
   restoreSelect("gen-output-mode", s.output_mode, "sequence");
@@ -399,12 +421,16 @@ function saveSettings(patch) {
 }
 
 async function renderThumbs(el, previews, onPick) {
+  // Two renders into one strip interleaved at the fileUrl await:
+  // the older job's thumbnails appended into the newer strip.
+  const seq = (el._thumbSeq = (el._thumbSeq || 0) + 1);
   el.innerHTML = "";
   for (const p of previews || []) {
     const btn = document.createElement("button");
     btn.className = "thumb";
     const img = document.createElement("img");
     img.src = await fileUrl(p.path);
+    if (seq !== el._thumbSeq) return;
     const label = document.createElement("span");
     label.textContent = p.label;
     btn.append(img, label);
@@ -572,6 +598,7 @@ async function refreshStatus() {
   applySettings(state.settings);
   renderSettingsNote();
   renderPresets(); renderExtensions(); renderModels(); renderDeviceHint();
+  renderFfmpegStatus(state.ffmpeg);
   renderHistory(state.history);
   return true;
 }
@@ -767,6 +794,11 @@ function generateSettingsPatch() {
   return { profile: $("gen-profile").value,
     device: $("gen-device").value,
     alpha_quality: $("gen-alpha-quality").checked,
+    speed_profile: $("gen-speed-profile").value,
+    alpha_size: Number($("gen-alpha-size").value),
+    depth_size: Number($("gen-depth-size").value),
+    marigold_steps: Number($("gen-marigold-steps").value),
+    encode_preset: $("gen-encode-preset").value,
     collision_policy: $("gen-collision").value,
     resume: $("gen-resume").checked,
     output_mode: $("gen-output-mode").value,
@@ -778,7 +810,9 @@ function generateSettingsPatch() {
     export_fps: Number($("gen-fps").value),
     max_width: Number($("gen-max-width").value) };
 }
-["gen-profile", "gen-device", "gen-alpha-quality", "gen-collision",
+["gen-profile", "gen-device", "gen-alpha-quality", "gen-speed-profile",
+ "gen-alpha-size", "gen-depth-size", "gen-marigold-steps",
+ "gen-encode-preset", "gen-collision",
  "gen-resume", "gen-output-mode", "gen-exr-companion", "gen-imgfmt",
  "gen-container", "gen-codec", "gen-crf", "gen-fps",
  "gen-max-width"].forEach((id) =>
@@ -874,6 +908,11 @@ $("gen-run").addEventListener("click", async () => {
       input: input, profile: $("gen-profile").value,
       device: $("gen-device").value,
       alpha_quality: $("gen-alpha-quality").checked,
+      speed_profile: $("gen-speed-profile").value,
+      alpha_size: Number($("gen-alpha-size").value),
+      depth_size: Number($("gen-depth-size").value),
+      marigold_steps: Number($("gen-marigold-steps").value),
+      encode_preset: $("gen-encode-preset").value,
       output_mode: $("gen-output-mode").value,
       exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
@@ -903,9 +942,11 @@ $("gen-run").addEventListener("click", async () => {
     genResultInput = input;
     $("rel-job").value = r.job_dir;
     appliedLastJobDir = r.job_dir;
-    $("gen-status").textContent = r.manifest && r.manifest.resumed
+    $("gen-status").textContent = (r.manifest && r.manifest.resumed
       ? `Reused completed job: ${r.job_dir} (${r.manifest.resume_reason || "identical settings"}) — presets below are rendered on YOUR clip.`
-      : `Done: ${r.job_dir} — presets below are rendered on YOUR clip.`;
+      : `Done: ${r.job_dir} — presets below are rendered on YOUR clip.`) +
+      ((r.warnings || []).length
+        ? ` ⚠ ${r.warnings.join("; ")}` : "");
     renderThumbs($("gen-previews"), r.preset_previews, (p) => {
       goto("relight"); renderRelight(p.preset);
     });
@@ -1208,6 +1249,28 @@ async function checkUpdates() {
   return info;
 }
 $("update-check").addEventListener("click", checkUpdates);
+function renderFfmpegStatus(f) {
+  const el = $("gen-ffmpeg-status");
+  if (!el || !f) return;
+  el.textContent = f.available
+    ? `FFmpeg ready (${f.source}) — video output available.`
+    : "FFmpeg not installed yet — image sequence / EXR work " +
+      "without it; video output installs it automatically.";
+}
+$("gen-ffmpeg-install").addEventListener("click", async () => {
+  const btn = $("gen-ffmpeg-install");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $("gen-ffmpeg-status").textContent = "Installing FFmpeg…";
+  try {
+    const r = await api("POST", "/api/ffmpeg/install", {});
+    if (r.error) throw new Error(r.error);
+    renderFfmpegStatus(r);
+  } catch (e) {
+    $("gen-ffmpeg-status").textContent =
+      "FFmpeg install failed: " + e.message;
+  } finally { btn.disabled = false; }
+});
 $("sync-extensions").addEventListener("click", async () => {
   const btn = $("sync-extensions");
   if (btn.disabled) return;
@@ -1216,6 +1279,8 @@ $("sync-extensions").addEventListener("click", async () => {
     "Syncing After Effects / Blender / Resolve copies…";
   try {
     const r = await api("POST", "/api/extensions/sync", {});
+    if (!r || r.error)
+      throw new Error((r && r.error) || "no reply from the engine");
     const rows = r.extension_sync || [];
     const bad = rows.filter((e) => e.status === "error");
     $("update-notes").innerHTML = rows.map((e) =>
@@ -1223,8 +1288,11 @@ $("sync-extensions").addEventListener("click", async () => {
       (e.detail ? ` — ${esc(e.detail)}` : "") + "</li>").join("");
     $("update-status").textContent = bad.length
       ? "Some extensions could not update — see notes below."
-      : "Host extensions are at the app version. Restart the host " +
-        "apps to load them.";
+      : rows.length
+        ? "Host extensions are at the app version. Restart the " +
+          "host apps to load them."
+        : "No Blender / After Effects / Resolve install detected; " +
+          "nothing to sync.";
   } catch (e) {
     $("update-status").textContent = "Extension sync failed: " + e.message;
   } finally { btn.disabled = false; }
@@ -1240,7 +1308,9 @@ $("update-apply").addEventListener("click", async () => {
   $("update-check").disabled = true;
   $("update-status").textContent = "Updating (preserving your data)…";
   const r = await runJob("update-apply", {}, "upd-progress")
-    .catch((e) => ({ error: e.message }));
+    .catch((e) => ({ error: e.message })) || {};
+  const syncBad = (r.extension_sync || [])
+    .filter((e) => e.status === "error");
   if (!r.updated) {
     updateApplying = false;
     $("update-apply").disabled = false;
@@ -1251,7 +1321,11 @@ $("update-apply").addEventListener("click", async () => {
     const tick = () => {
       $("update-status").textContent =
         `Updated to v${r.version}. Restarting AMVFX in ${left}s… ` +
-        "(settings, presets and models preserved)";
+        "(settings, presets and models preserved)" +
+        (syncBad.length
+          ? ` ⚠ ${syncBad.length} host extension(s) could not ` +
+            "sync — use Sync host extensions after the restart."
+          : "");
       if (left-- <= 0) {
         if (window.amvfx && window.amvfx.relaunch) window.amvfx.relaunch();
         else location.reload();
@@ -1261,22 +1335,51 @@ $("update-apply").addEventListener("click", async () => {
     };
     tick();
   } else {
-    $("update-status").textContent = r.error || "Already up to date.";
+    $("update-status").textContent = r.error ||
+      (syncBad.length
+        ? "App is up to date, but some host extensions could not " +
+          "sync: " + syncBad.map((e) => e.name).join(", ") +
+          " — see Sync host extensions."
+        : "Already up to date.");
   }
 });
 $("open-installer").addEventListener("click", () => {
   if (window.amvfx) window.amvfx.openInstaller();
 });
 ["upd-auto", "upd-interval", "upd-countdown"].forEach((id) =>
-  $(id).addEventListener("change", () => saveSettings({
-    auto_update: $("upd-auto").checked,
-    update_interval_hours: Number($("upd-interval").value),
-    update_countdown_seconds: Number($("upd-countdown").value),
-  })));
+  $(id).addEventListener("change", () => {
+    // Empty boxes read as Number("") === 0: clearing the interval
+    // silently saved 0 (clamped server-side to hourly checks) and
+    // a failed save was an unhandled rejection with the control
+    // still showing the unsaved value.
+    const interval = $("upd-interval").value;
+    const countdown = $("upd-countdown").value;
+    if (!Number.isInteger(Number(interval)) ||
+        Number(interval) < 1 || Number(interval) > 720 ||
+        !Number.isInteger(Number(countdown)) ||
+        Number(countdown) < 0 || Number(countdown) > 3600 ||
+        interval === "" || countdown === "") {
+      $("update-status").textContent =
+        "Check every must be a whole number 1-720 hours and " +
+        "countdown 0-3600 seconds — that change was not saved.";
+      return;
+    }
+    saveSettings({
+      auto_update: $("upd-auto").checked,
+      update_interval_hours: Number(interval),
+      update_countdown_seconds: Number(countdown),
+    }).catch((e) => {
+      $("update-status").textContent =
+        "Could not save auto-update settings: " + e.message;
+    });
+  }));
 
 function startCountdown(seconds, latest) {
   clearInterval(countdownTimer);
-  let left = seconds;
+  // A non-finite countdown never reached <= 0: the box sat at
+  // "NaNs" forever and the auto-update silently never fired.
+  let left = Number.isFinite(Number(seconds))
+    ? Math.max(0, Math.min(3600, Math.round(Number(seconds)))) : 60;
   const box = $("update-countdown");
   box.hidden = false; goto("updates");
   const tick = () => {
@@ -1342,7 +1445,15 @@ $("set-save").addEventListener("click", async () => {
   }
 });
 $("set-export").addEventListener("click", async () => {
-  const data = await api("GET", "/api/settings/export");
+  const data = await api("GET", "/api/settings/export")
+    .catch((e) => ({ error: e.message }));
+  if (!data || data.error || !data.settings) {
+    // The error body used to be downloaded as the settings file
+    // under a success message.
+    $("set-status").textContent = "Export failed: " +
+      ((data && data.error) || "engine returned no settings");
+    return;
+  }
   const blob = new Blob([JSON.stringify(data, null, 2)],
                         { type: "application/json" });
   const a = document.createElement("a");
@@ -1364,9 +1475,15 @@ $("set-import-file").addEventListener("change", async (e) => {
     if (!r || r.error || !r.settings)
       throw new Error((r && r.error) || "not an AMVFX export file");
     state.settings = r.settings;
+    if (Array.isArray(r.custom_presets)) {
+      state.custom_presets = r.custom_presets;
+      renderPresets();
+    }
     applySettings(state.settings, null); // import replaces everything
+    refreshLookOptions();
     $("set-status").textContent =
-      `Imported settings + ${r.custom_presets.length} custom preset(s).`;
+      `Imported settings + ${(r.custom_presets || []).length} ` +
+      "custom preset(s).";
   } catch (err) {
     $("set-status").textContent = "Import failed: " + err.message;
   }
@@ -2325,6 +2442,11 @@ function renderDiscover() {
       runModelJob("install-model", { model: b.dataset.discover }, () => {
         const hit = discoverResults.find((r) => r.repo === b.dataset.discover);
         if (hit) hit.installed = true;
+        // onDone runs after runModelJob's renderDiscover, and a
+        // discovered (not-in-library) model is not in state.models
+        // for syncDiscoverInstalled to flip: without this repaint
+        // the card kept an enabled Install button after installing.
+        renderDiscover();
       })));
 }
 async function runDiscover() {
@@ -2478,9 +2600,10 @@ let stageRunToken = 0, stageBusy = false;
 function invalidateStageResult(announce) {
   stageRunToken++;
   const had = !$("stage-img").hidden || stageBusy;
-  stageBusy = false;
-  $("stage-run").disabled = false;
-  $("stage-save").disabled = false;
+  // Do NOT clear stageBusy/re-enable here: the in-flight request
+  // is still writing the shared preview file, and a second run
+  // started now raced it (token only chose the status line).
+  // runStage's finally re-enables when the request settles.
   $("stage-img").hidden = true;
   $("stage-img").removeAttribute("src");
   if (announce && had)
@@ -2496,10 +2619,10 @@ let looksApplyBusy = false;
 function invalidateLooksPreviews(announce) {
   looksPreviewToken++;
   looksApplyToken++;
-  looksApplyBusy = false;
+  // Busy flags stay set until the in-flight preview/apply settles:
+  // clearing them here let a second preview prune the first one's
+  // thumbnails and a second apply write the same output/.cube.
   const had = $("looks-strip").children.length > 0 || looksBusy;
-  looksBusy = false;
-  $("looks-previews").disabled = false;
   $("looks-strip").innerHTML = "";
   if (announce && had)
     $("looks-status").textContent =
@@ -2567,6 +2690,7 @@ $("stage-reset").addEventListener("click", () => {
     "default shadow/rim, no finish look — composite again to preview.";
 });
 async function runStage(outPath) {
+  if (stageBusy) return;
   const nums = readStageNumbers();
   if (nums.error) {
     $("stage-status").textContent = "Error: " + nums.error;
@@ -2588,11 +2712,16 @@ async function runStage(outPath) {
     look: $("stage-look").value || undefined };
   if (nums.scale !== undefined) body.scale = nums.scale;
   if (outPath) body.out = outPath;
-  const r = await api("POST", "/api/stage", body).catch((e) => ({ error: e.message }));
+  let r;
+  try {
+    r = await api("POST", "/api/stage", body)
+      .catch((e) => ({ error: e.message }));
+  } finally {
+    stageBusy = false;
+    $("stage-run").disabled = false;
+    $("stage-save").disabled = false;
+  }
   if (token !== stageRunToken) return; // inputs changed / newer run won
-  stageBusy = false;
-  $("stage-run").disabled = false;
-  $("stage-save").disabled = false;
   if (!r || r.error) {
     invalidateStageResult(false); // never leave the old composite up
     $("stage-status").textContent = "Error: " + ((r && r.error) || "failed");
@@ -2633,6 +2762,7 @@ $("stage-save").addEventListener("click", async () => {
   runStage(outPath);
 });
 $("looks-previews").addEventListener("click", async () => {
+  if (looksBusy) return;
   // Snapshot: thumbnails apply to THIS image/frame even if the fields
   // are edited afterwards (editing also clears the strip).
   const frameEl = $("looks-frame");
@@ -2650,11 +2780,15 @@ $("looks-previews").addEventListener("click", async () => {
   looksBusy = true;
   $("looks-previews").disabled = true;
   $("looks-status").textContent = "Rendering looks on your image…";
-  const r = await api("POST", "/api/looks/previews", snapshot)
-    .catch((e) => ({ error: e.message }));
+  let r;
+  try {
+    r = await api("POST", "/api/looks/previews", snapshot)
+      .catch((e) => ({ error: e.message }));
+  } finally {
+    looksBusy = false;
+    $("looks-previews").disabled = false;
+  }
   if (token !== looksPreviewToken) return; // newer preview/input won
-  looksBusy = false;
-  $("looks-previews").disabled = false;
   if (!r || r.error) {
     invalidateLooksPreviews(false); // never leave the old strip up
     $("looks-status").textContent = "Error: " + ((r && r.error) || "failed");
@@ -2690,12 +2824,14 @@ $("looks-previews").addEventListener("click", async () => {
       $("looks-status").textContent =
         `Applying ${p.name} to frame ${snapshot.frame + 1} of ` +
         `${snapshot.image}…`;
-      const a = await api("POST", "/api/looks/apply",
-        { image: snapshot.image, look: p.name, export_cube: true,
-          frame: snapshot.frame })
-        .catch((e) => ({ error: e.message }));
+      let a;
+      try {
+        a = await api("POST", "/api/looks/apply",
+          { image: snapshot.image, look: p.name, export_cube: true,
+            frame: snapshot.frame })
+          .catch((e) => ({ error: e.message }));
+      } finally { looksApplyBusy = false; }
       if (token !== looksApplyToken) return; // input changed mid-apply
-      looksApplyBusy = false;
       $("looks-status").textContent = (!a || a.error)
         ? "Error: " + ((a && a.error) || "failed")
         : `Applied ${p.name} (frame ${snapshot.frame + 1}): ` +

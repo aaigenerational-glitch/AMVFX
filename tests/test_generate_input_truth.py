@@ -61,8 +61,8 @@ def test_alpha_quality_string_is_not_true():
         with pytest.raises(ValueError, match="alpha_quality"):
             pipeline.validate_request(alpha_quality=bad)
     assert pipeline.validate_request(alpha_quality=True)
-    assert desktop_api._alpha_quality({}, "gpu") is True
-    assert desktop_api._alpha_quality({}, "lite") is False
+    assert desktop_api._alpha_quality({}, "gpu") is None  # speed profile decides (v0.193.0)
+    assert desktop_api._alpha_quality({}, "lite") is None
     assert desktop_api._alpha_quality({"alpha_quality": False},
                                       "gpu") is False
     with pytest.raises(ValueError, match="alpha_quality"):

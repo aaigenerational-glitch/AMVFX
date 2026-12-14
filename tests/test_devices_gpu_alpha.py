@@ -115,7 +115,7 @@ def test_generate_per_frame_progress_and_device_provenance(monkeypatch):
     from amvfx import backends, pipeline
 
     class FakeAlpha:
-        def __init__(self, quality=False, device="auto"):
+        def __init__(self, quality=False, device="auto", size=0):
             self.quality = quality
             self.device_info = {"provider": "CPUExecutionProvider",
                                 "device": "cpu", "is_gpu": False,
@@ -172,7 +172,7 @@ def test_desktop_generate_wires_alpha_quality_and_device(monkeypatch, tmp_path):
                          {"input": src, "profile": "gpu",
                           "passes": ["alpha"], "device": "gpu"},
                          lambda m, f=None: None)
-    assert calls["alpha_quality"] is True and calls["device"] == "gpu"
+    assert calls["alpha_quality"] is None and calls["device"] == "gpu"  # balanced default, not forced 1024
 
     desktop_api._run_job("generate",
                          {"input": src, "profile": "gpu", "passes": ["alpha"],
@@ -183,5 +183,5 @@ def test_desktop_generate_wires_alpha_quality_and_device(monkeypatch, tmp_path):
     desktop_api._run_job("generate",
                          {"input": src, "profile": "lite", "passes": ["alpha"]},
                          lambda m, f=None: None)
-    assert calls["alpha_quality"] is False
+    assert calls["alpha_quality"] is None
     assert calls["device"] == "auto"

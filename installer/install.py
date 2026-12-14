@@ -96,11 +96,23 @@ def payload_version():
 
 
 def _ver_tuple(text):
+    # Same rules as amvfx.updater.parse_version: a prerelease/build
+    # suffix must not merge into the patch number ("0.94.0-rc1"
+    # parsed as (0, 94, 1), so the installer thought itself newer
+    # than the release and never self-updated), isdigit() matches
+    # superscripts int() crashes on, and a huge digit run must not
+    # hit Python's int-conversion limit.
+    core = str(text).strip().lstrip("vV")
+    core = core.split("-", 1)[0].split("+", 1)[0]
     out = []
-    for chunk in str(text).strip().lstrip("vV").split("."):
-        digits = "".join(c for c in chunk if c.isdigit())
-        out.append(int(digits) if digits else 0)
-    return tuple(out)
+    for chunk in core.split("."):
+        digits = ""
+        for c in chunk.strip():
+            if not ("0" <= c <= "9"):
+                break
+            digits += c
+        out.append(int(digits[:18]) if digits else 0)
+    return tuple(out) or (0,)
 
 
 def self_update_payload(log_fn=log):
@@ -146,12 +158,14 @@ def self_update_payload(log_fn=log):
                     raise RuntimeError("unsafe path in update archive")
             z.extractall(work)
         roots = [d for d in os.listdir(work)
-                 if os.path.isdir(os.path.join(work, d))]
+                 if d != "__MACOSX"
+                 and os.path.isdir(os.path.join(work, d))]
         if len(roots) != 1:
             raise RuntimeError("unexpected archive layout")
         src_root = os.path.join(work, roots[0])
-        if not os.path.isfile(os.path.join(src_root, "VERSION")):
-            raise RuntimeError("archive missing VERSION")
+        if not (os.path.isfile(os.path.join(src_root, "VERSION"))
+                and os.path.isdir(os.path.join(src_root, "amvfx"))):
+            raise RuntimeError("archive missing VERSION/amvfx")
         PAYLOAD = src_root
         log_fn(f"Installer payload updated to v{payload_version()}.")
         return payload_version()
@@ -235,6 +249,28 @@ def detect_ae_panel_dirs():
     return []
 
 
+def detect_ae_user_panel_dirs(app_dirs=None):
+    """Per-user ScriptUI Panels: Documents/Adobe/After Effects
+    <year>/Scripts/ScriptUI Panels (no admin needed)."""
+    override = os.environ.get("AMVFX_AE_USER_PANEL_DIRS")
+    if override:
+        return [p for p in override.split(os.pathsep) if p]
+    docs = os.path.join(os.path.expanduser("~"), "Documents", "Adobe")
+    found = sorted(glob.glob(os.path.join(
+        docs, "After Effects *", "Scripts", "ScriptUI Panels")))
+    if found:
+        return found
+    out = []
+    for d in app_dirs or []:
+        for part in d.replace("\\", "/").split("/"):
+            if part.startswith("Adobe After Effects "):
+                out.append(os.path.join(
+                    docs,
+                    "After Effects " + part.rsplit(" ", 1)[-1],
+                    "Scripts", "ScriptUI Panels"))
+    return sorted(set(out))
+
+
 def detect_cep_dir():
     override = os.environ.get("AMVFX_CEP_DIR")
     if override:
@@ -255,6 +291,17 @@ def detect_cep_dir():
 
 def install_app(target, dry):
     log(f"App -> {target}")
+    if not target or not str(target).strip():
+        raise SystemExit("AMVFX installer: install folder is empty "
+                         "-- choose a folder and retry.")
+    # Installing over the payload folder itself (the repo/installer
+    # folder picked as target) rmtree'd each payload dir and then
+    # copied from the hole it just made, destroying the source.
+    if os.path.realpath(target) == os.path.realpath(PAYLOAD):
+        raise SystemExit(
+            "AMVFX installer: the install folder is the installer "
+            f"payload folder itself ({PAYLOAD}) -- choose a "
+            "different folder; nothing was changed.")
     if dry:
         return
     os.makedirs(target, exist_ok=True)
@@ -262,11 +309,24 @@ def install_app(target, dry):
         src = os.path.join(PAYLOAD, item)
         dst = os.path.join(target, item)
         if os.path.isdir(src):
-            if os.path.exists(dst):
+            if os.path.isdir(dst) and not os.path.islink(dst):
                 shutil.rmtree(dst)
+            elif os.path.lexists(dst):
+                os.remove(dst)
             shutil.copytree(src, dst, ignore=IGNORE)
         elif os.path.isfile(src):
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
             shutil.copy2(src, dst)
+        elif os.path.lexists(dst):
+            # Item dropped from this release: the updater removes
+            # it, the installer used to leave the stale copy behind
+            # forever (an old module shadowing the new app).
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
+            else:
+                os.remove(dst)
+            log(f"Removed {item} (no longer in this release)")
     # App icon binaries are generated from desktop/assets/icon.svg
     # (they cannot ride the text-only update channel).
     try:
@@ -396,9 +456,17 @@ def install_blender_addon(target, dry):
                 + "\nexcept Exception: pass\n"
                 "bpy.ops.wm.save_userpref()")
         try:
-            subprocess.run([binary, "-b", "--python-expr", expr],
-                           capture_output=True, timeout=300)
-            log("Blender add-on: enabled (restart Blender if it is open).")
+            done = subprocess.run([binary, "-b", "--python-expr", expr],
+                                  capture_output=True, timeout=300)
+            if done.returncode == 0:
+                log("Blender add-on: enabled (restart Blender if it "
+                    "is open).")
+            else:
+                # The return code was ignored: a Blender that
+                # failed to start/enable still logged "enabled".
+                log("Blender add-on: copied, but auto-enable exited "
+                    f"with code {done.returncode}; enable it in "
+                    "Edit > Preferences > Add-ons.")
         except Exception as exc:
             log(f"Blender add-on: auto-enable failed ({exc}); enable it in "
                 "Edit > Preferences > Add-ons.")
@@ -420,10 +488,30 @@ def install_ae_panel(target, dry):
             continue
         try:
             shutil.copy2(src, dst)
-        except PermissionError:
-            log("AE panel: permission denied (the Adobe Program Files folder "
-                "needs admin). Copy AE/AMVFX_Panel.jsx there manually, or "
-                "re-run this installer as administrator.")
+        except OSError:
+            # Errno 13: Program Files needs admin. AE also loads
+            # the per-user Documents copy — install that instead
+            # of failing (John, 2026-12-13).
+            user_dirs = detect_ae_user_panel_dirs(dirs)
+            done = False
+            for ud in user_dirs:
+                try:
+                    os.makedirs(ud, exist_ok=True)
+                    shutil.copy2(src, os.path.join(ud,
+                                                   "AMVFX_Panel.jsx"))
+                    log(f"AE panel -> {ud} (per-user copy; app "
+                        "folder needs admin). Restart After "
+                        "Effects to load it.")
+                    done = True
+                except OSError as exc:
+                    log(f"AE panel: per-user copy failed ({exc}).")
+            if not done:
+                log("AE panel: permission denied (the Adobe Program "
+                    "Files folder needs admin) and no per-user "
+                    "folder worked. Copy AE/AMVFX_Panel.jsx into "
+                    "Documents/Adobe/After Effects <year>/Scripts/"
+                    "ScriptUI Panels manually, or re-run this "
+                    "installer as administrator.")
 
 
 def install_cep(target, dry):
@@ -440,6 +528,16 @@ def install_cep(target, dry):
         src = target_src
     log(f"AE CEP extension -> {dst}")
     if dry:
+        return
+    if not os.environ.get("AMVFX_CEP_DIR") and not (
+            os.path.isdir(base)
+            or os.path.isdir(os.path.dirname(base))):
+        # No Adobe CEP folder at all = no After Effects: creating
+        # the whole Adobe tree on such a machine (the checkbox
+        # defaults on) left orphan folders and claimed an install
+        # no host would ever load. Same rule as host sync.
+        log("AE CEP extension: no After Effects CEP folder "
+            "detected - skipped.")
         return
     os.makedirs(base, exist_ok=True)
     if os.path.exists(dst):
@@ -486,6 +584,12 @@ def install_davinci(target, dry):
     dst = os.path.join(dst_dir, "AMVFX_Resolve.py")
     log(f"DaVinci Resolve script -> {dst}")
     if dry or not os.path.isfile(src):
+        return
+    if not os.environ.get("AMVFX_RESOLVE_SCRIPTS_DIR") and not (
+            os.path.isdir(dst_dir)
+            or os.path.isdir(os.path.dirname(dst_dir))):
+        log("DaVinci Resolve script: no Resolve scripts folder "
+            "detected - skipped.")
         return
     os.makedirs(dst_dir, exist_ok=True)
     shutil.copy2(src, dst)
@@ -595,9 +699,27 @@ def install_shortcut(target, dry):
 # UI: GUI checkboxes, terminal prompts, or flags
 # --------------------------------------------------------------------------
 
+# auto_update is deliberately NOT a default: do_install only writes
+# the preference when a surface explicitly chose it (GUI checkbox
+# seeded from the saved value, terminal prompt, --auto-update flag).
+# Defaulting it True silently re-enabled auto-update on every
+# reinstall for users who had turned it off in the app.
 DEFAULTS = dict(app=True, models=True, full=False, blender=True,
                 ae_panel=True, cep=True, davinci=True, shortcut=True,
-                repair=False, auto_update=True)
+                repair=False)
+
+
+def _saved_auto_update():
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".amvfx",
+                               "settings.json"),
+                  encoding="utf-8") as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict) and "auto_update" in cfg:
+            return bool(cfg["auto_update"])
+    except Exception:
+        pass
+    return True
 
 
 def gui_choices():
@@ -609,6 +731,7 @@ def gui_choices():
     boot_log = []
     version = self_update_payload(log_fn=boot_log.append)
     state = dict(DEFAULTS)
+    state["auto_update"] = _saved_auto_update()
     if _looks_like_install(default_target()):
         state["repair"] = True
     BG, CARD, FG, MUTED, ACCENT = ("#14101f", "#1e1832", "#f2efff",
@@ -706,9 +829,13 @@ def prompt_choices():
         ("cep", "Install the After Effects CEP extension (unsigned mode)?"),
         ("davinci", "Install the DaVinci Resolve script?"),
         ("shortcut", "Create a Desktop shortcut that opens the app?"),
+        ("auto_update", "Auto-update app + extensions together "
+                        "(notification + countdown)?"),
     ]
     for key, q in questions:
-        d = "Y" if DEFAULTS[key] else "n"
+        default_on = (_saved_auto_update() if key == "auto_update"
+                      else DEFAULTS[key])
+        d = "Y" if default_on else "n"
         ans = input(f"{q} [{'Y/n' if d == 'Y' else 'y/N'}]: ").strip().lower()
         state[key] = (ans not in ("n", "no")) if d == "Y" else (ans in ("y", "yes"))
     return state
@@ -716,8 +843,19 @@ def prompt_choices():
 
 def do_install(state, dry=False, gui_log=None):
     global log
+    # The GUI log sink used to replace the module log forever, so a
+    # later CLI/test install in the same process wrote into a dead
+    # Tk widget. Restore it when this install returns.
+    _prev_log = log
     if gui_log:
         log = gui_log
+    try:
+        return _do_install(state, dry=dry)
+    finally:
+        log = _prev_log
+
+
+def _do_install(state, dry=False):
     target = state["target"]
     repair = state.get("repair", False)
     if repair:
@@ -736,6 +874,21 @@ def do_install(state, dry=False, gui_log=None):
     install_app(target, dry)
     if not state.get("skip_venv"):
         install_venv(target, state.get("full", False), dry)
+    if not dry:
+        # FFmpeg is only needed for video output, but install the
+        # bundled one anyway so video never fails on it later.
+        py = _venv_python(target)
+        if os.path.exists(py):
+            r = subprocess.run(
+                [py, "-m", "pip", "install", "imageio-ffmpeg"],
+                capture_output=True, text=True)
+            if r.returncode == 0:
+                log("FFmpeg: bundled binary installed "
+                    "(imageio-ffmpeg) for video output.")
+            else:
+                log("FFmpeg: bundled install failed; video output "
+                    "will retry automatically, image-sequence "
+                    "output works without it.")
     if state.get("models"):
         install_models(target, state.get("full", False), dry)
     if state.get("blender"):
@@ -757,6 +910,8 @@ def do_install(state, dry=False, gui_log=None):
             if os.path.isfile(cfg_path):
                 with open(cfg_path, encoding="utf-8") as f:
                     cfg = json.load(f) or {}
+            if not isinstance(cfg, dict):
+                cfg = {}
             cfg["auto_update"] = bool(state["auto_update"])
             with open(cfg_path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, indent=2)
@@ -787,6 +942,10 @@ def main():
     ap.add_argument("--self-update", action="store_true",
                     help="download the latest payload first if this "
                          "installer folder is outdated")
+    ap.add_argument("--auto-update", dest="auto_update",
+                    action="store_true", default=None)
+    ap.add_argument("--no-auto-update", dest="auto_update",
+                    action="store_false", default=None)
     for name in ("models", "full", "blender", "ae-panel", "cep",
                  "davinci", "shortcut"):
         ap.add_argument(f"--with-{name}", dest=name.replace("-", "_"),
@@ -797,7 +956,7 @@ def main():
 
     flags = {k: v for k, v in vars(args).items()
              if k in ("models", "full", "blender", "ae_panel", "cep",
-                      "davinci", "shortcut")
+                      "davinci", "shortcut", "auto_update")
              and v is not None}
     if args.gui:
         gui_choices()

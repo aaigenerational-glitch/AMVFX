@@ -13,30 +13,59 @@ import math
 import numpy as np
 
 
-def _as_rgb(img, name):
+def _as_float_pixels(img, name):
+    """Pixels as float32 in [0, 1] with dtype truth: uint8/uint16
+    scale by their range (a uint16 plate used to clip to white);
+    bool/complex/string/other-int arrays are refused plainly
+    instead of silently coercing (complex discarded its imaginary
+    part with only a warning, a bool mask became a white plate)."""
     a = np.asarray(img)
+    if np.iscomplexobj(a):
+        raise ValueError(f"{name} must be real-valued, not complex")
+    if a.dtype.kind not in "fiu":
+        raise ValueError(
+            f"{name} must be numeric pixels, got dtype {a.dtype}")
     if a.dtype == np.uint8:
         a = a.astype(np.float32) / 255.0
+    elif a.dtype == np.uint16:
+        a = a.astype(np.float32) / 65535.0
+    elif a.dtype.kind in "iu":
+        raise ValueError(
+            f"{name} integer dtype {a.dtype} has no known range; "
+            "use uint8, uint16 or float pixels in [0, 1]")
     a = np.asarray(a, dtype=np.float32)
+    if a.size and not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} contains non-finite pixels")
+    return a
+
+
+def _as_rgb(img, name):
+    a = _as_float_pixels(img, name)
     if a.ndim != 3 or a.shape[2] != 3 or 0 in a.shape:
         raise ValueError(f"{name} must be an HxWx3 image, got {a.shape}")
-    if not np.all(np.isfinite(a)):
-        raise ValueError(f"{name} contains non-finite pixels")
     return np.clip(a, 0.0, 1.0)
 
 
 def _as_gray(a, shape, name):
-    a = np.asarray(a)
-    if a.dtype == np.uint8:
-        a = a.astype(np.float32) / 255.0
-    a = np.asarray(a, dtype=np.float32)
+    a = _as_float_pixels(a, name)
     if a.ndim == 3 and a.shape[2] == 1:
         a = a[:, :, 0]
     if a.shape != shape:
         raise ValueError(f"{name} shape {a.shape} does not match {shape}")
-    if not np.all(np.isfinite(a)):
-        raise ValueError(f"{name} contains non-finite pixels")
     return np.clip(a, 0.0, 1.0)
+
+
+def _gradient(a):
+    """np.gradient that survives 1-row/1-column frames (a 1xN
+    preview strip crashed rim_light/composite outright): the
+    gradient along a length-1 axis is zero by definition."""
+    gy = np.zeros_like(a)
+    gx = np.zeros_like(a)
+    if a.shape[0] > 1:
+        gy = np.gradient(a, axis=0)
+    if a.shape[1] > 1:
+        gx = np.gradient(a, axis=1)
+    return gy, gx
 
 
 def _finite(value, name, lo, hi, adjustments=None):
@@ -149,23 +178,31 @@ def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
     bbox) so it grounds instead of floating. Depth-aware: a nearer
     subject (higher mean depth over the alpha) casts a darker,
     sharper shadow; a far subject a lighter, softer one."""
-    a = np.asarray(alpha)
-    if a.dtype == np.uint8:
-        a = a.astype(np.float32) / 255.0
-    a = np.asarray(a, dtype=np.float32)
-    if a.ndim != 2 or 0 in a.shape or not np.all(np.isfinite(a)):
+    a = _as_float_pixels(alpha, "alpha")
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]  # same HxWx1 matte _as_gray accepts elsewhere
+    if a.ndim != 2 or 0 in a.shape:
         raise ValueError("alpha must be a finite 2-D map")
     a = np.clip(a, 0.0, 1.0)
     opacity = _finite(opacity, "shadow_opacity", 0.0, 1.0, adjustments)
-    softness = int(round(_finite(softness, "shadow_softness", 0, 64,
-                                 adjustments)))
+    softness_f = _finite(softness, "shadow_softness", 0, 64,
+                         adjustments)
+    softness = int(round(softness_f))
+    if softness != softness_f and adjustments is not None:
+        adjustments.append(
+            f"shadow_softness {softness_f:g} is not a whole "
+            f"pixel count; using {softness}")
     azimuth = _finite(light_azimuth_deg, "light_azimuth_deg", -1e6, 1e6,
                       adjustments)
+    # Validate depth BEFORE the empty/zero early return: a corrupt
+    # or mismatched depth pass used to be silently ignored whenever
+    # the matte was empty or the shadow was switched off, so the
+    # same job failed or passed depending on unrelated settings.
+    d = _as_gray(depth, a.shape, "depth") if depth is not None else None
     if not a.any() or opacity == 0.0:
         return np.zeros_like(a)
     near = 0.5
-    if depth is not None:
-        d = _as_gray(depth, a.shape, "depth")
+    if d is not None:
         near = float((d * a).sum() / max(a.sum(), 1e-9))
     radius = max(0, int(round(softness * (1.4 - 0.8 * near))))
     shadow = a
@@ -196,10 +233,28 @@ def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
     rgb = _as_rgb(character_rgb, "character")
     a = _as_gray(alpha, rgb.shape[:2], "alpha")
     strength = _finite(strength, "rim_strength", 0.0, 4.0, adjustments)
-    width = int(round(_finite(width, "rim_width", 1, 16, adjustments)))
+    width_f = _finite(width, "rim_width", 1, 16, adjustments)
+    width = int(round(width_f))
+    if width != width_f and adjustments is not None:
+        adjustments.append(
+            f"rim_width {width_f:g} is not a whole pixel count; "
+            f"using {width}")
+    # bool/quoted channels float() silently into a colour; refuse
+    # them, and report out-of-range clipping (a 0..255 colour
+    # passed by mistake used to clip to full saturation silently).
+    if isinstance(bright_color, (str, bytes)) or (
+            isinstance(bright_color, (list, tuple)) and any(
+                isinstance(c, (bool, np.bool_, str, bytes))
+                for c in bright_color)):
+        raise ValueError("bright_color must be three finite numbers")
     color = np.asarray(bright_color, dtype=np.float32)
     if color.shape != (3,) or not np.all(np.isfinite(color)):
         raise ValueError("bright_color must be three finite numbers")
+    if np.any((color < 0.0) | (color > 1.0)) \
+            and adjustments is not None:
+        adjustments.append(
+            f"bright_color {[float(c) for c in color]} is outside "
+            "0..1; clipped (colours are float 0..1, not 0..255)")
     color = np.clip(color, 0.0, 1.0)
     eroded = a
     for _ in range(width):
@@ -209,7 +264,7 @@ def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
                                        _shift(eroded, 0, -1)))
         eroded = np.minimum(eroded, a)
     edge = np.clip(a - eroded, 0.0, 1.0)
-    gy, gx = np.gradient(a)
+    gy, gx = _gradient(a)
     rad = math.radians(_finite(azimuth_deg, "azimuth_deg", -1e6,
                                1e6, adjustments))
     # Edge normal points outward (down alpha gradient); rim shows where
@@ -292,7 +347,7 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
             f"plate_shape must be (h, w), got {plate_shape!r}") from None
     dims = []
     for v in (ph_raw, pw_raw):
-        if isinstance(v, bool):
+        if isinstance(v, (bool, np.bool_, str, bytes)):
             raise ValueError(
                 f"plate_shape must be (h, w) of positive integers, "
                 f"got {plate_shape!r}")
@@ -308,14 +363,32 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
                 f"got {plate_shape!r}")
         dims.append(iv)
     ph, pw = dims
+    if ph * pw > 64_000_000:
+        # The canvases are allocated at plate size; an absurd
+        # plate_shape (a swapped width/height from a form, say)
+        # died with a raw MemoryError instead of a plain refusal.
+        raise ValueError(
+            f"plate_shape {plate_shape!r} is over 64 megapixels; "
+            "refusing to allocate the stage canvas")
     adjustments = []
     y_offset = 0.0
+    depth_used = None
     if scale is None:
         if depth_value is not None:
             hint = placement_for_depth(depth_value, adjustments)
             scale, y_offset = hint["scale"], hint["y_offset_frac"]
+            depth_used = _finite(depth_value, "depth_value",
+                                 0.0, 1.0)
         else:
             scale = 0.9
+    elif depth_value is not None:
+        # Both given: the explicit scale wins and the depth hint
+        # (scale AND y offset) is dropped — say so, and still
+        # validate the depth value instead of ignoring junk.
+        _finite(depth_value, "depth_value", 0.0, 1.0, adjustments)
+        adjustments.append(
+            "depth_value ignored for placement because an "
+            "explicit scale was given")
     scale = _finite(scale, "scale", 0.05, 4.0, adjustments)
     cx = _finite(center_x, "center_x", -1.0, 2.0, adjustments)
     by = _finite(bottom_y, "bottom_y", -1.0, 2.0, adjustments) + y_offset
@@ -343,7 +416,8 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
         visible_box, visible_fraction = None, 0.0
     return {"rgb": canvas_rgb, "alpha": canvas_a,
             "placement": {"scale": scale, "center_x": cx,
-                          "bottom_y": by, "box": [x0, y0, out_w, out_h],
+                          "bottom_y": by, "depth_value": depth_used,
+                          "box": [x0, y0, out_w, out_h],
                           "visible_box": visible_box,
                           "visible_fraction": visible_fraction,
                           "clipped": visible_fraction < 1.0,

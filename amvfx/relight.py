@@ -45,6 +45,15 @@ def hex_to_rgb(value):
     if isinstance(value, (list, tuple)):
         if len(value) != 3:
             raise ValueError(f"colour needs 3 channels, got {value!r}")
+        # bool/np.bool_/quoted channels float() silently into a
+        # colour nobody asked for (True -> full red); refuse them
+        # like looks.Look.validated refuses quoted numbers.
+        if any(isinstance(c, (bool, np.bool_, str, bytes, bytearray,
+                              memoryview)) or (
+                isinstance(c, np.ndarray) and c.ndim > 0)
+               for c in value):
+            raise ValueError(
+                f"colour channels must be numbers, got {value!r}")
         try:
             out = tuple(float(c) for c in value)
         except OverflowError:
@@ -55,10 +64,16 @@ def hex_to_rgb(value):
                 if isinstance(c, int) and not isinstance(c, bool)
                 else float(c) for c in value)
             return tuple(float(np.clip(c, 0.0, 1.0)) for c in out)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"colour channels must be numbers, got {value!r}"
+            ) from None
         if not all(math.isfinite(c) for c in out):
             raise ValueError(f"colour channels must be finite, got {value!r}")
         return tuple(float(np.clip(c, 0.0, 1.0)) for c in out)
-    s = str(value).strip().lstrip("#")
+    if not isinstance(value, str):
+        raise ValueError(f"bad hex colour: {value!r}")
+    s = value.strip().lstrip("#")
     if len(s) == 3:
         s = "".join(c * 2 for c in s)
     if len(s) != 6:
@@ -70,9 +85,14 @@ def hex_to_rgb(value):
 
 
 def rgb_to_hex(rgb):
-    vals = tuple(float(c) for c in rgb)
-    if len(vals) != 3 or not all(math.isfinite(c) for c in vals):
+    # Route through hex_to_rgb: it refuses bool/quoted channels and
+    # clips a huge-int channel by sign, where a bare float() here
+    # leaked a raw OverflowError (10**400) / coerced True to red.
+    if isinstance(rgb, np.ndarray) and rgb.ndim == 1:
+        rgb = rgb.tolist()
+    if isinstance(rgb, str) or not isinstance(rgb, (list, tuple)):
         raise ValueError(f"colour needs 3 finite channels, got {rgb!r}")
+    vals = hex_to_rgb(rgb)
     return "#" + "".join(f"{int(round(np.clip(c, 0, 1) * 255)):02x}"
                          for c in vals)
 
@@ -158,20 +178,61 @@ class RelightSettings:
         """Build settings from imported JSON, sanitising every field:
         junk/non-finite numbers, bad colours, unknown styles/kinds fall
         back to defaults instead of crashing or poisoning the render,
-        and the four canonical lights are always present."""
-        data = dict(data or {}) if isinstance(data, dict) else {}
-        defaults = cls()
+        and the four canonical lights are always present. Every
+        fallback, clamp, duplicate and unknown key is recorded in
+        ``adjustments`` — a typo'd key ("exposuree") or a quoted
+        number used to vanish silently, so the render differed from
+        the settings asked for with no explanation."""
         adjustments = []
+        if data is not None and not isinstance(data, dict):
+            adjustments.append(
+                f"settings {data!r:.60} is not an object; "
+                "using defaults")
+            data = {}
+        data = dict(data or {})
+        defaults = cls()
         lights = []
-        for item in data.pop("lights", []) or []:
-            if isinstance(item, dict):
-                lights.append(_clean_light(item, adjustments))
+        raw_lights = data.pop("lights", None)
+        if raw_lights is not None and not isinstance(raw_lights,
+                                                      (list, tuple)):
+            adjustments.append(
+                "lights is not a list; using the default lights")
+            raw_lights = []
+        seen_names = set()
+        for item in raw_lights or []:
+            if not isinstance(item, dict):
+                adjustments.append(
+                    f"lights entry {item!r:.60} is not an object; "
+                    "ignored")
+                continue
+            light = _clean_light(item, adjustments)
+            if light.name in seen_names:
+                # Duplicate names shadowed each other: light(name),
+                # shadow maps and animation all saw only the first,
+                # so the second light rendered but could never be
+                # addressed. Keep the first, say so.
+                adjustments.append(
+                    f"duplicate light {light.name!r} ignored; "
+                    "the first one wins")
+                continue
+            seen_names.add(light.name)
+            lights.append(light)
         named = {}
         for lname in ("key", "fill", "rim", "back"):
-            if isinstance(data.get(lname), dict):
-                named[lname] = data.pop(lname)
-        known = {k: v for k, v in data.items()
-                 if k in cls.__dataclass_fields__ and k != "lights"}
+            if lname in data:
+                if isinstance(data[lname], dict):
+                    named[lname] = data.pop(lname)
+                else:
+                    adjustments.append(
+                        f"{lname} is not an object; ignored")
+                    data.pop(lname)
+        known = {}
+        for k, v in data.items():
+            if k in cls.__dataclass_fields__ and k not in (
+                    "lights", "adjustments"):
+                known[k] = v
+            else:
+                adjustments.append(f"unknown setting {k!r} ignored")
         out = cls()
         for k, v in known.items():
             if k == "animation":
@@ -189,6 +250,9 @@ class RelightSettings:
                     setattr(light, k, _clean_light_field(
                         k, v, getattr(light, k), adjustments,
                         label=f"{lname}.{k}"))
+                else:
+                    adjustments.append(
+                        f"unknown light setting {lname}.{k} ignored")
         out.animation = clean_animation(known.get("animation"),
                                         adjustments)
         out.adjustments = adjustments
@@ -242,8 +306,24 @@ _SETTING_RANGES = {
 }
 
 
-def _finite_float(value, fallback):
-    if isinstance(value, bool):
+def _note(adjustments, message):
+    if adjustments is not None:
+        adjustments.append(message)
+
+
+def _finite_float(value, fallback, adjustments=None, label=None):
+    # bool/np.bool_, a quoted "2.5", bytes and 1-element arrays all
+    # float() silently into a real setting — the same traps
+    # looks.Look.validated / character_stage._finite refuse. A
+    # quoted number in imported settings is a type error, not a
+    # value: fall back and record it instead of rendering with it.
+    if isinstance(value, (bool, np.bool_, str, bytes, bytearray,
+                          memoryview)) or (
+            isinstance(value, np.ndarray) and value.ndim > 0):
+        _note(adjustments,
+              f"{label or 'value'} {value!r:.60} is not a number; "
+              + ("ignored" if fallback is None
+                 else f"using {fallback:g}"))
         return fallback
     try:
         out = float(value)
@@ -254,8 +334,18 @@ def _finite_float(value, fallback):
         # past the desktop API's clean-400 handler.
         return math.inf if value > 0 else -math.inf
     except (TypeError, ValueError):
+        _note(adjustments,
+              f"{label or 'value'} {value!r:.60} is not a number; "
+              + ("ignored" if fallback is None
+                 else f"using {fallback:g}"))
         return fallback
-    return out if math.isfinite(out) else fallback
+    if not math.isfinite(out):
+        _note(adjustments,
+              f"{label or 'value'} {value!r:.60} is not finite; "
+              + ("ignored" if fallback is None
+                 else f"using {fallback:g}"))
+        return fallback
+    return out
 
 
 def _clamped(value, ranges, key, label, adjustments):
@@ -270,20 +360,40 @@ def _clamped(value, ranges, key, label, adjustments):
 
 def _clean_light_field(key, value, fallback, adjustments=None,
                        label=None):
+    label = label or key
     if key in _LIGHT_NUMERIC:
-        return _clamped(_finite_float(value, fallback), _LIGHT_RANGES,
-                        key, label or key, adjustments)
+        return _clamped(
+            _finite_float(value, fallback, adjustments, label),
+            _LIGHT_RANGES, key, label, adjustments)
     if key == "enabled":
-        return value if isinstance(value, bool) else fallback
+        if isinstance(value, bool):
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not true/false; "
+              f"using {fallback}")
+        return fallback
     if key == "kind":
-        return value if value in ("point", "spot", "rim") else fallback
+        if value in ("point", "spot", "rim"):
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not point/spot/rim; "
+              f"using {fallback!r}")
+        return fallback
     if key == "color":
         try:
             return rgb_to_hex(hex_to_rgb(value))
         except (TypeError, ValueError):
+            _note(adjustments,
+                  f"{label} {value!r:.60} is not a colour; "
+                  f"using {fallback}")
             return fallback
     if key == "name":
-        return value if isinstance(value, str) and value.strip() else fallback
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        _note(adjustments,
+              f"light name {value!r:.60} is not a name; "
+              f"using {fallback!r}")
+        return fallback
     return fallback
 
 
@@ -291,6 +401,10 @@ def _clean_light(item, adjustments=None):
     base = Light()
     name = item.get("name") if isinstance(item.get("name"), str) \
         and item.get("name").strip() else base.name
+    for k in item:
+        if k not in Light.__dataclass_fields__:
+            _note(adjustments,
+                  f"unknown light setting {name}.{k} ignored")
     return Light(**{k: _clean_light_field(
         k, item.get(k, getattr(base, k)), getattr(base, k),
         adjustments, label=f"{name}.{k}")
@@ -299,27 +413,50 @@ def _clean_light(item, adjustments=None):
 
 def _clean_setting(key, value, fallback, adjustments=None):
     if key in _SETTING_NUMERIC:
-        return _clamped(_finite_float(value, fallback),
-                        _SETTING_RANGES, key, key, adjustments)
+        return _clamped(
+            _finite_float(value, fallback, adjustments, key),
+            _SETTING_RANGES, key, key, adjustments)
     if key == "cel_steps":
-        if isinstance(value, bool):
+        if isinstance(value, float) and math.isinf(value):
+            out = 6 if value > 0 else 0
+            _note(adjustments,
+                  f"cel_steps {value:g} is not a whole step count "
+                  f"in 0..6; using {out}")
+            return out
+        num = _finite_float(value, None, adjustments, key)
+        if num is None:
             return fallback
-        try:
-            return max(0, min(6, int(value)))
-        except OverflowError:
-            # int(inf) / int(huge float): clamp by sign.
-            return 6 if value > 0 else 0
-        except (TypeError, ValueError):
-            return fallback
+        # _finite_float returns signed inf for a huge int so the
+        # clamp can pull it back; int(inf) would crash instead.
+        out = 6 if num == math.inf else 0 if num == -math.inf \
+            else max(0, min(6, int(num)))
+        if out != num:
+            _note(adjustments,
+                  f"cel_steps {num:g} is not a whole step count "
+                  f"in 0..6; using {out}")
+        return out
     if key in ("ambient_color", "fog_color"):
         try:
             return rgb_to_hex(hex_to_rgb(value))
         except (TypeError, ValueError):
+            _note(adjustments,
+                  f"{key} {value!r:.60} is not a colour; "
+                  f"using {fallback}")
             return fallback
     if key == "style":
-        return value if value in ("anime", "realistic") else fallback
+        if value in ("anime", "realistic"):
+            return value
+        _note(adjustments,
+              f"style {value!r:.60} is not anime/realistic; "
+              f"using {fallback!r}")
+        return fallback
     if key == "composite_alpha":
-        return value if isinstance(value, bool) else fallback
+        if isinstance(value, bool):
+            return value
+        _note(adjustments,
+              f"composite_alpha {value!r:.60} is not true/false; "
+              f"using {fallback}")
+        return fallback
     return fallback
 
 
@@ -329,33 +466,53 @@ _ANIM_GLOBALS = ("exposure", "ambient_intensity")
 
 
 def _clean_keyframe(raw, adjustments=None, label="animation"):
-    """One keyframe dict ({light: {field: value}, exposure: ..}) cleaned."""
+    """One keyframe dict ({light: {field: value}, exposure: ..}) cleaned.
+    Unknown lights/fields and junk values are dropped WITH a note:
+    a typo'd animated field used to produce a static render that
+    still claimed to be animated."""
     end = {}
+    if raw is None:
+        return end
     if not isinstance(raw, dict):
+        _note(adjustments, f"{label} is not an object; ignored")
         return end
     for name, fields in raw.items():
         if name in _ANIM_GLOBALS:
-            val = _finite_float(fields, None)
+            val = _finite_float(fields, None, adjustments,
+                                f"{label}.{name}")
             if val is not None:
                 end[name] = _clamped(val, _SETTING_RANGES, name,
                                      f"{label}.{name}", adjustments)
-        elif name in ("key", "fill", "rim", "back") \
-                and isinstance(fields, dict):
+        elif name in ("key", "fill", "rim", "back"):
+            if not isinstance(fields, dict):
+                _note(adjustments,
+                      f"{label}.{name} is not an object; ignored")
+                continue
             clean = {}
-            for k in _ANIM_LIGHT_FIELDS:
-                if k in fields:
-                    val = _finite_float(fields[k], None)
+            for k, v in fields.items():
+                if k in _ANIM_LIGHT_FIELDS:
+                    val = _finite_float(v, None, adjustments,
+                                        f"{label}.{name}.{k}")
                     if val is not None:
                         clean[k] = _clamped(
                             val, _LIGHT_RANGES, k,
                             f"{label}.{name}.{k}", adjustments)
-            if "color" in fields:
-                try:
-                    clean["color"] = rgb_to_hex(hex_to_rgb(fields["color"]))
-                except (TypeError, ValueError):
-                    pass
+                elif k == "color":
+                    try:
+                        clean["color"] = rgb_to_hex(hex_to_rgb(v))
+                    except (TypeError, ValueError):
+                        _note(adjustments,
+                              f"{label}.{name}.color {v!r:.60} "
+                              "is not a colour; ignored")
+                else:
+                    _note(adjustments,
+                          f"unknown animation field "
+                          f"{label}.{name}.{k} ignored")
             if clean:
                 end[name] = clean
+        else:
+            _note(adjustments,
+                  f"unknown animation target {label}.{name} ignored")
     return end
 
 
@@ -371,24 +528,49 @@ def clean_animation(raw, adjustments=None):
     whole move plays out to the end values by the clip's midpoint
     and then plays back, so the last frame matches the first and the
     clip loops seamlessly (mid_at is a fraction of the outward leg).
-    Non-finite values are dropped, never animated to."""
-    if not isinstance(raw, dict):
+    Non-finite values are dropped, never animated to; every drop,
+    fallback and clamp is noted in ``adjustments`` when given."""
+    if raw is None:
         return {}
+    if not isinstance(raw, dict):
+        _note(adjustments, "animation is not an object; ignored")
+        return {}
+    for k in raw:
+        if k not in ("easing", "end", "mid", "mid_at", "loop"):
+            _note(adjustments, f"unknown animation key {k!r} ignored")
     end = _clean_keyframe(raw.get("end"), adjustments,
                           "animation.end")
     mid = _clean_keyframe(raw.get("mid"), adjustments,
                           "animation.mid")
     if not end and not mid:
         return {}
-    easing = raw.get("easing")
-    out = {"easing": easing if easing in ("linear", "smooth")
-           else "linear", "end": end}
+    easing = raw.get("easing", "linear")
+    if easing not in ("linear", "smooth"):
+        _note(adjustments,
+              f"animation.easing {easing!r:.60} is not "
+              "linear/smooth; using 'linear'")
+        easing = "linear"
+    out = {"easing": easing, "end": end}
     if mid:
-        mid_at = _finite_float(raw.get("mid_at", 0.5), 0.5)
+        mid_at = _finite_float(raw.get("mid_at", 0.5), 0.5,
+                               adjustments, "animation.mid_at")
+        clamped = min(0.95, max(0.05, mid_at))
+        if clamped != mid_at:
+            _note(adjustments,
+                  f"animation.mid_at {mid_at:g} is outside "
+                  f"0.05..0.95; using {clamped:g}")
         out["mid"] = mid
-        out["mid_at"] = min(0.95, max(0.05, mid_at))
-    if raw.get("loop") == "pingpong":
+        out["mid_at"] = clamped
+    elif "mid_at" in raw:
+        _note(adjustments,
+              "animation.mid_at has no mid keyframe; ignored")
+    loop = raw.get("loop")
+    if loop == "pingpong":
         out["loop"] = "pingpong"
+    elif loop not in (None, "once"):
+        _note(adjustments,
+              f"animation.loop {loop!r:.60} is not pingpong; "
+              "playing once")
     return out
 
 
@@ -511,6 +693,9 @@ def preset_names():
 
 
 def preset_label(name):
+    if name not in PRESETS:
+        raise KeyError(f"unknown relight preset {name!r}; "
+                       f"choose from {sorted(PRESETS)}")
     return PRESETS[name][0]
 
 
@@ -604,8 +789,37 @@ def _check_pass_shape(a, shape, name):
                          f"be rendered at the same resolution")
 
 
+def _as_float_pixels(arr, name):
+    """Pass pixels as float32 in [0, 1] with dtype truth.
+
+    uint8/uint16 scale by their range (a uint8 plate used to clip
+    every pixel above 1 to white); bool/complex/string/other-int
+    arrays are refused plainly instead of silently coercing (a
+    complex pass discarded its imaginary part with only a warning),
+    and non-finite pixels name the pass instead of surfacing later
+    as a misleading derived-pass error or black pixels."""
+    a = np.asarray(arr)
+    if np.iscomplexobj(a):
+        raise ValueError(f"{name} pass must be real-valued, not complex")
+    if a.dtype.kind not in "fiu":
+        raise ValueError(
+            f"{name} pass must be numeric pixels, got dtype {a.dtype}")
+    if a.dtype == np.uint8:
+        a = a.astype(np.float32) / 255.0
+    elif a.dtype == np.uint16:
+        a = a.astype(np.float32) / 65535.0
+    elif a.dtype.kind in "iu":
+        raise ValueError(
+            f"{name} pass integer dtype {a.dtype} has no known "
+            "range; use uint8, uint16 or float pixels in [0, 1]")
+    a = np.asarray(a, dtype=np.float32)
+    if a.size and not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} pass contains NaN/inf pixels")
+    return a
+
+
 def _as_rgb(arr, shape, name="source"):
-    a = np.asarray(arr, dtype=np.float32)
+    a = _as_float_pixels(arr, name)
     _check_pass_shape(a, shape, name)
     if a.ndim == 2:
         a = np.repeat(a[..., None], 3, axis=2)
@@ -618,10 +832,21 @@ def _as_rgb(arr, shape, name="source"):
 
 
 def _as_gray(arr, shape=None, name="pass"):
-    a = np.asarray(arr, dtype=np.float32)
+    a = _as_float_pixels(arr, name)
     _check_pass_shape(a, shape, name)
     if a.ndim == 3:
-        a = a.mean(axis=2)
+        if a.shape[2] == 1:
+            a = a[..., 0]
+        elif a.shape[2] == 2:
+            raise ValueError(f"{name} pass needs 1 or 3+ channels, "
+                             f"got shape {a.shape}")
+        elif name == "alpha" and a.shape[2] >= 4:
+            # An RGBA matte's alpha is channel 3; averaging all
+            # four channels diluted a full matte to 0.75 and
+            # composited the plate through the subject.
+            a = a[..., 3]
+        else:
+            a = a[..., :3].mean(axis=2)
     return np.clip(a, 0.0, 1.0)
 
 
@@ -634,31 +859,82 @@ def relight_frame(source, passes=None, settings=None,
     favour of the explicit plate). Returns (H,W,3) float [0,1], or
     (image, components) with per-term debug maps + used/derived lists.
     """
+    if isinstance(settings, dict):
+        settings = RelightSettings.from_dict(settings)
     settings = settings or RelightSettings()
+    if not isinstance(settings, RelightSettings):
+        raise ValueError(
+            f"settings must be RelightSettings or a dict, "
+            f"got {type(settings).__name__}")
     # Directly-constructed settings (sliders, code) bypass from_dict
     # clamping; an out-of-range value would overflow float32 shading
-    # (warnings, NaN pixels). Re-clean only when something is out of
-    # range, so the normal per-frame path costs one range scan.
-    def _out_of_range():
+    # (warnings, NaN pixels), and a junk colour/style/cel_steps/
+    # kind/enabled crashed mid-render (or silently mis-rendered)
+    # where the same value via from_dict fell back cleanly.
+    # Re-clean only when something is invalid, so the normal
+    # per-frame path costs one scan.
+    def _needs_clean():
         for k, (lo, hi) in _SETTING_RANGES.items():
             v = _finite_float(getattr(settings, k, None), None)
             if v is None or not lo <= v <= hi:
                 return True
+        cel = settings.cel_steps
+        if isinstance(cel, bool) or not isinstance(
+                cel, (int, np.integer)) or not 0 <= cel <= 6:
+            return True
+        if settings.style not in ("anime", "realistic"):
+            return True
+        if not isinstance(settings.composite_alpha, bool):
+            return True
+        for colour in (settings.ambient_color, settings.fog_color):
+            try:
+                hex_to_rgb(colour)
+            except (TypeError, ValueError):
+                return True
+        if not isinstance(settings.lights, (list, tuple)):
+            return True
+        names = []
         for light in settings.lights:
+            if not isinstance(light, Light):
+                return True
+            names.append(light.name)
+            if not isinstance(light.name, str) \
+                    or not light.name.strip():
+                return True
+            if not isinstance(light.enabled, bool):
+                return True
+            if light.kind not in ("point", "spot", "rim"):
+                return True
+            try:
+                hex_to_rgb(light.color)
+            except (TypeError, ValueError):
+                return True
             for k, (lo, hi) in _LIGHT_RANGES.items():
                 v = _finite_float(getattr(light, k, None), None)
                 if v is None or not lo <= v <= hi:
                     return True
-        return False
-    if _out_of_range():
+        return len(names) != len(set(names))
+    if _needs_clean():
         cleaned = RelightSettings.from_dict(settings.to_dict())
+        if isinstance(settings.lights, (list, tuple)) \
+                and not settings.lights:
+            cleaned.lights = []  # ambient-only is a real choice
         cleaned.adjustments = (list(settings.adjustments)
                                + cleaned.adjustments)
         settings = cleaned
+    if passes is not None and not isinstance(passes, dict):
+        raise ValueError(
+            f"passes must be a dict of pass arrays, "
+            f"got {type(passes).__name__}")
     passes = dict(passes or {})
     src = _as_rgb(source, None)
     h, w = src.shape[:2]
     used, derived = ["source"], []
+    for name in passes:
+        if name not in PASS_NAMES:
+            # A typo'd pass ("depht") used to vanish and the
+            # derived list blamed a missing depth pass instead.
+            derived.append(f"unknown pass {name!r} ignored")
 
     depth = _as_gray(passes["depth"], (h, w), "depth") if "depth" in passes else None
     if depth is not None:
@@ -1248,6 +1524,12 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             f"no source sequence, source video or multi-layer EXR "
             f"in {job_dir} - generate passes first")
     warnings = []
+    # Settings the caller had to clamp/fall back (imported preset,
+    # API body, --set overrides) belong in the render record and
+    # its warnings: the settings file used to describe the cleaned
+    # values as if they were the ones asked for.
+    adjustments = list(getattr(settings, "adjustments", []) or [])
+    warnings += [f"settings adjusted: {note}" for note in adjustments]
     if mode == "sequence" and image_format == "jpeg":
         warnings.append(
             "JPEG sequence is lossy 8-bit with no alpha: fine for "
@@ -1356,6 +1638,15 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         if not done:
             raise RuntimeError(
                 f"no readable source frames in {job_dir}")
+        if count and done != count:
+            # The header/manifest count disagreed with the frames
+            # actually decoded (truncated movie, stale manifest):
+            # the record must say so instead of implying the
+            # header count was rendered.
+            warnings.append(
+                f"source frame count mismatch: header/manifest "
+                f"said {count} frame(s) but {done} were decoded "
+                f"and rendered")
         if mode == "video":
             tmp_video = os.path.join(
                 work_dir, f"relit.{video_container}")
@@ -1405,6 +1696,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     record = {"preset": preset, "settings": settings.to_dict(),
+              "adjustments": adjustments,
               "animated": bool(clean_animation(settings.animation)),
               "used_passes": used, "derived": derived,
               "frames": done, "fps": fps, "output_mode": mode,
@@ -1449,8 +1741,16 @@ def apply_overrides(settings, overrides):
     render and --set key.intensity=1e308 write NaN pixels); every
     clamp is recorded in settings.adjustments.
     """
+    if isinstance(overrides, (str, bytes)) or (
+            overrides is not None
+            and not isinstance(overrides, (list, tuple))):
+        # A bare string iterated character by character and failed
+        # with a confusing per-character error.
+        raise ValueError(
+            f"overrides must be a list of name=value strings, "
+            f"got {overrides!r:.60}")
     for item in overrides or []:
-        if "=" not in item:
+        if not isinstance(item, str) or "=" not in item:
             raise ValueError(f"override needs name=value, got {item!r}")
         path, raw = item.split("=", 1)
         parts = path.strip().split(".")
@@ -1487,9 +1787,24 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
     This is what the preset picker shows: not stock example images,
     but exactly how THIS clip will look if that preset is pressed.
     Writes <out>/preset_previews/<preset>.png and returns a list of
-    {"preset", "label", "path"} in preset_names() order.
+    {"preset", "label", "path", "used_passes", "derived",
+    "warnings"} in preset_names() order. A pass that exists but is
+    unreadable on frame 1, or had to be resized to the source, is
+    named in warnings instead of silently degrading every preview.
+    One preset failing to render/save does not kill the rest: the
+    successes are written (and indexed) and the failure is raised
+    naming the preset(s) that failed.
     """
     from . import io_utils
+    if max_width is not None:
+        if isinstance(max_width, bool) or not isinstance(
+                max_width, (int, float, np.integer)) \
+                or not math.isfinite(max_width) \
+                or int(max_width) != max_width or max_width < 0:
+            raise ValueError(
+                f"max_width must be a non-negative integer or "
+                f"None, got {max_width!r}")
+        max_width = int(max_width) or None
     out_dir = out_dir or job_dir
     source = read_pass_frame(job_dir, "source", 0)
     if source is None:
@@ -1498,20 +1813,30 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
             "passes first (sequence, video or multi-layer EXR "
             "output mode), or repair the job's source frames")
     passes = {}
+    warnings = []
     for name in PASS_NAMES:
         if name == "source":
             continue
         frame = read_pass_frame(job_dir, name, 0)
         if frame is not None:
             passes[name] = frame
+        elif pass_frame_count(job_dir, name):
+            warnings.append(
+                f"{name} pass frame 1 is unreadable/corrupt; "
+                "previews derive it instead")
     src = source
     for name, arr in list(passes.items()):
         if arr.shape[:2] != src.shape[:2]:
             import cv2
+            warnings.append(
+                f"{name} pass is {arr.shape[1]}x{arr.shape[0]} "
+                f"vs source {src.shape[1]}x{src.shape[0]}; "
+                "resized for previews")
             passes[name] = cv2.resize(arr, (src.shape[1], src.shape[0]))
     preview_dir = os.path.join(out_dir, "preset_previews")
     os.makedirs(preview_dir, exist_ok=True)
     results = []
+    failures = []
     names = preset_names()
     for i, name in enumerate(names):
         if cancel_event is not None and cancel_event.is_set():
@@ -1522,18 +1847,43 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
         if progress:
             progress(f"Preset preview {i + 1}/{len(names)}: "
                      f"{preset_label(name)}", (i) / len(names))
-        img = relight_frame(src, passes, preset_settings(name))
-        if max_width and img.shape[1] > max_width:
-            import cv2
-            from . import io_utils
-            img = cv2.resize(img, io_utils.scaled_dimensions(
-                img.shape[1], img.shape[0], max_width))
-        path = os.path.join(preview_dir, f"{name}.png")
-        io_utils.save_png(path, img)
+        try:
+            img, comp = relight_frame(
+                src, passes, preset_settings(name),
+                return_components=True)
+            if max_width and img.shape[1] > max_width:
+                import cv2
+                img = cv2.resize(img, io_utils.scaled_dimensions(
+                    img.shape[1], img.shape[0], max_width))
+            path = os.path.join(preview_dir, f"{name}.png")
+            io_utils.save_png(path, img)
+        except Exception as exc:  # isolate: keep rendering the rest
+            failures.append(f"{name}: {exc}")
+            continue
         results.append({"preset": name, "label": preset_label(name),
-                        "path": path})
+                        "path": path,
+                        "used_passes": comp["used_passes"],
+                        "derived": comp["derived"],
+                        "warnings": list(warnings)})
+    # Atomic index write: a crash mid-dump must not leave a
+    # truncated preset_previews.json describing neither run.
+    import tempfile
+    fd, tmp_index = tempfile.mkstemp(
+        prefix=".preset_previews_", suffix=".tmp", dir=preview_dir)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(results, f, indent=2)
+        os.replace(tmp_index,
+                   os.path.join(preview_dir, "preset_previews.json"))
+    except BaseException:
+        if os.path.exists(tmp_index):
+            os.remove(tmp_index)
+        raise
+    if failures:
+        raise RuntimeError(
+            f"{len(failures)} of {len(names)} preset previews "
+            f"failed ({'; '.join(failures)}); the other "
+            f"{len(results)} were written to {preview_dir}")
     if progress:
         progress("Preset previews done", 1.0)
-    with open(os.path.join(preview_dir, "preset_previews.json"), "w") as f:
-        json.dump(results, f, indent=2)
     return results

@@ -105,6 +105,7 @@ _JOBS_LOCK = threading.Lock()
 # Cancel events live outside the job dict: GET /api/job returns the dict
 # as JSON and an Event is not serializable.
 _JOB_CANCEL = {}
+_FFMPEG_INSTALL_LOCK = threading.Lock()
 # Only kinds that actually check the cancel event may offer Cancel.
 # Before v0.165.0 every job showed a Cancel button, but
 # preset-previews / install-model / install-profile / update-apply /
@@ -346,7 +347,11 @@ def _finish_sync_job(job, error=None):
     with _JOBS_LOCK:
         job["status"] = "error" if error else "done"
         job["error"] = str(error) if error else None
-        job["percent"] = 100
+        # 100% is Done's number: an errored sync job used to show a
+        # full bar in /api/status running-job history and any poller,
+        # reading as completed work. Keep the last real percent.
+        if not error:
+            job["percent"] = 100
         job["stage"] = f"Error: {error}" if error else "Done"
 
 
@@ -411,8 +416,22 @@ def start_job(kind, body):
     def progress(message, fraction=None):
         with _JOBS_LOCK:
             job["stage"] = str(message)
+            frac = None
             if fraction is not None:
-                pct = int(round(max(0.0, min(1.0, float(fraction))) * 100))
+                try:
+                    frac = float(fraction)
+                except (TypeError, ValueError):
+                    frac = None
+                # NaN clamped to 100% (min(1.0, nan) is 1.0) and
+                # inf likewise: a corrupt progress value painted
+                # the bar Done mid-job. Ignore non-finite values;
+                # the stage text still updates.
+                if frac is not None and (
+                        frac != frac
+                        or frac in (float("inf"), float("-inf"))):
+                    frac = None
+            if frac is not None:
+                pct = int(round(max(0.0, min(1.0, frac)) * 100))
                 job["percent"] = max(job["percent"], pct)
             else:
                 job["percent"] = _stage_percent(message, job["percent"])
@@ -492,6 +511,13 @@ def _generate_numbers(body):
                                 "0 = source width"),
         "video_crf": _int_field("video_crf", 18, 0, 51,
                                 "0 = lossless, lower = better"),
+        "alpha_size": _int_field("alpha_size", 0, 0, 1024,
+                                 "0 = speed profile, 512 fast, "
+                                 "1024 quality"),
+        "depth_size": _int_field("depth_size", 0, 0, 518,
+                                 "0 = speed profile"),
+        "marigold_steps": _int_field("marigold_steps", 0, 0, 100,
+                                     "0 = speed profile"),
     }
     if nums["end_frame"] and nums["end_frame"] <= nums["start_frame"]:
         raise ValueError(
@@ -528,14 +554,16 @@ def _alpha_quality(body, profile):
     """
     value = body.get("alpha_quality")
     if value is None:
-        return profile == "gpu"
+        # Speed profile decides (balanced = 512); the gpu profile
+        # no longer silently forces the slowest alpha path.
+        return None
     if not isinstance(value, bool):
         raise ValueError("alpha_quality must be true or false, "
                          f"got {value!r}")
     return value
 
 
-def _persist_generate_settings(profile, requested_mode, om, nums):
+def _persist_generate_settings(profile, requested_mode, om, nums, body=None):
     """Save the Generate choices so a restart restores them.
 
     settings.py has carried output_mode/container/codec/crf/fps
@@ -561,6 +589,12 @@ def _persist_generate_settings(profile, requested_mode, om, nums):
         # the change-save path stored it correctly.
         "export_fps": nums["export_fps"],
         "max_width": nums.get("max_width", 0),
+        "speed_profile": (body or {}).get("speed_profile")
+                         or "balanced",
+        "alpha_size": nums.get("alpha_size", 0),
+        "depth_size": nums.get("depth_size", 0),
+        "marigold_steps": nums.get("marigold_steps", 0),
+        "encode_preset": (body or {}).get("encode_preset") or "",
     })
 
 
@@ -591,6 +625,26 @@ def _record_generate_history(src, profile, manifest, out):
     return entry, recent
 
 
+def _preset_previews_best_effort(out, progress, cancel_event=None):
+    """Preset thumbnails after a finished generate: (previews, warning).
+
+    The manifest/history/last_job_dir are already written when this
+    runs, so a preview failure (or a Cancel pressed during the
+    thumbnail render) must not fail the whole job -- it reported
+    "cancelled, no manifest written" for a job that was complete on
+    disk, and the desktop discarded the result. The job succeeds
+    with an explicit warning instead."""
+    from . import relight
+    try:
+        return relight.preset_previews(
+            out, progress=progress, cancel_event=cancel_event), None
+    except Exception as exc:
+        return [], (f"passes are complete in {out}, but preset "
+                    f"previews could not be rendered ({exc}); use "
+                    "Preset previews on my clip in Anime Relight "
+                    "to retry them")
+
+
 def _history_payload():
     from . import history
     return {"history": history.annotate_history(history.load_history())}
@@ -609,7 +663,7 @@ def _run_job(kind, body, progress, cancel_event=None):
         # had been installed/downloaded.
         progress("Preflight: checking input, output, device, deps…", 0.01)
         chosen = validate_request(
-            profile, body.get("passes") or None,
+            profile, body.get("passes"),
             device=body.get("device", "auto"))
         # Output Module validated before preflight/model installs: an
         # invalid container/codec pair or video mode on a still must
@@ -623,7 +677,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             video_codec=body.get("video_codec", "h264"))
         nums = _generate_numbers(body)
         saved_settings = _persist_generate_settings(
-            profile, body.get("output_mode") or "sequence", om, nums)
+            profile, body.get("output_mode") or "sequence", om, nums,
+            body)
         progress(output_module.summary(om, chosen), 0.015)
         # Collision policy before preflight/model installs: 'fail'
         # refuses an existing job folder and 'version' picks its _2
@@ -643,7 +698,11 @@ def _run_job(kind, body, progress, cancel_event=None):
             end_frame=nums["end_frame"],
             max_frames=nums["max_frames"],
             max_width=nums["max_width"],
-            output=om)
+            output=om,
+            speed_profile=body.get("speed_profile") or "balanced",
+            alpha_size=nums["alpha_size"],
+            depth_size=nums["depth_size"],
+            marigold_steps=nums["marigold_steps"])
         if not report["ok"]:
             raise RuntimeError("preflight failed: "
                                + "; ".join(report["errors"]))
@@ -653,6 +712,14 @@ def _run_job(kind, body, progress, cancel_event=None):
         # was downloaded but never used. Default it on for gpu, let
         # the UI override explicitly either way.
         alpha_quality = _alpha_quality(body, profile)
+        from . import speed as speed_mod
+        eff_speed = speed_mod.resolve(
+            body.get("speed_profile") or "balanced",
+            alpha_quality=alpha_quality,
+            alpha_size=nums["alpha_size"],
+            depth_size=nums["depth_size"],
+            marigold_steps=nums["marigold_steps"],
+            encode_preset=body.get("encode_preset") or "")
         # Resume hit => no model installs either: re-checking/downloading
         # models for a job that will not run was pure waste (and could
         # fail an otherwise-complete job on a network hiccup).
@@ -665,7 +732,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             from .pipeline import check_resume, request_fingerprint
             fingerprint = request_fingerprint(
                 src, profile=profile, passes=chosen,
-                alpha_quality=alpha_quality, marigold_steps=4,
+                alpha_quality=eff_speed["alpha_quality"],
+                marigold_steps=eff_speed["marigold_steps"],
                 normal_format="opengl", normal_backend="auto",
                 alpha_backend="birefnet", key_color="green",
                 key_similarity=0.25, key_smoothness=0.15,
@@ -680,7 +748,8 @@ def _run_job(kind, body, progress, cancel_event=None):
                 video_codec=om["video_codec"],
                 video_crf=nums["video_crf"],
                 export_fps=nums["export_fps"],
-                device=body.get("device", "auto"))
+                device=body.get("device", "auto"),
+                speed_settings=eff_speed)
             cached, reason = check_resume(out, fingerprint)
             resumed = cached is not None
             if resumed:
@@ -690,11 +759,19 @@ def _run_job(kind, body, progress, cancel_event=None):
         if not resumed:
             progress("Checking models for this profile…", 0.02)
             models_library.ensure_profile_ready(
-                profile, progress=progress, cancel_event=cancel_event)
+                profile, progress=progress,
+                cancel_event=cancel_event, passes=chosen,
+                alpha_quality=eff_speed["alpha_quality"])
         _check_cancel(cancel_event, "generate start")
         manifest = run(src, out, profile=profile,
-                       passes=body.get("passes") or None,
+                       passes=body.get("passes"),
                        alpha_quality=alpha_quality,
+                       speed_profile=body.get("speed_profile")
+                       or "balanced",
+                       alpha_size=nums["alpha_size"],
+                       depth_size=nums["depth_size"],
+                       marigold_steps=nums["marigold_steps"],
+                       encode_preset=body.get("encode_preset") or "",
                        device=body.get("device", "auto"),
                        max_frames=nums["max_frames"],
                        max_width=nums["max_width"],
@@ -719,11 +796,15 @@ def _run_job(kind, body, progress, cancel_event=None):
         history_entry, recent = _record_generate_history(
             src, profile, manifest, out)
         progress("Rendering preset previews on your clip…", 0.97)
-        return {"job_dir": out, "manifest": manifest,
-                "settings": saved_settings,
-                "history_entry": history_entry, "history": recent,
-                "preset_previews": relight.preset_previews(
-                    out, progress=progress, cancel_event=cancel_event)}
+        previews, preview_warning = _preset_previews_best_effort(
+            out, progress, cancel_event)
+        result = {"job_dir": out, "manifest": manifest,
+                  "settings": saved_settings,
+                  "history_entry": history_entry, "history": recent,
+                  "preset_previews": previews}
+        if preview_warning:
+            result["warnings"] = [preview_warning]
+        return result
     if kind == "preset-previews":
         return {"preset_previews": relight.preset_previews(
             body["job_dir"], progress=progress,
@@ -836,6 +917,9 @@ def status_payload():
         "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
         "devices": devices.device_report(),
+        "ffmpeg": __import__("amvfx.ffmpeg_tools",
+                             fromlist=["ffmpeg_status"]
+                             ).ffmpeg_status(APP_DIR),
         "history": _history_payload()["history"],
         # Truthful security posture for QA/support: never the token
         # itself, just whether this engine requires one.
@@ -1088,6 +1172,35 @@ def _frame_clamp_warning(requested, clamped, count):
             f"{count} frame(s); showing frame index {clamped}")
 
 
+_PASS_SUBDIRS = ("source", "alpha", "depth", "normal", "basecolor",
+                 "roughness", "metallic", "specular", "ao", "exr",
+                 "relit")
+
+
+def _refuse_write_into_passes(what, job_dirs, write_paths):
+    """Refuse an export that would overwrite a job's pass files.
+
+    Looks-apply with a job folder only same-file-checked the still
+    image path, so out=<job>/source/frame_0000.png silently
+    destroyed the source pass (and Stage could do the same); the
+    busy guard only fires while a Generate is running. Exports at
+    the job root (the look_frame_*.png default) stay allowed."""
+    roots = [_norm_path(d) for d in job_dirs if d]
+    for raw in write_paths:
+        if not raw or not isinstance(raw, str):
+            continue
+        target = _norm_path(raw)
+        for root in roots:
+            for sub in _PASS_SUBDIRS:
+                if target == root + os.sep + sub or target.startswith(
+                        root + os.sep + sub + os.sep):
+                    raise ValueError(
+                        f"{what} output {raw!r} is inside the job's "
+                        f"{sub}/ pass folder -- refusing to overwrite "
+                        "generated passes; choose a path outside the "
+                        "pass folders (the job folder root is fine)")
+
+
 def _is_job_dir(path):
     return bool(path) and os.path.isdir(str(path))
 
@@ -1187,6 +1300,12 @@ def stage_preview(body):
              ("shadow preview",
               os.path.join(_preview_dir(), "stage_shadow.png"))],
             "stage")
+    _refuse_write_into_passes(
+        "stage",
+        [p for p in (body.get("job_dir"), body.get("character"),
+                     body.get("plate_job_dir"), body.get("plate"))
+         if _is_job_dir(p)],
+        [body.get("out")])
     _refuse_job_folder_busy(
         "composite this stage preview",
         folders=[p for p in (body.get("job_dir"),
@@ -1365,32 +1484,37 @@ def _handle(method, path, body=None):
     body = body or {}
     if "?" in path:
         path, query = path.split("?", 1)
-        body = {**dict(parse_qs(query)), **body}
-        body = {k: (v[0] if isinstance(v, list) else v)
-                for k, v in body.items()}
+        # Query values arrive as lists and flatten to their first
+        # value; body values must NOT flatten -- a JSON body list
+        # (passes: ["alpha", "depth"]) was truncated to "alpha"
+        # whenever the route carried a query string.
+        flat_query = {k: v[0] for k, v in parse_qs(query).items() if v}
+        body = {**flat_query, **body}
     if method == "POST" and path == "/api/job/start":
         job_id = start_job(body["kind"], body)
         return 202, {"job_id": job_id, "kind": body["kind"],
                      "cancellable": body["kind"] in CANCELLABLE_KINDS}
     if method == "POST" and path == "/api/job/cancel":
         job_id = body.get("id", "")
+        # Status check + cancel flag in ONE lock hold: checked
+        # outside the lock, a job that finished in between still
+        # answered cancelling:true for work already done.
         with _JOBS_LOCK:
             job = JOBS.get(job_id)
             event = _JOB_CANCEL.get(job_id)
-        if not job:
-            return 404, {"error": "unknown job"}
-        if job["status"] != "running":
-            return 200, {"id": job_id, "status": job["status"],
-                         "cancelling": False,
-                         "reason": f"job already {job['status']}"}
-        if job.get("kind") not in CANCELLABLE_KINDS:
-            return 200, {"id": job_id, "status": "running",
-                         "cancelling": False,
-                         "reason": _NON_CANCELLABLE_REASON.get(
-                             job.get("kind"),
-                             "this job cannot be cancelled safely")}
-        already = bool(job.get("cancel_requested"))
-        with _JOBS_LOCK:
+            if not job:
+                return 404, {"error": "unknown job"}
+            if job["status"] != "running":
+                return 200, {"id": job_id, "status": job["status"],
+                             "cancelling": False,
+                             "reason": f"job already {job['status']}"}
+            if job.get("kind") not in CANCELLABLE_KINDS:
+                return 200, {"id": job_id, "status": "running",
+                             "cancelling": False,
+                             "reason": _NON_CANCELLABLE_REASON.get(
+                                 job.get("kind"),
+                                 "this job cannot be cancelled safely")}
+            already = bool(job.get("cancel_requested"))
             job["cancel_requested"] = True
         if event is not None:
             event.set()
@@ -1405,7 +1529,7 @@ def _handle(method, path, body=None):
         src = body["input"]
         out = body.get("out") or _default_out(src)
         profile = body.get("profile", "lite")
-        chosen = validate_request(profile, body.get("passes") or None,
+        chosen = validate_request(profile, body.get("passes"),
                                   device=body.get("device", "auto"))
         # Resolve the Output Module + collision policy exactly as
         # generate will, so the preview names the real folder/files
@@ -1432,7 +1556,11 @@ def _handle(method, path, body=None):
             end_frame=nums["end_frame"],
             max_frames=nums["max_frames"],
             max_width=nums["max_width"],
-            output=om)
+            output=om,
+            speed_profile=body.get("speed_profile") or "balanced",
+            alpha_size=nums["alpha_size"],
+            depth_size=nums["depth_size"],
+            marigold_steps=nums["marigold_steps"])
     if method == "GET" and path == "/api/job":
         with _JOBS_LOCK:
             job = JOBS.get(body.get("id", ""))
@@ -1481,7 +1609,11 @@ def _handle(method, path, body=None):
         elif "export" in body:
             return 200, {"export": user_settings.export_preset(
                 body["export"])}
-        elif body.get("delete"):
+        elif "delete" in body:
+            if body["delete"] is not True:
+                raise ValueError(
+                    "delete must be true to delete a custom preset, "
+                    f"got {body['delete']!r} -- nothing was deleted")
             presets = user_settings.delete_custom_preset(body["name"])
             return 200, {"custom_presets": list(presets),
                          "deleted": body["name"],
@@ -1520,10 +1652,16 @@ def _handle(method, path, body=None):
                          models_library.gpu_deps_missing()}
     if method == "GET" and path == "/api/models/discover":
         from . import models_library
+        raw_limit = body.get("limit")
         try:
-            limit = int(body.get("limit") or 20)
-        except (TypeError, ValueError):
-            return 400, {"error": f"bad limit {body.get('limit')!r}"}
+            # `or 20` turned an explicit limit=0 into 20 before the
+            # bounds check ever saw it.
+            limit = 20 if raw_limit in (None, "") else int(raw_limit)
+        except (TypeError, ValueError, OverflowError):
+            return 400, {"error": f"bad limit {raw_limit!r}"}
+        if isinstance(raw_limit, bool) or not 1 <= limit <= 100:
+            return 400, {"error": "limit must be 1-100, got "
+                                  f"{body.get('limit')!r}"}
         return 200, {"results": models_library.discover(
             body.get("q", "depth"), limit)}
     if method == "POST" and path == "/api/relight-frame":
@@ -1544,6 +1682,11 @@ def _handle(method, path, body=None):
         if apply_job:
             _refuse_job_folder_busy("apply this look",
                                     folders=[apply_job])
+            _refuse_write_into_passes(
+                "look", [apply_job],
+                [body.get("out"),
+                 body.get("export_cube")
+                 if isinstance(body.get("export_cube"), str) else None])
         frame_info = None
         if apply_job:
             image, clamped, count = _job_pass_frame(
@@ -1593,7 +1736,11 @@ def _handle(method, path, body=None):
         adjustments = []
         deleted = None
         replaced = saved_name = None
-        if body.get("delete"):
+        if "delete" in body:
+            if body["delete"] is not True:
+                raise ValueError(
+                    "delete must be true to delete a custom look, "
+                    f"got {body['delete']!r} -- nothing was deleted")
             saved = user_settings.delete_custom_look(body["name"])
             deleted = body["name"]
         elif "import" in body:
@@ -1649,8 +1796,34 @@ def _handle(method, path, body=None):
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":
         return 200, _run_sync("update-apply", body)
+    if method == "GET" and path == "/api/ffmpeg/status":
+        from . import ffmpeg_tools
+        return 200, ffmpeg_tools.ffmpeg_status(APP_DIR)
+    if method == "POST" and path == "/api/ffmpeg/install":
+        from . import ffmpeg_tools
+        # Two installs raced the same download/extract, and an
+        # install during update-apply wrote into a payload being
+        # swapped. One at a time, never under an update.
+        _refuse_job_folder_busy("install FFmpeg")
+        if not _FFMPEG_INSTALL_LOCK.acquire(blocking=False):
+            return 409, {"error": "an FFmpeg install is already "
+                                  "running -- wait for it to finish",
+                         **ffmpeg_tools.ffmpeg_status(APP_DIR)}
+        try:
+            path_found = ffmpeg_tools.ensure_ffmpeg(app_dir=APP_DIR)
+        except RuntimeError as exc:
+            return 502, {"error": str(exc),
+                         **ffmpeg_tools.ffmpeg_status(APP_DIR)}
+        finally:
+            _FFMPEG_INSTALL_LOCK.release()
+        return 200, {"installed": True, "path": path_found,
+                     **ffmpeg_tools.ffmpeg_status(APP_DIR)}
     if method == "POST" and path == "/api/extensions/sync":
         from . import host_extensions
+        # Syncing copies the payload an update-apply is replacing:
+        # refuse under an update (sync-vs-sync is serialised inside
+        # host_extensions itself, incl. the startup sync thread).
+        _refuse_job_folder_busy("sync host extensions")
         return 200, {"extension_sync":
                      host_extensions.sync_host_extensions(APP_DIR)}
     return 404, {"error": f"no route {method} {path}"}

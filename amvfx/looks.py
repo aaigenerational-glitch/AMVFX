@@ -94,6 +94,12 @@ class Look:
     # instance list, unvalidated looks read this empty default.
     adjustments = []
 
+    def __post_init__(self):
+        # Instance list, never the shared class list: appending to
+        # one unvalidated look's adjustments used to pollute every
+        # other look's notes.
+        self.adjustments = []
+
     def validated(self):
         adjustments = []
 
@@ -267,8 +273,14 @@ class Look:
         if not isinstance(data, dict):
             raise ValueError("look must be an object")
         known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in data.items() if k in known}
+        look = cls(**{k: v for k, v in data.items() if k in known}
                    ).validated()
+        # A typo'd field ("gammaa") used to vanish silently, so
+        # the imported look differed from the file with no note.
+        look.adjustments = [
+            f"unknown look field {k!r} ignored"
+            for k in data if k not in known] + look.adjustments
+        return look
 
 
 BUILTIN_LOOKS = [
@@ -730,7 +742,10 @@ def _apply_spatial(out, look, seed=0):
         lum = out @ np.array([0.2126, 0.7152, 0.0722])
         radius = max(1, min(6, round(min(h, w) / 240)))
         smooth = _box_blur(lum[..., None], radius)[..., 0]
-        gy, gx = np.gradient(smooth)
+        # np.gradient crashes on a 1-row/1-column frame (preview
+        # strip); the gradient along a length-1 axis is zero.
+        gy = np.gradient(smooth, axis=0) if h > 1 else np.zeros_like(smooth)
+        gx = np.gradient(smooth, axis=1) if w > 1 else np.zeros_like(smooth)
         mag = np.sqrt(gx * gx + gy * gy)
         mask = np.clip((mag - 0.03) / 0.18, 0.0, 1.0)
         mask = mask * mask * (3 - 2 * mask)  # smoothstep
@@ -2703,22 +2718,42 @@ def write_cube(path, lut, title="AMVFX Look"):
     # strip and crashed the UTF-8 write with UnicodeEncodeError;
     # DEL (\x7f) passed too. Collapse both to spaces, and strip
     # the trailing space a 120-char truncation can leave behind.
+    # A non-string title (None from a missing preset name, bytes
+    # from a form body) used to be written literally as "None" /
+    # "b'Hi'"; fall back to the plain default instead.
+    if not isinstance(title, str) or not title.strip():
+        title = "AMVFX Look"
     title = "".join(c if " " <= c != "\x7f"
                     and not "\ud800" <= c <= "\udfff" else " "
-                    for c in str(title))
-    title = title.replace('"', "'")[:120].rstrip()
+                    for c in title)
+    title = title.replace('"', "'")[:120].rstrip() or "AMVFX Look"
     lines = [f'TITLE "{title}"', f"LUT_3D_SIZE {size}",
              "DOMAIN_MIN 0.0 0.0 0.0", "DOMAIN_MAX 1.0 1.0 1.0"]
     flat = np.clip(lut, 0.0, 1.0).reshape(-1, 3)  # r fastest: b,g,r axes
     lines += [f"{r:.6f} {g:.6f} {b:.6f}" for r, g, b in flat]
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+    # Atomic publish: writing in place truncated the previous
+    # .cube first, so a failure mid-write (disk full, cancel)
+    # destroyed a good LUT and left a partial one in its place.
+    import os
+    import tempfile
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".cube_", suffix=".tmp",
+                               dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
     return path
 
 
 def read_cube(path):
     size = None
     rows = []
+    seen_keywords = set()
     # utf-8-sig: Windows editors save .cube files with a BOM, which
     # otherwise glued itself to the first keyword and failed the file.
     with open(path, encoding="utf-8-sig", errors="strict") as f:
@@ -2739,6 +2774,19 @@ def read_cube(path):
             # bogus "LUT_3D_SIZES 33" / "TITLEX ..." line be read as
             # the real keyword and silently reinterpret the file.
             keyword = upper.split(None, 1)[0]
+            if keyword in ("TITLE", "DOMAIN_MIN", "DOMAIN_MAX",
+                           "LUT_3D_INPUT_RANGE"):
+                if keyword in seen_keywords:
+                    # A second DOMAIN_MIN/TITLE silently replaced
+                    # the first in effect; which one a reader
+                    # honours is undefined, so refuse the file.
+                    raise ValueError(
+                        f"duplicate {keyword} in .cube file")
+                seen_keywords.add(keyword)
+                if rows:
+                    raise ValueError(
+                        f"{keyword} after LUT data rows in .cube "
+                        "file; header keywords must come first")
             if keyword == "LUT_3D_SIZE":
                 if size is not None:
                     # A second size line would silently re-interpret
@@ -2791,6 +2839,14 @@ def read_cube(path):
                             "DOMAIN_MIN 0 0 0 / DOMAIN_MAX 1 1 1")
                 continue
             else:
+                if size is None:
+                    # Data before LUT_3D_SIZE: the grid the rows
+                    # belong to is undefined until the size line,
+                    # and a size line after the data used to
+                    # reinterpret them silently.
+                    raise ValueError(
+                        "LUT data row before LUT_3D_SIZE in "
+                        f".cube file: {line!r}")
                 parts = line.split()
                 if len(parts) != 3:
                     raise ValueError(f"bad .cube row: {line!r}")
@@ -2799,6 +2855,13 @@ def read_cube(path):
                 except ValueError:
                     raise ValueError(
                         f"bad .cube row: {line!r}") from None
+                if len(rows) > size ** 3:
+                    # Fail at the first excess row instead of
+                    # reading a whole oversized/corrupt file into
+                    # memory before the count check at the end.
+                    raise ValueError(
+                        f".cube has more than {size ** 3} rows "
+                        f"for LUT_3D_SIZE {size}")
     if size is None or not 2 <= size <= 128:
         raise ValueError("missing/invalid LUT_3D_SIZE in .cube file")
     if len(rows) != size ** 3:

@@ -163,8 +163,18 @@ def commercial_use(entry):
     MoGe-2 was listed as plain "MIT" (its code licence) while its
     weights are CC-BY-NC-SA-4.0, so a wired entry must never land
     in the non-commercial class (pinned by tests).
+
+    Permissive is a whitelist, not the default: an unrecognised
+    licence ("Proprietary", "All rights reserved", a house licence
+    nobody here has read) used to classify "yes" merely for not
+    containing a non-commercial marker.
     """
-    lic = str(entry.get("license") or "").strip().lower()
+    lic = entry.get("license") if isinstance(entry, dict) else None
+    if isinstance(lic, (list, tuple)):
+        # HF cardData can carry a licence list; joined with ";"
+        # (all of them apply) the strictest marker below wins.
+        lic = "; ".join(str(x) for x in lic if x)
+    lic = str(lic or "").strip().lower()
     if not lic or lic in ("other", "unknown", "none"):
         # No stated licence is not permission: discovery cards for
         # repos like MatAnyone carry no licence tag at all while
@@ -172,14 +182,39 @@ def commercial_use(entry):
         # as commercial-safe.
         return "unknown"
     squashed = lic.replace(" ", "-")
+    # A clean SPDX "X OR Y" dual licence lets the user pick the
+    # permissive side; "X; Y" / "X AND Y" means both apply.
+    if " or " in lic and ";" not in lic and " and " not in lic:
+        sides = [commercial_use({"license": side})
+                 for side in lic.split(" or ")]
+        if "yes" in sides:
+            return "yes"
+        if "restricted" in sides:
+            return "restricted"
+        return "non-commercial" if "non-commercial" in sides \
+            else "unknown"
     if any(marker in squashed for marker in (
             "non-commercial", "noncommercial", "cc-by-nc",
             "research-only", "research-use-only", "s-lab",
             "apple-machine-learning-research", "academic-only")):
         return "non-commercial"
-    if "rail" in lic:
+    if "rail" in lic or "cc-by-nd" in squashed \
+            or any(marker in squashed for marker in (
+                "gpl", "mpl-", "epl-", "cddl")):
+        # RAIL use restrictions, no-derivatives, copyleft: usable
+        # commercially only under conditions worth flagging.
         return "restricted"
-    return "yes"
+    # Word-boundary match for the short names: a substring test
+    # read "limited use" / "permit" as MIT.
+    if re.search(r"(?<![a-z])(mit|bsd|isc|cc0|zlib|unlicense|"
+                 r"wtfpl)(?![a-z])", squashed) or any(
+            marker in squashed for marker in (
+                "apache", "cc-by-", "public-domain", "boost",
+                "openrail")):
+        return "yes"
+    if squashed in ("cc-by", "cc-by-4.0", "cc-by-3.0"):
+        return "yes"
+    return "unknown"
 
 
 def hf_cache_dir():
@@ -325,30 +360,49 @@ _EXPECTED_MARKER = ".amvfx-expected.json"
 
 
 def _safe_relpaths(files):
-    """Repo-relative file paths safe to look for inside a snapshot."""
+    """Repo-relative file paths safe to look for inside a snapshot.
+
+    Normalises "./a", "a//b" and "a/./b" to the path the snapshot
+    walk reports (they used to never match, so a complete install
+    read as missing those files forever) and refuses drive-letter
+    / trailing-slash entries, which are not repo files."""
     out = []
     if not isinstance(files, list):
         return out
     for name in files[:10000]:
         if not isinstance(name, str) or not name \
                 or name.startswith(("/", "\\")) or "\\" in name \
-                or ".." in name.split("/"):
+                or ".." in name.split("/") or name.endswith("/") \
+                or re.match(r"^[A-Za-z]:", name):
             continue
-        if name not in out:
-            out.append(name)
+        parts = [part for part in name.split("/")
+                 if part not in ("", ".")]
+        if not parts:
+            continue
+        clean = "/".join(parts)
+        if clean not in out:
+            out.append(clean)
     return out
 
 
-def _load_expected(folder):
-    """Expected repo files recorded at install, or None (legacy)."""
+def _load_expected(folder, repo=None):
+    """Expected repo files recorded at install, or None (legacy).
+
+    A marker naming a DIFFERENT repo (folder copied/renamed from
+    another model, cache shared between checkouts) is not evidence
+    about this repo: it used to verify completeness against the
+    other model's file list."""
     try:
         with open(os.path.join(folder, _EXPECTED_MARKER),
                   encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    files = _safe_relpaths(
-        data.get("files") if isinstance(data, dict) else None)
+    if not isinstance(data, dict):
+        return None
+    if repo is not None and data.get("repo") not in (None, repo):
+        return None
+    files = _safe_relpaths(data.get("files"))
     return files or None
 
 
@@ -411,6 +465,7 @@ def model_state(repo):
     incomplete_bytes = sum(n for _p, n in active_inc)
     stale_bytes = sum(n for _p, n in stale_inc)
     files = weights = incomplete = broken = 0
+    expected = _load_expected(folder, repo)
     size = 0
     seen = set()
     present_by_rev = {}
@@ -436,7 +491,13 @@ def model_state(repo):
                     broken += 1
                     continue
                 files += 1
-                if nbytes > 0 or not is_weight:
+                if nbytes > 0 or not name.lower().endswith(".json"):
+                    # A zero-byte config.json is as broken as a
+                    # zero-byte weight (the loader cannot parse
+                    # it); it used to count as present, so
+                    # completeness verified against it. Other
+                    # zero-byte repo files (__init__.py, .gitkeep)
+                    # are legitimate and still count.
                     rel = os.path.relpath(path, snapshots)
                     rev, _sep, inner = rel.partition(os.sep)
                     present_by_rev.setdefault(rev, set()).add(
@@ -450,8 +511,13 @@ def model_state(repo):
                         weights += 1
                     else:
                         broken += 1  # zero-byte placeholder weight
+                elif nbytes == 0 and name.lower().endswith(".json") \
+                        and expected and (
+                        os.path.relpath(path, snapshots)
+                        .partition(os.sep)[2].replace(os.sep, "/")
+                        in expected):
+                    broken += 1  # zero-byte expected config
     incomplete += len(active_inc)
-    expected = _load_expected(folder)
     missing = _missing_from_snapshots(present_by_rev, expected)
     if weights and not incomplete and not broken and not missing:
         state = "installed"
@@ -526,7 +592,8 @@ def _missing_expected(repo, expected):
             try:
                 if os.path.isfile(path) and (
                         os.path.getsize(path) > 0
-                        or not name.lower().endswith(_WEIGHT_EXTS)):
+                        or not (name.lower().endswith(_WEIGHT_EXTS)
+                                or name.lower().endswith(".json"))):
                     present.add(name)
             except OSError:
                 pass
@@ -615,7 +682,15 @@ def remove_model(model_id_or_repo, progress=None):
             contains_cache = False
         hf_shaped = any(os.path.isdir(os.path.join(target, sub))
                         for sub in ("blobs", "snapshots"))
-        if contains_cache or not hf_shaped:
+        # A link pointing at ANOTHER model's folder inside the
+        # cache is HF-shaped and passed the checks above, so
+        # Remove deleted that other model and reported it as this
+        # one. A legitimate moved-model link points outside the
+        # cache (or at its own folder).
+        inside_cache = os.path.dirname(target) == cache_real \
+            and target != os.path.join(cache_real,
+                                       os.path.basename(folder))
+        if contains_cache or not hf_shaped or inside_cache:
             raise ValueError(
                 f"refusing to remove {repo}: its cache folder is a "
                 f"link to {target}, which is not a model cache "
@@ -668,6 +743,23 @@ def prune_stale_incomplete(model_id_or_repo, progress=None):
     if os.path.dirname(os.path.abspath(folder)) != cache:
         raise ValueError(f"refusing to clean outside the model "
                          f"cache: {folder}")
+    kind, target = _folder_entry(folder)
+    if kind == "link":
+        # Prune follows the link and deletes inside the target:
+        # a link at e.g. Documents (with a blobs/ folder of its
+        # own) or at another model's cache folder must refuse,
+        # exactly as Remove does.
+        cache_real = os.path.realpath(cache)
+        hf_shaped = any(os.path.isdir(os.path.join(target, sub))
+                        for sub in ("blobs", "snapshots"))
+        inside_cache = os.path.dirname(target) == cache_real \
+            and target != os.path.join(cache_real,
+                                       os.path.basename(folder))
+        if not hf_shaped or inside_cache:
+            raise ValueError(
+                f"refusing to clean {repo}: its cache folder is "
+                f"a link to {target}, which is not this model's "
+                "cache folder - nothing was deleted")
     _active, stale = _incomplete_blobs(folder)
     freed = 0
     removed = 0
@@ -717,16 +809,35 @@ def verify_repo(repo, timeout=20):
         raise RuntimeError(
             f"{repo} is gated on Hugging Face - accept its licence "
             "there and sign in (huggingface-cli login) first.")
+    if data.get("private"):
+        raise RuntimeError(
+            f"{repo} is private on Hugging Face - sign in with an "
+            "account that has access (huggingface-cli login) first.")
     raw_siblings = data.get("siblings")
-    siblings = [item["rfilename"] for item in raw_siblings
-                if isinstance(item, dict)
-                and isinstance(item.get("rfilename"), str)] \
-        if isinstance(raw_siblings, list) else []
+    siblings = _safe_relpaths(
+        [item["rfilename"] for item in raw_siblings
+         if isinstance(item, dict)
+         and isinstance(item.get("rfilename"), str)]
+        if isinstance(raw_siblings, list) else [])
+    if not siblings:
+        raise RuntimeError(
+            f"{repo} has no downloadable files on Hugging Face - "
+            "it cannot be installed as a model.")
+    if not any(name.lower().endswith(_WEIGHT_EXTS)
+               for name in siblings):
+        raise RuntimeError(
+            f"{repo} has no model weight files "
+            f"({', '.join(_WEIGHT_EXTS)}) on Hugging Face - "
+            "installing it would never produce a usable model.")
     card = data.get("cardData")
+    licence = card.get("license") if isinstance(card, dict) else None
+    if isinstance(licence, (list, tuple)):
+        licence = "; ".join(str(x) for x in licence if x) or None
+    elif not isinstance(licence, str):
+        licence = None
     return {"repo": repo, "files": siblings,
             "downloads": _count(data.get("downloads")),
-            "license": card.get("license")
-            if isinstance(card, dict) else None}
+            "license": licence}
 
 
 def _check_cancel(cancel_event, where):
@@ -888,12 +999,59 @@ def ensure_gpu_deps(progress=None, cancel_event=None):
     return {"installed": missing}
 
 
-def ensure_profile_ready(profile, progress=None, cancel_event=None):
-    """Auto-install everything a generate needs before it starts."""
-    _check_cancel(cancel_event, "profile install start")
+_KNOWN_PASSES = ("source", "alpha", "depth", "normal", "basecolor",
+                 "roughness", "metallic", "specular", "ao")
+
+
+def models_needed(profile, passes=None, alpha_quality=False):
+    """Catalog ids a generate actually needs for its passes.
+    A source-only job needs no models; alpha-only needs no depth.
+    An unknown profile/pass raises instead of silently needing
+    nothing: ensure_profile_ready("gpuu") used to report success
+    with no models installed, and the generate then failed inside
+    the model loader."""
+    if profile not in PROFILE_MODELS:
+        raise ValueError(
+            f"unknown profile {profile!r} - expected one of "
+            + ", ".join(sorted(PROFILE_MODELS)))
+    if passes is None:
+        return list(PROFILE_MODELS[profile])
+    if isinstance(passes, (str, bytes)) or not isinstance(
+            passes, (list, tuple, set, frozenset)):
+        raise ValueError(
+            f"passes must be a list of pass names, got {passes!r:.60}")
+    chosen = set(passes)
+    unknown = chosen - set(_KNOWN_PASSES)
+    if unknown:
+        raise ValueError(
+            f"unknown pass(es) {sorted(unknown)!r} - expected "
+            f"from {list(_KNOWN_PASSES)}")
+    needed = []
+    if chosen & {"depth", "ao"} or (profile == "lite"
+                                    and "normal" in chosen):
+        needed.append("depth")
+    if "alpha" in chosen:
+        needed.append("alpha-quality" if alpha_quality else "alpha")
     if profile == "gpu":
+        if chosen & {"basecolor", "roughness", "metallic",
+                     "specular"}:
+            needed.append("iid")
+        if "normal" in chosen:
+            needed.append("normals")
+    return [m for m in needed if m in PROFILE_MODELS.get(profile, [])
+            or m in ("alpha", "alpha-quality", "depth")]
+
+
+def ensure_profile_ready(profile, progress=None, cancel_event=None,
+                         passes=None, alpha_quality=False):
+    """Auto-install everything a generate needs before it starts —
+    only the models its passes use."""
+    _check_cancel(cancel_event, "profile install start")
+    needed = models_needed(profile, passes, alpha_quality)
+    if profile == "gpu" and needed:
         ensure_gpu_deps(progress, cancel_event=cancel_event)
-    missing = missing_for_profile(profile)
+    missing = [catalog_entry(mid) for mid in needed
+               if not is_installed(catalog_entry(mid)["repo"])]
     total = max(1, len(missing))
     for i, entry in enumerate(missing):
         _check_cancel(cancel_event,
@@ -918,21 +1076,28 @@ def discover(query, limit=20, timeout=20):
         "roughness": "marigold iid", "alpha": "birefnet ben2",
         "specular": "marigold iid", "metallic": "marigold iid",
     }
-    if isinstance(limit, bool):
+    if isinstance(limit, bool) or not isinstance(
+            limit, (int, float)) or not math.isfinite(limit) \
+            or int(limit) != limit:
+        # "20" / 20.9 used to coerce/truncate silently; the
+        # desktop layer already parses its query string to int.
         raise ValueError(f"bad discovery limit {limit!r}")
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        raise ValueError(f"bad discovery limit {limit!r}") from None
-    limit = max(1, min(limit, 100))
+    limit = max(1, min(int(limit), 100))
     query = str(query or "").strip() or "depth"
     search = terms.get(query.lower(), query)
     url = ("https://huggingface.co/api/models?search="
            + urllib.parse.quote(search)
            + f"&limit={limit}&sort=downloads&direction=-1")
     req = urllib.request.Request(url, headers={"User-Agent": "AMVFX"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        # verify_repo wraps network failure as RuntimeError;
+        # discovery leaked the raw URLError/OSError, which the
+        # desktop layer does not turn into a clean error card.
+        raise RuntimeError(
+            f"Hugging Face discovery not reachable: {exc}") from exc
     if not isinstance(data, list):
         raise RuntimeError("unexpected Hugging Face discovery response")
     known = {e["repo"] for e in CATALOG}
@@ -945,10 +1110,15 @@ def discover(query, limit=20, timeout=20):
         except ValueError:
             continue  # not an installable repo id; never offer it
         tags = item.get("tags")
-        licence = next((t.split(":", 1)[1] for t in tags
-                        if isinstance(t, str)
-                        and t.startswith("license:")), None) \
-            if isinstance(tags, list) else None
+        # ALL licence tags, not just the first: a repo tagged
+        # license:mit + license:cc-by-nc-4.0 used to read as
+        # plain MIT/commercial-yes.
+        licences = [t.split(":", 1)[1] for t in tags
+                    if isinstance(t, str)
+                    and t.startswith("license:")
+                    and t.split(":", 1)[1]] \
+            if isinstance(tags, list) else []
+        licence = "; ".join(licences) or None
         out.append({
             "repo": repo,
             "downloads": _count(item.get("downloads")),
@@ -961,5 +1131,29 @@ def discover(query, limit=20, timeout=20):
             "installed": is_installed(repo),
             "in_library": repo in known,
         })
-    out.sort(key=lambda item: item["downloads"] or 0, reverse=True)
+    # One card per repo: duplicate entries in the payload (seen
+    # from the HF search API) rendered as twin cards with
+    # possibly different licence/installed truth. Keep the
+    # highest-downloads entry per repo.
+    by_repo = {}
+    for item in out:
+        prev = by_repo.get(item["repo"])
+        if prev is None:
+            by_repo[item["repo"]] = item
+            continue
+        # Merge conservatively: licences from every duplicate
+        # apply, gated if any says gated, downloads the max.
+        licences = [x for x in (prev["license"], item["license"])
+                    if x]
+        prev["license"] = "; ".join(dict.fromkeys(
+            part for lic in licences for part in lic.split("; "))) \
+            or None
+        prev["commercial"] = commercial_use(
+            {"license": prev["license"]})
+        prev["gated"] = prev["gated"] or item["gated"]
+        prev["downloads"] = max(prev["downloads"] or 0,
+                                item["downloads"] or 0) or None
+    out = sorted(by_repo.values(),
+                 key=lambda item: item["downloads"] or 0,
+                 reverse=True)
     return out

@@ -341,8 +341,11 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                     raise RuntimeError(
                         f"Unsafe path in update archive: {member.filename}")
             z.extractall(work)
+        # __MACOSX/ rides along in zips made on macOS; counting it
+        # as a second root rejected a perfectly good archive.
         roots = [d for d in os.listdir(work)
-                 if os.path.isdir(os.path.join(work, d))]
+                 if d != "__MACOSX"
+                 and os.path.isdir(os.path.join(work, d))]
         if len(roots) != 1:
             raise RuntimeError("Unexpected update archive layout.")
         src_root = os.path.join(work, roots[0])
@@ -367,6 +370,17 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
         # filesystem (temp dir may be a different device).
         backup = os.path.join(app_dir, ".amvfx-update-backup")
         shutil.rmtree(backup, ignore_errors=True)
+        if os.path.lexists(backup):
+            # A locked leftover backup (antivirus, a crashed update)
+            # used to merge with this update's backup: rollback then
+            # restored stale files, and os.replace onto a non-empty
+            # stale dir failed mid-swap. Refuse before touching the
+            # payload, naming the fix.
+            raise RuntimeError(
+                f"could not clear the previous update backup at "
+                f"{backup} (a file there may be locked) -- close "
+                "AMVFX/host apps, delete that folder, and retry; "
+                "the installed app was left untouched")
         os.makedirs(backup, exist_ok=True)
         swapped = []
         try:
@@ -415,8 +429,22 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                 "(installer opt-out).")
         else:
             from . import host_extensions
-            sync_report = host_extensions.sync_host_extensions(
-                app_dir, log=log, version=new_version)
+            try:
+                sync_report = host_extensions.sync_host_extensions(
+                    app_dir, log=log, version=new_version)
+            except Exception as exc:
+                # The payload swap already succeeded and the backup
+                # is gone: raising here reported "update failed" for
+                # an app that HAD updated (and the restart prompt
+                # never showed). Report the sync failure as its own
+                # error row instead.
+                sync_report = [{
+                    "name": "Host extensions", "destination": "",
+                    "status": "error",
+                    "detail": f"extension sync failed after the app "
+                              f"updated ({exc}); run Sync host "
+                              "extensions from the Updates tab"}]
+                log(sync_report[0]["detail"])
         if result is not None:
             result["extension_sync"] = sync_report
         log(f"Updated AMVFX in place -> v{new_version}. "

@@ -60,7 +60,12 @@ DEFAULT_SETTINGS = {
     "last_job_dir": "",
     "profile": "lite",
     "device": "auto",             # auto | gpu | cpu
-    "alpha_quality": False,       # BiRefNet 1024 alpha (GPU default)
+    "alpha_quality": False,       # legacy: force BiRefNet 1024 alpha
+    "speed_profile": "balanced",  # speed | balanced | quality
+    "alpha_size": 0,              # 0=profile | 512 | 1024
+    "depth_size": 0,              # 0=profile | 256 | 384 | 518
+    "marigold_steps": 0,          # 0=profile | 1-100
+    "encode_preset": "",          # ''=profile | x264 preset name
     "collision_policy": "overwrite",  # overwrite | version | fail
     "resume": True,               # reuse verified identical job
     "output_mode": "sequence",    # sequence | video | exr (exclusive)
@@ -88,6 +93,10 @@ _ENUMS = {
     "density": {"comfortable", "compact"},
     "motion": {"system", "full", "reduced"},
     "profile": {"lite", "gpu"},
+    "speed_profile": {"speed", "balanced", "quality"},
+    "encode_preset": {"", "ultrafast", "superfast", "veryfast",
+                      "faster", "fast", "medium", "slow", "slower",
+                      "veryslow"},
     "device": {"auto", "gpu", "cpu"},
     "collision_policy": {"overwrite", "version", "fail"},
     "relight_output_mode": {"sequence", "video"},
@@ -113,6 +122,9 @@ _INT_RANGES = {  # key: (min, max)
     "update_countdown_seconds": (0, 3600),
     "last_update_check": (0, 4102444800),
     "video_crf": (0, 51),
+    "alpha_size": (0, 1024),
+    "depth_size": (0, 518),
+    "marigold_steps": (0, 100),
     "relight_video_crf": (0, 51),
     "max_width": (0, 16384),
 }
@@ -148,6 +160,14 @@ def validate_settings(data, warnings=None):
         if key in _ENUMS:
             if isinstance(value, str) and value in _ENUMS[key]:
                 out[key] = value
+            elif isinstance(value, str) \
+                    and value.strip().lower() in _ENUMS[key]:
+                # Hand-edited "GPU" / " Video " used to fall back
+                # to the default (auto/sequence) with only a
+                # warning; normalise the case instead and say so.
+                out[key] = value.strip().lower()
+                warn(f"{key}={value!r} normalised to "
+                     f"{out[key]!r}")
             else:
                 warn(f"{key}={value!r} is not a known choice -- "
                      f"using {out[key]!r}")
@@ -210,7 +230,20 @@ def validate_settings(data, warnings=None):
                      f"using {out[key]!r}")
         elif key == "extensions_enabled":
             if isinstance(value, dict):
-                out[key] = {str(k): bool(v) for k, v in value.items()}
+                # Strict bools, like _BOOL_KEYS: bool("false") is
+                # True, so a hand-edited "false" silently ENABLED
+                # the extension it meant to disable. Non-bool
+                # entries are dropped (absence = enabled default)
+                # with a warning naming the extension.
+                flags = {}
+                for k, v in value.items():
+                    if isinstance(v, bool):
+                        flags[str(k)] = v
+                    else:
+                        warn(f"extensions_enabled[{k!r}]={v!r} is "
+                             "not true/false -- ignored (extension "
+                             "uses its enabled default)")
+                out[key] = flags
             else:
                 warn("extensions_enabled was not an object -- ignored")
         elif isinstance(value, str):  # hero_media, last_job_dir
@@ -281,6 +314,34 @@ def _path(name):
     return os.path.join(user_dir(), name)
 
 
+def _existing_raw_settings(path):
+    """Raw settings dict currently on disk, or None.
+
+    A corrupt (unparseable / non-object) file is backed up to
+    ``<path>.bak`` here, before save_settings overwrites it: the
+    old flow loaded defaults over a corrupt file and the next save
+    destroyed the only copy of whatever the user had hand-edited.
+    If the backup itself fails, the OSError propagates and nothing
+    is overwritten. Caller must hold _SETTINGS_LOCK.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw_bytes = f.read()
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(raw_bytes)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        return data
+    with open(path + ".bak", "wb") as f:
+        f.write(raw_bytes)
+        f.flush()
+        os.fsync(f.fileno())
+    return None
+
+
 def load_settings():
     return load_settings_with_warnings()[0]
 
@@ -300,15 +361,39 @@ def load_settings_with_warnings():
     except Exception:
         return dict(DEFAULT_SETTINGS), [
             "settings.json could not be read (corrupt?) -- "
-            "defaults restored; your presets/models are untouched"]
+            "defaults restored; the corrupt file will be backed "
+            "up to settings.json.bak before it is overwritten; "
+            "your presets/models are untouched"]
     warnings = []
     return validate_settings(data, warnings), warnings
 
 
 def save_settings(settings):
     with _SETTINGS_LOCK:
+        path = _path("settings.json")
+        # Backs a corrupt file up to settings.json.bak before we
+        # overwrite it (raises, writing nothing, if that fails).
+        existing = _existing_raw_settings(path)
         merged = validate_settings(settings)
-        _atomic_write_json(_path("settings.json"), merged)
+        # Downgrade safety: unknown keys -- written by a newer
+        # AMVFX, or carried in the dict being saved -- survive the
+        # save instead of being silently deleted by this version's
+        # validate_settings, so re-upgrading finds them intact.
+        # Known keys always come from the validated merge above.
+        preserved = {}
+        for source in (existing, settings):
+            if isinstance(source, dict):
+                for key, value in source.items():
+                    if isinstance(key, str) \
+                            and key not in DEFAULT_SETTINGS:
+                        try:
+                            preserved[key] = \
+                                _json_safe_settings(value)
+                        except (ValueError, TypeError):
+                            continue  # not JSON-representable
+        _atomic_write_json(path, {**preserved, **merged})
+        # App-facing return stays known-keys-only, like
+        # load_settings; preserved unknowns live in the file.
         return merged
 
 
@@ -890,8 +975,14 @@ def list_extensions(app_dir=None):
 
 @_user_data_locked
 def set_extension_enabled(ext_id, enabled):
+    if not isinstance(enabled, bool):
+        # bool("false") is True: a stringly-typed toggle must
+        # never silently enable what it meant to disable.
+        raise ValueError(
+            f"extension enabled flag must be true/false, "
+            f"got {enabled!r}")
     settings = load_settings()
     flags = dict(settings.get("extensions_enabled") or {})
-    flags[str(ext_id)] = bool(enabled)
+    flags[str(ext_id)] = enabled
     settings["extensions_enabled"] = flags
     return save_settings(settings)

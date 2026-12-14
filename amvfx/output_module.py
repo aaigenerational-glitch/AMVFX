@@ -116,13 +116,22 @@ def resolve(input_path, output_mode=None, exr_companion=None,
     if image_format not in IMAGE_SPECS:
         raise ValueError("image_format must be one of "
                          f"{tuple(IMAGE_SPECS)}, got {image_format!r}")
-    video_container, video_codec = validate_video_combo(
-        video_container, video_codec)
     is_video = is_video_input(input_path)
+    warnings = []
 
+    # Strict bools: bool("false") is True, so a JSON/hand-edited
+    # string used to silently enable the EXR companion (and its
+    # extra export) when the user had said the opposite.
+    for _name, _value in (("exr_companion", exr_companion),
+                          ("export_exr", export_exr)):
+        if _value is not None and not isinstance(_value, bool):
+            raise ValueError(
+                f"{_name} must be true or false, got {_value!r} "
+                "(a string like 'false' used to count as true and "
+                "silently enable the EXR companion)")
     if exr_companion is None:
         exr_companion = bool(export_exr)
-    elif export_exr is not None and bool(export_exr) != bool(exr_companion):
+    elif export_exr is not None and export_exr != exr_companion:
         raise ValueError("export_exr and exr_companion disagree; "
                          "pass only exr_companion")
 
@@ -165,6 +174,29 @@ def resolve(input_path, output_mode=None, exr_companion=None,
         # sequence is the clear default for stills and video alike.
         mode = "sequence"
 
+    # The container/codec pair only decides anything in video mode.
+    # A stored invalid pair (e.g. ProRes-in-MP4 left in settings)
+    # used to block a sequence/EXR job that would never encode a
+    # movie; now it warns, is repaired to a valid pair for whenever
+    # video IS chosen, and the chosen output proceeds. Video mode
+    # still validates strictly -- there the pair is the job.
+    if mode == "video":
+        video_container, video_codec = validate_video_combo(
+            video_container, video_codec)
+    else:
+        try:
+            video_container, video_codec = validate_video_combo(
+                video_container, video_codec)
+        except ValueError:
+            repaired = migrate_video_combo(video_container, video_codec)
+            warnings.append(
+                f"stored video settings {str(video_container).lower()}/"
+                f"{str(video_codec).lower()} are not a valid "
+                f"container/codec pair; ignored for {mode} output "
+                f"and repaired to {repaired[0]}/{repaired[1]} for "
+                "when video output is chosen")
+            video_container, video_codec = repaired
+
     if mode == "video" and not is_video:
         raise ValueError(
             "output_mode='video' needs a video input; a still image "
@@ -173,7 +205,6 @@ def resolve(input_path, output_mode=None, exr_companion=None,
     if mode == "exr":
         exr_companion = False
 
-    warnings = []
     if mode == "sequence" and image_format == "jpeg":
         warnings.append(
             "JPEG is lossy 8-bit with no alpha: fine for previews, "
@@ -236,7 +267,12 @@ _SEQ_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 _VIDEO_FILE_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 _MANAGED_FILES = ("manifest.json", "relight_settings.json", "relit.mp4",
                   "relit.mov", "relit.mkv", "relit.webm",
-                  "relit_preview.png")
+                  "relit_preview.png",
+                  # Fusion/Nuke layouts (host_layout.write_layouts)
+                  # describe the previous job's passes; leaving
+                  # them after an overwrite points hosts at stale
+                  # or missing sequences.
+                  "AMVFX_Fusion.setting", "AMVFX_Nuke.nk")
 
 
 def validate_collision_policy(policy):
@@ -321,14 +357,21 @@ def resolve_output_dir(out_dir, policy, passes):
     raise ValueError(f"no free versioned output folder near {out_dir}")
 
 
-def clean_managed_outputs(out_dir, passes):
+def clean_managed_outputs(out_dir, passes, warnings=None):
     """Remove a previous job's managed outputs; return removed paths.
 
     Only files AMVFX writes are removed (frame_* in pass/exr/relit
     folders, per-pass movies, manifest, relight/preset-preview
-    artefacts). Anything else in the folder -- including non-frame
-    files inside a pass folder -- is left exactly as found. Empty
-    managed folders are removed so a dropped pass leaves no husk.
+    artefacts, Fusion/Nuke layouts). Anything else in the folder
+    -- including non-frame files inside a pass folder -- is left
+    exactly as found. Empty managed folders are removed so a
+    dropped pass leaves no husk.
+
+    A stale file that cannot be deleted (locked by a host app,
+    read-only) is NOT swallowed: pass a list as ``warnings`` to
+    receive one message per undeletable file naming it, so the
+    caller can surface that the folder still holds a previous
+    job's artefact next to the new manifest.
     """
     removed = []
     for rel in existing_managed_outputs(out_dir, passes):
@@ -336,8 +379,13 @@ def clean_managed_outputs(out_dir, passes):
         try:
             os.unlink(path)
             removed.append(rel)
-        except OSError:
-            pass
+        except OSError as exc:
+            if warnings is not None:
+                warnings.append(
+                    f"could not remove stale file {rel} from the "
+                    f"previous job ({exc}) — it may describe the "
+                    "old job; close any app holding it and delete "
+                    "it manually")
     for sub in list(passes) + ["exr", "relit", "preset_previews"]:
         try:
             os.rmdir(os.path.join(out_dir, sub))  # only if now empty

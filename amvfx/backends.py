@@ -19,10 +19,24 @@ import numpy as np
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-# Process-wide ONNX session cache, keyed by (repo_id, filename).
+# Process-wide ONNX session cache, keyed by
+# (repo_id, filename, providers tuple) -> (session, device_info).
 # See _onnx_session: sessions are expensive to create and are reused
-# across generate() calls in the same process.
+# across generate() calls in the same process. The cached device_info
+# is the ACTUAL session providers / fallback record from creation
+# time -- a cache hit must not re-report the freshly requested
+# providers as if the cached session used them.
 _SESSION_CACHE = {}
+# (repo_id, filename, provider) -> failure reason. A GPU provider
+# that failed session creation once (driver/library mismatch) will
+# fail again on every job in this process; remember it and go
+# straight to the CPU session instead of re-trying (and re-failing)
+# the GPU init per job. clear_session_cache() resets this too.
+_PROVIDER_FAILURES = {}
+
+# Fixed Marigold diffusion seed: same input + settings reproduce the
+# same passes, and the seed is recorded in provenance/manifest.
+MARIGOLD_SEED = 20261213
 
 
 def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
@@ -38,6 +52,44 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
     import onnxruntime as ort
     from . import devices as _devices
     providers, info = _devices.select_onnx_providers(device)
+
+    def _cached(fname, provs):
+        hit = _SESSION_CACHE.get((repo_id, fname, tuple(provs)))
+        if hit is None:
+            return None
+        sess, cached_info = hit
+        # Requested-device fields are per-call; provider/fallback
+        # fields are the cached session's actual record.
+        merged = dict(cached_info)
+        merged["requested"] = info.get("requested", device)
+        return sess, merged
+
+    def _remembered_failure(fname):
+        if providers == [_devices.CPU_PROVIDER]:
+            return None
+        return _PROVIDER_FAILURES.get((repo_id, fname, providers[0]))
+
+    # Cache BEFORE any download: hf_hub_download on every job (the
+    # old order) cost a network/cache round-trip even when the
+    # session was already live in-process, and could fail a job
+    # offline despite a perfectly good cached session. When the
+    # filename is not yet known, any cached graph for this repo on
+    # the same providers is the session we would rebuild anyway.
+    candidates = [filename] if filename else \
+        ["onnx/model.onnx", "model.onnx"]
+    for cand in candidates:
+        hit = _cached(cand, providers)
+        if hit is not None:
+            return hit
+        # Remembered GPU failure + cached CPU session: serve CPU
+        # with the fallback reason, no download, no GPU retry.
+        reason = _remembered_failure(cand)
+        if reason:
+            hit = _cached(cand, [_devices.CPU_PROVIDER])
+            if hit is not None:
+                sess, merged = hit
+                merged = dict(merged, fallback_reason=reason)
+                return sess, merged
     from huggingface_hub import hf_hub_download
     if filename is None:
         # onnx-community exports keep the graph under onnx/
@@ -52,14 +104,21 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
             raise RuntimeError(f"No ONNX graph found in {repo_id}")
     else:
         path = hf_hub_download(repo_id, filename)
-    # Process-wide session cache: creating an ORT session costs real
-    # time (graph load + optimisation), and a long-running host (the
-    # Gradio app) runs generate() once per job. Reusing the session
-    # across jobs skips that cost; sessions are only ever used
-    # sequentially here, never concurrently. Keyed by (repo, file).
+    hit = _cached(filename, providers)
+    if hit is not None:
+        return hit
+    # A remembered GPU-init failure skips straight to CPU creation.
+    remembered = _remembered_failure(filename)
+    if remembered:
+        info = dict(info, provider=_devices.CPU_PROVIDER,
+                    device="cpu", is_gpu=False,
+                    fallback_reason=remembered)
+        providers = [_devices.CPU_PROVIDER]
+        hit = _cached(filename, providers)
+        if hit is not None:
+            sess, merged = hit
+            return sess, dict(merged, fallback_reason=remembered)
     key = (repo_id, filename, tuple(providers))
-    if key in _SESSION_CACHE:
-        return _SESSION_CACHE[key], info
     # Memory-frugal session: the default ORT arena can balloon RSS and get
     # the process OOM-killed on small machines (verified on a 7 GB VM with
     # the 1024px BiRefNet export).
@@ -74,16 +133,19 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
         if providers == [_devices.CPU_PROVIDER]:
             raise
         # GPU provider present but unusable (driver/library mismatch):
-        # fall back to CPU loudly, never label it GPU.
+        # fall back to CPU loudly, never label it GPU, and remember
+        # the failure for the rest of the process.
+        reason = (f"{providers[0]} session creation failed "
+                  f"({exc}) — fell back to CPU")
+        _PROVIDER_FAILURES[(repo_id, filename, providers[0])] = reason
         info = dict(info, provider=_devices.CPU_PROVIDER, device="cpu",
-                    is_gpu=False,
-                    fallback_reason=(
-                        f"{providers[0]} session creation failed "
-                        f"({exc}) — fell back to CPU"))
+                    is_gpu=False, fallback_reason=reason)
         providers = [_devices.CPU_PROVIDER]
         key = (repo_id, filename, tuple(providers))
-        if key in _SESSION_CACHE:
-            return _SESSION_CACHE[key], info
+        hit = _cached(filename, providers)
+        if hit is not None:
+            sess, merged = hit
+            return sess, dict(merged, fallback_reason=reason)
         sess = ort.InferenceSession(path, sess_options=opts,
                                     providers=providers)
     # Report what the session ACTUALLY uses, not what we asked for.
@@ -96,23 +158,132 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
         label = dict(_devices.ONNX_GPU_PROVIDERS).get(actual[0], "cpu")
         info.update(provider=actual[0], device=label,
                     is_gpu=actual[0] != _devices.CPU_PROVIDER)
-    _SESSION_CACHE[key] = sess
+    _SESSION_CACHE[key] = (sess, dict(info))
     return sess, info
 
 
 def clear_session_cache():
     """Drop cached ONNX sessions (tests, and hosts that want memory back
-    after a long run). Next backend construction rebuilds its session."""
+    after a long run). Next backend construction rebuilds its session.
+    Also forgets remembered GPU-init failures, so an explicit clear
+    is the way to retry a provider after fixing a driver."""
     _SESSION_CACHE.clear()
+    _PROVIDER_FAILURES.clear()
+
+
+def _validate_model_output(out, pass_name: str) -> np.ndarray:
+    """2-D float32 pass array from a raw ONNX output, or a loud error.
+
+    A model returning NaN/inf (broken export, wrong provider, OOM
+    garbage) used to flow through clip/resize and land as a silent
+    black alpha/depth pass -- the job "succeeded" with a useless
+    matte. A wrong-shaped output was just as silent: the old
+    squeeze-loops took element [0] of whatever came back, so a
+    (1, 3, H, W) tensor quietly became its first channel. Accept
+    only the layouts these exports actually emit -- (H, W),
+    (1, H, W), (1, 1, H, W) -- require finite values, and name the
+    pass in every failure so the user knows which model broke.
+    """
+    a = np.asarray(out)
+    if a.dtype == object or np.iscomplexobj(a) \
+            or a.dtype == bool:
+        raise RuntimeError(
+            f"{pass_name} model returned non-numeric output "
+            f"(dtype {a.dtype}, shape {a.shape}) -- refusing to "
+            f"write a silent black {pass_name} pass; check the "
+            "model download / device provider")
+    if a.ndim == 2:
+        d = a
+    elif a.ndim == 3 and a.shape[0] == 1:
+        d = a[0]
+    elif a.ndim == 4 and a.shape[:2] == (1, 1):
+        d = a[0, 0]
+    else:
+        raise RuntimeError(
+            f"{pass_name} model returned unexpected shape "
+            f"{a.shape} (expected (H, W), (1, H, W) or "
+            f"(1, 1, H, W)) -- refusing to guess which slice is "
+            f"the {pass_name} pass")
+    if d.size == 0 or 0 in d.shape:
+        raise RuntimeError(
+            f"{pass_name} model returned an empty output "
+            f"(shape {a.shape}) -- refusing to write a silent "
+            f"black {pass_name} pass")
+    d = np.asarray(d, dtype=np.float32)
+    bad = int(np.count_nonzero(~np.isfinite(d)))
+    if bad:
+        raise RuntimeError(
+            f"{pass_name} model returned {bad} non-finite "
+            f"(NaN/inf) value(s) out of {d.size} -- refusing to "
+            f"write a silent black {pass_name} pass; check the "
+            "model download / device provider")
+    return np.ascontiguousarray(d)
+
+
+def _resize_interp(src_hw, dst_hw):
+    """INTER_AREA only when actually shrinking; upscaling with
+    INTER_AREA (decimation) produces blocky/aliased results, so
+    enlargement uses INTER_LINEAR."""
+    import cv2
+    shrinking = dst_hw[0] * dst_hw[1] < src_hw[0] * src_hw[1]
+    return cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR
 
 
 def _prep(sess, frame: np.ndarray, size_hw):
     """Resize + ImageNet-normalize a float RGB frame for an ONNX session."""
     import cv2
     h, w = size_hw
-    img = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+    img = cv2.resize(frame, (w, h),
+                     interpolation=_resize_interp(frame.shape[:2],
+                                                  (h, w)))
     img = (img - IMAGENET_MEAN) / IMAGENET_STD
     return np.ascontiguousarray(img.transpose(2, 0, 1)[None], dtype=np.float32)
+
+
+def _prep_letterbox(frame: np.ndarray, size_hw):
+    """Aspect-preserving prep: scale to fit, pad to the model size.
+
+    Squashing a 16:9 frame into BiRefNet's square input distorts
+    the subject the matte model sees (thin people, stretched
+    edges). Letterbox instead: uniform scale, pad with the
+    ImageNet mean colour (exactly 0 after normalisation, so the
+    padding is neutral), and return the geometry so the output
+    matte can be cropped back to the picture area.
+    Returns (tensor, (top, left, scaled_h, scaled_w)).
+    """
+    import cv2
+    th, tw = int(size_hw[0]), int(size_hw[1])
+    h, w = frame.shape[:2]
+    scale = min(th / h, tw / w)
+    sh = max(1, int(round(h * scale)))
+    sw = max(1, int(round(w * scale)))
+    resized = cv2.resize(frame, (sw, sh),
+                         interpolation=_resize_interp((h, w), (sh, sw)))
+    canvas = np.empty((th, tw, 3), dtype=np.float32)
+    canvas[:] = IMAGENET_MEAN
+    top, left = (th - sh) // 2, (tw - sw) // 2
+    canvas[top:top + sh, left:left + sw] = resized
+    img = (canvas - IMAGENET_MEAN) / IMAGENET_STD
+    tensor = np.ascontiguousarray(img.transpose(2, 0, 1)[None],
+                                  dtype=np.float32)
+    return tensor, (top, left, sh, sw)
+
+
+def _crop_letterbox(out: np.ndarray, geometry, size_hw):
+    """Crop a letterboxed model output back to the picture area.
+
+    ``geometry`` is from _prep_letterbox; the output may be at a
+    different resolution than the input tensor (dynamic exports),
+    so the crop is mapped proportionally."""
+    top, left, sh, sw = geometry
+    th, tw = int(size_hw[0]), int(size_hw[1])
+    oh, ow = out.shape[:2]
+    y0 = int(round(top * oh / th))
+    y1 = int(round((top + sh) * oh / th))
+    x0 = int(round(left * ow / tw))
+    x1 = int(round((left + sw) * ow / tw))
+    y1, x1 = max(y1, y0 + 1), max(x1, x0 + 1)
+    return out[y0:y1, x0:x1]
 
 
 class DepthAnythingOnnx:
@@ -120,30 +291,36 @@ class DepthAnythingOnnx:
 
     repo = "onnx-community/depth-anything-v2-small"
 
-    def __init__(self, device: str = "auto"):
+    def __init__(self, device: str = "auto", size: int = 0):
         self.sess, self.device_info = _onnx_session(self.repo, device=device)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape  # [1,3,H,W], may contain dynamic dims
-        self.size = (int(shape[2]) if isinstance(shape[2], int) else 518,
-                     int(shape[3]) if isinstance(shape[3], int) else 518)
+        native = (int(shape[2]) if isinstance(shape[2], int) else 518,
+                  int(shape[3]) if isinstance(shape[3], int) else 518)
+        # Speed/quality: a smaller square inference size when the
+        # export accepts dynamic dims; fixed-shape exports keep
+        # their native size (never feed a shape the graph rejects).
+        if size and not isinstance(shape[2], int):
+            self.size = (int(size), int(size))
+        else:
+            self.size = native
         self.in_name = inp.name
 
     def raw_depth(self, frame: np.ndarray) -> np.ndarray:
         import cv2
         x = _prep(self.sess, frame, self.size)
         out = self.sess.run(None, {self.in_name: x})[0]
-        d = np.asarray(out)[0]
-        if d.ndim == 3:
-            d = d[0]
-        d = cv2.resize(d.astype(np.float32), (frame.shape[1], frame.shape[0]),
+        d = _validate_model_output(out, "depth")
+        d = cv2.resize(d, (frame.shape[1], frame.shape[0]),
                        interpolation=cv2.INTER_LINEAR)
-        return d.astype(np.float32)
+        return _validate_model_output(d, "depth")
 
 
 class BiRefNetOnnx:
     """Foreground alpha matte in [0,1]. MIT weights (BiRefNet family)."""
 
-    def __init__(self, quality: bool = False, device: str = "auto"):
+    def __init__(self, quality: bool = False, device: str = "auto",
+                 size: int = 0):
         self.quality = bool(quality)
         # Default is the 512x512 export: same MIT weights family, far lower
         # activation memory than the 1024px exports. quality=True uses the
@@ -153,23 +330,34 @@ class BiRefNetOnnx:
         self.sess, self.device_info = _onnx_session(self.repo, device=device)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape
-        self.size = (int(shape[2]) if isinstance(shape[2], int) else 1024,
-                     int(shape[3]) if isinstance(shape[3], int) else 1024)
+        native = (int(shape[2]) if isinstance(shape[2], int) else 1024,
+                  int(shape[3]) if isinstance(shape[3], int) else 1024)
+        if size and not isinstance(shape[2], int):
+            self.size = (int(size), int(size))
+        else:
+            self.size = native
         self.in_name = inp.name
 
     def alpha(self, frame: np.ndarray) -> np.ndarray:
         import cv2
-        x = _prep(self.sess, frame, self.size)
+        # Aspect-preserving letterbox (pad to the square model
+        # input, crop the matte back) -- never squash the subject.
+        x, geometry = _prep_letterbox(frame, self.size)
         out = self.sess.run(None, {self.in_name: x})[0]
-        a = np.asarray(out, dtype=np.float32)
-        while a.ndim > 2:
-            a = a[0]
-        # BiRefNet ONNX exports already emit probabilities; clip defensively
+        a = _validate_model_output(out, "alpha")
+        # Logits vs probabilities: the BiRefNet ONNX exports used
+        # here already emit probabilities in [0, 1] (sigmoid is in
+        # the graph), so in-range output is used as-is. Only output
+        # outside [0, 1] can be raw logits, and only then is a
+        # sigmoid applied -- applying it unconditionally would
+        # compress a real probability matte toward 0.5.
         if a.min() < 0.0 or a.max() > 1.0:
             a = 1.0 / (1.0 + np.exp(-a))
+        a = _crop_letterbox(a, geometry, self.size)
         a = cv2.resize(a, (frame.shape[1], frame.shape[0]),
                        interpolation=cv2.INTER_LINEAR)
-        return np.clip(a, 0.0, 1.0).astype(np.float32)
+        return np.clip(_validate_model_output(a, "alpha"),
+                       0.0, 1.0).astype(np.float32)
 
 
 class MarigoldBackend:
@@ -194,9 +382,65 @@ class MarigoldBackend:
             self.device_info = {"requested": device, "device": device,
                                 "is_gpu": not str(device).startswith("cpu"),
                                 "fallback_reason": None}
-        self.dtype = torch.float16 if self.device == "cuda" else torch.float32
+        # "cuda:1" is CUDA too: an exact =="cuda" check silently
+        # ran an explicit second GPU in float32 at CPU resolution.
+        self.dtype = (torch.float16 if self._is_cuda()
+                      else torch.float32)
+        self.seed = MARIGOLD_SEED
         self._iid = None
         self._normals = None
+
+    def _generator(self):
+        """Fresh torch Generator seeded with the fixed seed, or None.
+
+        A new generator per call (same seed every frame) makes a
+        job reproducible and temporally stable instead of each
+        frame rolling different diffusion noise. Guarded: no
+        torch, an exotic device string, or a torch build without
+        Generator support returns None and the pipeline runs
+        unseeded rather than failing the job -- provenance still
+        records the intended seed."""
+        torch = getattr(self, "torch", None)
+        if torch is None:
+            return None
+        try:
+            gen = torch.Generator(device=str(self.device))
+            gen.manual_seed(int(getattr(self, "seed", MARIGOLD_SEED)))
+            return gen
+        except Exception:
+            try:
+                gen = torch.Generator()
+                gen.manual_seed(int(getattr(self, "seed",
+                                            MARIGOLD_SEED)))
+                return gen
+            except Exception:
+                return None
+
+    def _call_pipe(self, pipe, img, steps, res):
+        """Call a Marigold pipeline with the seeded generator when
+        the installed diffusers pipeline accepts one."""
+        kwargs = {"num_inference_steps": steps, "ensemble_size": 1,
+                  "processing_resolution": res}
+        gen = self._generator()
+        if gen is not None:
+            try:
+                import inspect
+                params = inspect.signature(pipe.__call__).parameters
+                accepts = ("generator" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in params.values()))
+            except (TypeError, ValueError):
+                accepts = True
+            if accepts:
+                kwargs["generator"] = gen
+        return pipe(img, **kwargs)
+
+    def _is_cuda(self) -> bool:
+        return str(self.device).startswith("cuda")
+
+    def _processing_resolution(self) -> int:
+        return 768 if self._is_cuda() \
+            or str(self.device) == "mps" else 512
 
     def _load_iid(self):
         if self._iid is None:
@@ -217,9 +461,8 @@ class MarigoldBackend:
         from PIL import Image
         pipe = self._load_iid()
         img = Image.fromarray((np.clip(frame, 0, 1) * 255).astype(np.uint8))
-        res = 768 if self.device in ("cuda", "mps") else 512
-        out = pipe(img, num_inference_steps=steps, ensemble_size=1,
-                   processing_resolution=res)
+        res = self._processing_resolution()
+        out = self._call_pipe(pipe, img, steps, res)
         vis = pipe.image_processor.visualize_intrinsics(
             out.prediction, pipe.target_properties)[0]
         res = {}
@@ -243,9 +486,8 @@ class MarigoldBackend:
         from PIL import Image
         pipe = self._load_normals()
         img = Image.fromarray((np.clip(frame, 0, 1) * 255).astype(np.uint8))
-        res = 768 if self.device in ("cuda", "mps") else 512
-        out = pipe(img, num_inference_steps=steps, ensemble_size=1,
-                   processing_resolution=res)
+        res = self._processing_resolution()
+        out = self._call_pipe(pipe, img, steps, res)
         vis = pipe.image_processor.visualize_normals(out.prediction)
         arr = np.asarray(vis[0]).astype(np.float32) / 255.0
         if arr.shape[:2] != frame.shape[:2]:
@@ -253,11 +495,34 @@ class MarigoldBackend:
             arr = cv2.resize(arr, (frame.shape[1], frame.shape[0]))
         return arr.astype(np.float32)
 
+    def _release_vram(self):
+        """Actually hand GPU memory back after dropping a pipeline.
+
+        Setting the attribute to None alone left the weights in
+        torch's caching allocator (and in reference cycles until
+        the next gc), so freeing IID before loading normals --
+        the whole point of free_iid/free_normals on small-VRAM
+        cards -- freed nothing the next pipeline could use.
+        Guarded throughout: CPU-only torch, no CUDA, or a torch
+        build without empty_cache must never make freeing fail.
+        """
+        import gc
+        gc.collect()
+        torch = getattr(self, "torch", None)
+        try:
+            cuda = getattr(torch, "cuda", None)
+            if cuda is not None and cuda.is_available():
+                cuda.empty_cache()
+        except Exception:
+            pass
+
     def free_iid(self):
         self._iid = None
+        self._release_vram()
 
     def free_normals(self):
         self._normals = None
+        self._release_vram()
 
 
 class NormalCrafterBackend:
@@ -285,28 +550,52 @@ class NormalCrafterBackend:
         self.home = home
         self.run_py = os.path.join(home, "run.py")
 
-    def is_available(self) -> bool:
+    def availability_reason(self):
+        """None when usable, else the exact missing piece + fix.
+
+        Preflight/run check this BEFORE generate: discovering a
+        missing clone or GPU only after the full model generate
+        (the old flow) burned minutes to fail at the last stage."""
         import os
+        if not os.path.isfile(self.run_py):
+            return (f"NormalCrafter clone not found at {self.home!r} "
+                    "(no run.py) — clone "
+                    "https://github.com/Binyr/NormalCrafter and set "
+                    "NORMALCRAFTER_HOME to it, or use "
+                    "normal_backend='auto'")
         try:
             import torch
             cuda = torch.cuda.is_available()
         except Exception:
             cuda = False
-        return os.path.isfile(self.run_py) and cuda
+        if not cuda:
+            return ("NormalCrafter needs a CUDA GPU (~6 GB VRAM at "
+                    "512px, ~20 GB at 1024x576) and none is "
+                    "available to torch — run on a CUDA machine or "
+                    "use normal_backend='auto'")
+        return None
+
+    def is_available(self) -> bool:
+        return self.availability_reason() is None
 
     def normals_for_video(self, video_path: str, work_dir: str,
                           max_res: int = 512):
-        """Run upstream inference; return sorted list of normal PNG paths."""
+        """Run upstream inference; return sorted list of normal PNG paths.
+
+        Output goes to a FRESH unique subfolder of work_dir: a
+        reused folder's stale PNGs from an earlier run used to be
+        counted as this run's frames. Callers pass a staging/temp
+        work_dir, never the live job folder."""
         import os
         import subprocess
         import sys
-        if not self.is_available():
-            raise RuntimeError(
-                "NormalCrafter needs a local clone (NORMALCRAFTER_HOME) and "
-                "a CUDA GPU (~6 GB VRAM at 512px, ~20 GB at 1024x576). "
-                "Clone https://github.com/Binyr/NormalCrafter to enable it.")
-        out_dir = os.path.join(work_dir, "normalcrafter_out")
-        os.makedirs(out_dir, exist_ok=True)
+        import tempfile
+        reason = self.availability_reason()
+        if reason:
+            raise RuntimeError(reason)
+        os.makedirs(work_dir, exist_ok=True)
+        out_dir = tempfile.mkdtemp(prefix="normalcrafter_out_",
+                                   dir=work_dir)
         cmd = [sys.executable, self.run_py, "--video-path", video_path,
                "--save-path", out_dir, "--max-res", str(max_res)]
         r = subprocess.run(cmd, cwd=self.home, capture_output=True, text=True)

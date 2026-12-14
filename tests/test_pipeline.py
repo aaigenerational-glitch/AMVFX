@@ -28,7 +28,7 @@ def _frame(h=8, w=8):
     ({"passes": "depth"}, "list of pass names"),
     ({"passes": ["basecolor"]}, "gpu profile"),
     ({"profile": "turbo"}, "profile must be"),
-    ({"marigold_steps": 0}, "marigold_steps"),
+    ({"marigold_steps": -1}, "marigold_steps"),  # 0 = speed profile
     ({"marigold_steps": True}, "marigold_steps"),
     ({"normal_format": "vulkan"}, "normal_format"),
     ({"alpha_backend": "magic"}, "alpha_backend"),
@@ -65,7 +65,7 @@ def _fake_video_job(monkeypatch, tmp_path, encode_ok=True, **run_kwargs):
     monkeypatch.setattr(io_utils, "has_exr", lambda: False)
     encoded = []
 
-    def fake_encode(seq_dir, out_path, fps, container, codec, crf):
+    def fake_encode(seq_dir, out_path, fps, container, codec, crf, preset='medium'):
         # The sequence handed to ffmpeg must really exist on disk.
         assert os.path.exists(os.path.join(seq_dir, "frame_0000.png"))
         assert os.path.exists(os.path.join(seq_dir, "frame_0001.png"))
@@ -123,8 +123,8 @@ def test_failed_encode_is_not_recorded_as_success(monkeypatch, tmp_path):
 @pytest.mark.parametrize("kwargs,match", [
     ({"normal_backend": "normalcrafter"}, "video input only"),
     ({"image_format": "bmp"}, "image_format"),
-    ({"video_container": "avi"}, "video_container"),
-    ({"video_codec": "vp8"}, "video_codec"),
+    ({"video_container": "avi", "output_mode": "video"}, "video_container"),
+    ({"video_codec": "vp8", "output_mode": "video"}, "video_codec"),
     ({"video_crf": 99}, "video_crf"),
     ({"max_frames": -1}, "max_frames"),
     ({"start_frame": 5, "end_frame": 5}, "end_frame"),

@@ -142,8 +142,37 @@
           <option value="auto">Auto (GPU when available, else CPU)</option>
           <option value="gpu">GPU (fall back to CPU with reason shown)</option>
           <option value="cpu">CPU only</option></select>
+        <label>Speed vs quality</label>
+        <select id="gen-speed-profile">
+          <option value="speed">Speed (alpha 512, depth 256, Marigold 2 steps, fast encode)</option>
+          <option value="balanced" selected>Balanced (alpha 512, depth 384, Marigold 4 steps)</option>
+          <option value="quality">Quality (alpha 1024, depth 518, Marigold 8 steps, slow encode)</option></select>
+        <div class="sliders">
+          <label>Alpha size
+            <select id="gen-alpha-size">
+              <option value="0">From speed profile</option>
+              <option value="512">512 — fast</option>
+              <option value="1024">1024 — quality, slower</option></select></label>
+          <label>Depth inference size
+            <select id="gen-depth-size">
+              <option value="0">From speed profile</option>
+              <option value="256">256 — fast</option>
+              <option value="384">384 — balanced</option>
+              <option value="518">518 — quality</option></select></label>
+          <label>Marigold steps (0 = profile)
+            <input type="number" id="gen-marigold-steps" min="0" max="100" step="1" value="0"></label>
+          <label>Encode preset (video)
+            <select id="gen-encode-preset">
+              <option value="">From speed profile</option>
+              <option value="ultrafast">ultrafast</option>
+              <option value="veryfast">veryfast</option>
+              <option value="fast">fast</option>
+              <option value="medium">medium</option>
+              <option value="slow">slow — smaller/better</option>
+              <option value="veryslow">veryslow</option></select></label>
+        </div>
         <label class="check"><input type="checkbox" id="gen-alpha-quality">
-          High-quality alpha (BiRefNet 1024 — slower, finer edges)</label>
+          Force high-quality alpha (BiRefNet 1024 — slower, finer edges)</label>
         <p class="hint" id="gen-device-hint"></p>
 
         <div class="sliders">
@@ -196,11 +225,13 @@
           (verified file by file; changed settings or missing files
           regenerate)</label>
         <p class="hint" id="gen-om-hint"></p>
+        <p class="hint" id="gen-ffmpeg-status">FFmpeg: checking…</p>
+        <button id="gen-ffmpeg-install" type="button">Install / repair FFmpeg</button>
         <p class="hint" id="gen-settings-note"></p>
         <p class="hint">Missing models for the profile install
           automatically when you generate.</p>
         <button class="primary big" id="gen-run">Generate passes</button>
-        <div class="progress" id="gen-progress" hidden>
+        <div class="progress" id="gen-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
@@ -315,7 +346,7 @@
             <input type="number" id="rel-crf" min="0" max="51" step="1" value="18"></label>
         </div>
         <p class="hint" id="rel-om-hint"></p>
-        <div class="progress" id="rel-progress" hidden>
+        <div class="progress" id="rel-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
@@ -414,7 +445,7 @@
         <button id="models-refresh">Refresh</button>
         <input id="models-filter" placeholder="Filter models (pass, licence, repo…)">
       </div>
-      <div class="progress" id="models-progress" hidden>
+      <div class="progress" id="models-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
         <div class="progress-bar"><div class="progress-fill"></div></div>
       </div>
@@ -468,7 +499,7 @@
           Your models, venv, settings, custom presets and outputs are
           preserved. A model is removed only when a release replaces or
           retires it — and you are notified first.</p>
-        <div class="progress" id="upd-progress" hidden>
+        <div class="progress" id="upd-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>

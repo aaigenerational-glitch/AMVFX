@@ -49,30 +49,24 @@ def _write_image(path: str, img, params=None) -> None:
         raise OSError(f"Could not write image: {path}")
 
 
-def save_png(path: str, arr: np.ndarray) -> None:
-    """Save float [0,1] array (H,W) or (H,W,3) as 8-bit PNG (RGB order).
-
-    Atomic: encode to a unique temp file beside the target and
-    os.replace it over, so a failed/interrupted write never truncates
-    the previous good PNG (stage/look exports, previews and pass
-    frames all share this). A symlinked target is written through, so
-    the link itself survives; an existing file's permission bits are
-    carried over.
-    """
-    import cv2
+def _atomic_write_image(path: str, img, suffix: str,
+                        params=None) -> None:
+    """Encode via a unique temp file beside the target, then
+    os.replace it over: a failed/interrupted write never truncates
+    the previous good image. The temp carries the format's suffix
+    (cv2 picks its encoder from the extension). A symlinked target
+    is written through, so the link itself survives; an existing
+    file's permission bits are carried over."""
     import stat
     import tempfile
-    u8 = to_uint8(arr)
-    if u8.ndim == 3:
-        u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
     _ensure_parent(path)
     target = os.path.realpath(path) if os.path.islink(path) else path
     parent = os.path.dirname(os.path.abspath(target))
-    fd, tmp = tempfile.mkstemp(prefix=".amvfx-", suffix=".png",
+    fd, tmp = tempfile.mkstemp(prefix=".amvfx-", suffix=suffix,
                                dir=parent)
     os.close(fd)
     try:
-        _write_image(tmp, u8)
+        _write_image(tmp, img, params)
         try:
             os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
         except OSError:
@@ -84,6 +78,19 @@ def save_png(path: str, arr: np.ndarray) -> None:
         except OSError:
             pass
         raise
+
+
+def save_png(path: str, arr: np.ndarray) -> None:
+    """Save float [0,1] array (H,W) or (H,W,3) as 8-bit PNG (RGB order).
+
+    Atomic (see _atomic_write_image): stage/look exports, previews
+    and pass frames all share this.
+    """
+    import cv2
+    u8 = to_uint8(arr)
+    if u8.ndim == 3:
+        u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
+    _atomic_write_image(path, u8, ".png")
 
 
 def write_multilayer_exr(path: str, passes: dict) -> None:
@@ -106,8 +113,18 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
     channels = {}
     data = {}
     height = width = None
+    seen_layers = {}
     for key, arr in passes.items():
         layer = layer_names.get(key, key.capitalize())
+        if layer in seen_layers:
+            # {"alpha": ..., "Alpha": ...} both map to the Alpha
+            # layer: the second silently overwrote the first in
+            # the channel dict, so one pass vanished from the EXR.
+            raise ValueError(
+                f"passes {seen_layers[layer]!r} and {key!r} both "
+                f"map to EXR layer {layer!r} -- refusing to drop "
+                "one of them; rename or remove a pass")
+        seen_layers[layer] = key
         a = np.asarray(arr, dtype=np.float32)
         if a.ndim == 2:
             a = a[..., None]
@@ -130,8 +147,12 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
     header["compression"] = Imath.Compression(Imath.Compression.ZIP_COMPRESSION)
     _ensure_parent(path)
     out = OpenEXR.OutputFile(path, header)
-    out.writePixels(data)
-    out.close()
+    try:
+        out.writePixels(data)
+    finally:
+        # A failed writePixels used to leak the open file handle
+        # (and on Windows keep the partial EXR locked).
+        out.close()
 
 
 def exr_channel_names(path: str):
@@ -197,8 +218,24 @@ def sane_fps(reported):
     return fps, False
 
 
+class DecodeCancelled(RuntimeError):
+    """extract_frames was cancelled via its cancel_event.
+
+    pipeline.run translates this to pipeline.CancelledError (the
+    type hosts check); io_utils cannot import pipeline (circular).
+    """
+
+
+def _cancel_requested(cancel_event) -> bool:
+    if cancel_event is None:
+        return False
+    return bool(cancel_event() if callable(cancel_event)
+                else cancel_event.is_set())
+
+
 def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
-                   start_frame: int = 0, end_frame: int = 0, info=None):
+                   start_frame: int = 0, end_frame: int = 0, info=None,
+                   progress=None, cancel_event=None):
     """Decode a video to a list of RGB float frames [0,1] + fps.
 
     Uses OpenCV (already a hard dependency). Image inputs should be
@@ -216,6 +253,14 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
     the whole job in generate() after a full decode. Pass a dict as
     ``info`` to receive the decode report (reported vs used fps,
     source resolutions seen, frames resized) for the manifest.
+
+    ``progress(msg, fraction)`` reports decode progress (a long
+    clip used to decode in silence) and ``cancel_event`` (callable
+    or threading.Event) aborts with DecodeCancelled between
+    frames. When the container's frame count promises more kept
+    frames than actually decode, info records the shortfall and a
+    warning -- a truncated/corrupt tail must not silently shrink
+    the job.
     """
     import cv2
     cap = cv2.VideoCapture(video_path)
@@ -223,15 +268,44 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
         raise RuntimeError(f"Could not open video: {video_path}")
     reported_fps = cap.get(cv2.CAP_PROP_FPS)
     fps, fps_fallback = sane_fps(reported_fps)
+    try:
+        container_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    except Exception:
+        container_frames = 0
+    expected = None
+    if container_frames > 0:
+        expected = max(0, container_frames - start_frame)
+        if end_frame:
+            expected = min(expected, max(0, end_frame - start_frame))
+        if max_frames:
+            expected = min(expected, max_frames)
     frames = []
     idx = 0
     target = None          # (w, h) every kept frame is normalised to
     source_sizes = []      # distinct [w, h] in decode order
     resized = 0
+    hit_eof = False
+
+    def _report():
+        if progress is None:
+            return
+        frac = (len(frames) / expected) if expected else None
+        msg = (f"Decoding input — frame {len(frames)}"
+               + (f"/{expected}" if expected else ""))
+        try:
+            progress(msg, frac)
+        except TypeError:
+            progress(msg)
+
     try:
         while True:
+            if _cancel_requested(cancel_event):
+                raise DecodeCancelled(
+                    f"decode cancelled after {len(frames)} frame(s) "
+                    f"of {video_path}")
             ok, bgr = cap.read()
             if not ok or bgr is None:
+                hit_eof = True
                 break
             if idx < start_frame:
                 idx += 1
@@ -253,10 +327,25 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
                     resized += 1
             frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0)
             idx += 1
+            if len(frames) % 10 == 0:
+                _report()
             if max_frames and len(frames) >= max_frames:
                 break
     finally:
         cap.release()
+    _report()
+    # Shortfall: the container promised `expected` kept frames but
+    # EOF arrived first. (Stopping at max_frames/end_frame is the
+    # request being honoured, not a shortfall.)
+    shortfall = 0
+    warnings = []
+    if hit_eof and expected is not None and len(frames) < expected:
+        shortfall = expected - len(frames)
+        warnings.append(
+            f"container reports {container_frames} frames but only "
+            f"{len(frames)} decoded in the requested range "
+            f"({shortfall} short — truncated or corrupt tail?); "
+            "the job uses the decoded frames")
     if info is not None:
         info.update({
             "reported_fps": (float(reported_fps)
@@ -268,6 +357,11 @@ def extract_frames(video_path: str, max_frames: int = 0, max_width: int = 0,
             "output_resolution": list(target) if target else None,
             "frames_resized": resized,
             "variable_resolution": len(source_sizes) > 1,
+            "container_frames": container_frames or None,
+            "frames_expected": expected,
+            "frames_decoded": len(frames),
+            "frame_shortfall": shortfall,
+            "warnings": warnings,
         })
     return frames, float(fps)
 
@@ -327,19 +421,69 @@ def normalise_decoded(raw, path="image"):
     return rgb, alpha, depth
 
 
+def exif_orientation(path: str):
+    """EXIF orientation tag (1-8) or None. Guarded: no PIL, no
+    EXIF, or an unreadable file all mean None, never an error."""
+    try:
+        from PIL import Image
+        with Image.open(str(path)) as img:
+            value = img.getexif().get(274)
+        value = int(value)
+        return value if 1 <= value <= 8 else None
+    except Exception:
+        return None
+
+
+# Stored -> displayed transforms per EXIF orientation, matching
+# PIL.ImageOps.exif_transpose (verified against it). cv2.imread
+# does NOT apply EXIF orientation, so a phone photo used to
+# generate sideways with swapped dimensions everywhere.
+_EXIF_OPS = {
+    2: np.fliplr,
+    3: lambda a: np.rot90(a, 2),
+    4: np.flipud,
+    5: lambda a: np.swapaxes(a, 0, 1),
+    6: lambda a: np.rot90(a, -1),
+    7: lambda a: np.flip(np.swapaxes(a, 0, 1)),
+    8: lambda a: np.rot90(a, 1),
+}
+
+
+def _read_image_raw(path: str):
+    """cv2 decode with EXIF orientation applied. Returns
+    (raw_array_or_None, orientation_or_None)."""
+    import cv2
+    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        return None, None
+    orientation = exif_orientation(path)
+    op = _EXIF_OPS.get(orientation)
+    if op is not None:
+        raw = np.ascontiguousarray(op(raw))
+    return raw, orientation
+
+
 def probe_image(path: str) -> dict:
     """Decode-check a still for preflight: size, depth, float range.
 
     Raises the same plain RuntimeError load_image would, so preflight
     and Generate can never disagree about whether an image works.
+    Width/height are the DISPLAYED size (EXIF orientation applied,
+    as load_image returns). Also reports embedded alpha (present /
+    actually non-opaque -- Generate's source pass is opaque, so a
+    real matte in the file would otherwise vanish silently).
     """
-    import cv2
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw, orientation = _read_image_raw(path)
     if raw is None:
         raise RuntimeError(f"Could not read image: {path}")
-    _rgb, _alpha, depth = normalise_decoded(raw, path)
+    _rgb, alpha, depth = normalise_decoded(raw, path)
+    has_alpha = raw.ndim == 3 and raw.shape[2] in (2, 4)
     info = {"width": int(raw.shape[1]), "height": int(raw.shape[0]),
-            "depth": depth, "float_out_of_range": False}
+            "depth": depth, "float_out_of_range": False,
+            "has_alpha": bool(has_alpha),
+            "alpha_nonopaque": bool(has_alpha
+                                    and float(alpha.min()) < 0.999),
+            "exif_orientation": orientation}
     if raw.dtype in (np.float32, np.float64):
         finite = raw[np.isfinite(raw)]
         info["float_out_of_range"] = bool(
@@ -351,7 +495,7 @@ def probe_image(path: str) -> dict:
 
 def load_image(path: str, max_width: int = 0) -> np.ndarray:
     import cv2
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw, _orientation = _read_image_raw(path)
     rgb, _alpha, _depth = normalise_decoded(raw, path)
     target = scaled_dimensions(rgb.shape[1], rgb.shape[0], max_width)
     if target != (rgb.shape[1], rgb.shape[0]):
@@ -365,10 +509,93 @@ def load_image_rgba(path: str):
     RGB PNG) gets a fully opaque alpha instead of an error, so
     Character Stage can accept either an RGBA cut-out or a plain
     character image plus a separate alpha pass."""
-    import cv2
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw, _orientation = _read_image_raw(path)
     rgb, alpha, _depth = normalise_decoded(raw, path)
     return rgb, alpha
+
+
+def probe_video_fidelity(path: str) -> dict:
+    """What decode will lose from a video: audio, alpha, HDR/10-bit.
+
+    cv2 decodes 8-bit BGR frames only: an embedded alpha channel,
+    10-bit/HDR (PQ/HLG) range, and the audio track all vanish
+    without a word unless probed. Uses ffprobe when available
+    (header only, no decode); never raises -- an unprobeable file
+    returns {"probed": False, "warnings": []} and generation
+    proceeds exactly as before.
+    """
+    import json
+    import shutil
+    info = {"probed": False, "has_audio": False, "audio_codecs": [],
+            "has_alpha": False, "pix_fmt": None, "bit_depth": None,
+            "hdr_transfer": None, "warnings": []}
+    exe = shutil.which("ffprobe")
+    if not exe:
+        try:
+            from . import ffmpeg_tools
+            ffmpeg = ffmpeg_tools.find_ffmpeg()
+            if ffmpeg:
+                cand = os.path.join(os.path.dirname(ffmpeg),
+                                    "ffprobe")
+                exe = cand if os.path.isfile(cand) else None
+        except Exception:
+            exe = None
+    if not exe or not os.path.isfile(str(path)):
+        return info
+    try:
+        r = subprocess.run(
+            [exe, "-v", "error", "-show_streams", "-of", "json",
+             str(path)], capture_output=True, text=True, timeout=15)
+        streams = json.loads(r.stdout or "{}").get("streams") or []
+    except Exception:
+        return info
+    info["probed"] = True
+    for stream in streams:
+        if stream.get("codec_type") == "audio":
+            info["has_audio"] = True
+            if stream.get("codec_name"):
+                info["audio_codecs"].append(stream["codec_name"])
+        elif stream.get("codec_type") == "video" \
+                and info["pix_fmt"] is None:
+            pix = str(stream.get("pix_fmt") or "")
+            info["pix_fmt"] = pix or None
+            info["has_alpha"] = pix.startswith("yuva") \
+                or pix.startswith("rgba") or pix.startswith("bgra") \
+                or pix.startswith("argb") or pix.startswith("abgr") \
+                or pix.startswith("gbrap")
+            bits = stream.get("bits_per_raw_sample")
+            try:
+                info["bit_depth"] = int(bits) if bits else None
+            except (TypeError, ValueError):
+                info["bit_depth"] = None
+            if info["bit_depth"] is None:
+                for depth in (16, 14, 12, 10):
+                    if str(depth) in pix:
+                        info["bit_depth"] = depth
+                        break
+            transfer = str(stream.get("color_transfer") or "")
+            if transfer in ("smpte2084", "arib-std-b67"):
+                info["hdr_transfer"] = transfer
+    warnings = info["warnings"]
+    if info["has_audio"]:
+        warnings.append(
+            "input has an audio track"
+            + (f" ({', '.join(info['audio_codecs'])})"
+               if info["audio_codecs"] else "")
+            + " — pass exports are silent; mux the original audio "
+              "back in your editor if you need it")
+    if info["has_alpha"]:
+        warnings.append(
+            f"input video carries an embedded alpha channel "
+            f"({info['pix_fmt']}) — decode drops it; the alpha pass "
+            "comes from the selected alpha backend, not the file")
+    if info["hdr_transfer"] or (info["bit_depth"] or 8) > 8:
+        detail = info["hdr_transfer"] or f"{info['bit_depth']}-bit"
+        warnings.append(
+            f"input is {detail} ({info['pix_fmt']}) — decode "
+            "converts to 8-bit SDR, so HDR range/precision is "
+            "clipped in every pass")
+    return info
 
 
 # Last ffmpeg encode failure, for honest caller messages. The old
@@ -384,11 +611,22 @@ def last_encode_error() -> str:
 
 def _run_ffmpeg(cmd, out_path) -> bool:
     global _last_encode_error
+    # Resolve (and if necessary auto-install) ffmpeg here, at the
+    # only place it is truly needed: encoding video. Sequence/EXR
+    # generation never reaches this and never blocks on ffmpeg.
+    from . import ffmpeg_tools
+    try:
+        exe = ffmpeg_tools.ensure_ffmpeg()
+    except RuntimeError as exc:
+        _last_encode_error = str(exc)
+        return False
+    cmd = [exe] + list(cmd[1:])
     try:
         r = subprocess.run(cmd, capture_output=True, text=True)
     except FileNotFoundError:
-        _last_encode_error = ("ffmpeg not found on PATH — install "
-                              "ffmpeg for video output")
+        _last_encode_error = ("ffmpeg could not be launched — "
+                              "choose Image sequence output (no "
+                              "ffmpeg needed) or repair the install")
         return False
     if r.returncode == 0 and os.path.exists(out_path) \
             and os.path.getsize(out_path) > 0:
@@ -447,34 +685,67 @@ VIDEO_CODECS = {"h264": "libx264", "h265": "libx265",
 IMAGE_FORMATS = {"png": ".png", "jpeg": ".jpg", "tiff": ".tif"}
 
 
+_IMAGE_EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"),
+                     "tiff": (".tif", ".tiff")}
+
+
 def save_image(path: str, arr, fmt: str = "png", quality: int = 95) -> str:
-    """Save float [0,1] frame as PNG/JPEG/TIFF (16-bit TIFF)."""
+    """Save float [0,1] frame as PNG/JPEG/TIFF (16-bit TIFF).
+
+    Atomic like save_png (temp file + os.replace): pass frames are
+    written through here, and a failed/interrupted encode used to
+    truncate the previous good frame in place. Only (H,W),
+    (H,W,1) and (H,W,3) are supported -- anything else (RGBA,
+    2-channel, 1-D...) is a clear ValueError naming the shape
+    instead of a raw cv2 assertion or a silently dropped alpha.
+    """
     import cv2
     fmt = str(fmt).lower()
     if fmt not in IMAGE_FORMATS:
         raise ValueError(f"image format must be one of {list(IMAGE_FORMATS)}")
+    ext = os.path.splitext(str(path))[1].lower()
+    if ext not in _IMAGE_EXTENSIONS[fmt]:
+        # The atomic temp file carries the format's own suffix, so
+        # without this check a PNG would happily land in "x.nope"
+        # and hosts would refuse/misread it by name.
+        raise OSError(
+            f"Could not write image: {path} "
+            f"({fmt} output needs a "
+            f"{'/'.join(_IMAGE_EXTENSIONS[fmt])} extension)")
+    a = np.asarray(arr)
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    if a.ndim not in (2, 3) or (a.ndim == 3 and a.shape[2] != 3) \
+            or 0 in a.shape:
+        raise ValueError(
+            f"save_image needs a (H, W), (H, W, 1) or (H, W, 3) "
+            f"array, got shape {a.shape} -- convert/drop extra "
+            "channels explicitly instead of losing them silently")
     if fmt == "tiff":
-        a = np.nan_to_num(np.asarray(arr, dtype=np.float64),
+        f = np.nan_to_num(np.asarray(a, dtype=np.float64),
                           nan=0.0, posinf=1.0, neginf=0.0)
-        u16 = (np.clip(a, 0, 1) * 65535).astype(np.uint16)
+        # Round to nearest like to_uint8: bare astype truncated,
+        # biasing every 16-bit value down by up to 1 LSB.
+        u16 = (np.clip(f, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         if u16.ndim == 3:
             u16 = cv2.cvtColor(u16, cv2.COLOR_RGB2BGR)
-        _write_image(path, u16)
+        _atomic_write_image(path, u16, IMAGE_FORMATS[fmt])
         return path
-    u8 = to_uint8(arr)
+    u8 = to_uint8(a)
     if u8.ndim == 3:
         u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
     params = ([cv2.IMWRITE_JPEG_QUALITY,
                max(1, min(100, int(quality)))]
               if fmt == "jpeg" else
               [cv2.IMWRITE_PNG_COMPRESSION, 3])
-    _write_image(path, u8, params)
+    _atomic_write_image(path, u8, IMAGE_FORMATS[fmt], params)
     return path
 
 
 def encode_video(seq_dir: str, out_path: str, fps: float,
                  container: str = "mp4", codec: str = "h264",
-                 crf: int = 18, seq_ext: str = ".png") -> bool:
+                 crf: int = 18, seq_ext: str = ".png",
+                 preset: str = "medium") -> bool:
     """Encode a frame_%04d sequence to MP4/MOV/MKV/WebM via ffmpeg.
 
     ProRes (MOV) is the editing-friendly intermediate AE/Resolve love;
@@ -494,13 +765,20 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     if codec == "prores":
         cmd += ["-profile:v", "3", "-pix_fmt", "yuv422p10le"]
     elif codec == "vp9":
-        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0"]
+        # x264 preset names map to VP9 speed: faster preset =
+        # higher cpu-used + realtime deadline.
+        cpu_used = {"ultrafast": 8, "superfast": 6, "veryfast": 5,
+                    "faster": 4, "fast": 3, "medium": 2, "slow": 1,
+                    "slower": 0, "veryslow": 0}.get(preset, 2)
+        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0",
+                "-deadline", "realtime" if cpu_used >= 5 else "good",
+                "-cpu-used", str(cpu_used)]
     else:
         # h264/h265 yuv420p needs even dimensions (see _EVEN_PAD);
         # x265 also needs >=16px per side.
         cmd += ["-vf", _X265_PAD if codec == "h265" else _EVEN_PAD,
                 "-pix_fmt", "yuv420p",
-                "-crf", str(crf), "-preset", "medium"]
+                "-crf", str(crf), "-preset", preset]
         if container in ("mp4", "mov"):
             cmd += ["-movflags", "+faststart"]
         if codec == "h265" and container in ("mp4", "mov"):

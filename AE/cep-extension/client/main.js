@@ -100,6 +100,12 @@ function detectInstallDir() {
     var home = node.os.homedir();
     cands = cands.concat([home + "/AMVFX", home + "/amvfx",
       isWin ? "C:\\AMVFX" : "/opt/AMVFX", home + "/Documents/AMVFX"]);
+    // The installer's Windows default is %LOCALAPPDATA%\AMVFX;
+    // without it the panel reported "engine not found" on a
+    // standard install and made the user Browse to it by hand.
+    if (isWin && typeof process !== "undefined" &&
+        process.env && process.env.LOCALAPPDATA)
+      cands.splice(1, 0, process.env.LOCALAPPDATA + "\\AMVFX");
   }
   for (var i = 0; i < cands.length; i++) {
     var c = expandHome(cands[i] || "");
@@ -216,6 +222,10 @@ $("clearBg").addEventListener("click", function () {
 $("amvfxDir").addEventListener("change", engineCheck);
 $("src").addEventListener("change", function () {
   state.selStart = state.selEnd = -1; previewSource($("src").value.trim()); });
+$("src").addEventListener("input", function () {
+  // Typing a different path kept the timeline selection's frame
+  // range, trimming the new clip to the old layer's in/out.
+  state.selStart = state.selEnd = -1; });
 $("jobDir").addEventListener("change", function () {
   setJobDir($("jobDir").value.trim()); });
 
@@ -489,7 +499,7 @@ function updateFrameLabel() {
     ? "frame " + (state.frame + 1) + " / " + state.frameCount : "frame –";
   $("frameScrub").value = state.frame;
 }
-var previewTimer = null, previewSeq = 0;
+var previewTimer = null, previewSeq = 0, previewChild = null;
 function refreshStage(keepHandles) {
   // keepHandles during a light drag: renderHandles rebuilds every
   // handle element, destroying the one holding pointer capture --
@@ -513,14 +523,21 @@ function renderPreview() {
     "print(json.dumps(relight_frame_preview(json.loads(sys.argv[2]))))";
   var payload = JSON.stringify({ job_dir: state.jobDir,
     frame: state.frame, settings: relightSettings() });
+  // Kill the superseded preview: seq only dropped its RESULT,
+  // while every drag step spawned another Python writing the same
+  // relit_preview.png -- the image shown could be an older frame's
+  // render that finished last, and the processes piled up.
+  if (previewChild) { try { previewChild.kill(); } catch (e0) {} }
   var child;
   try { child = node.cp.spawn(pythonCmd(), ["-c", code, dir, payload],
                               { cwd: dir, windowsHide: true }); }
   catch (e) { status("Preview failed to start: " + e.message, "err"); return; }
+  previewChild = child;
   var out = "", err = "";
   child.stdout.on("data", function (d) { out += d; });
   child.stderr.on("data", function (d) { err += d; });
   child.on("close", function (code2) {
+    if (previewChild === child) previewChild = null;
     if (seq !== previewSeq) return;  // a newer drag superseded this
     if (code2 !== 0) {
       status("Live preview failed: " +
@@ -643,7 +660,11 @@ function syncLightCard(i) {
   rows.elevation._sync(state.lights[i].elevation);
 }
 $("addLight").addEventListener("click", function () {
+  // length+1 reuses a name after a delete (two "light3"s), and
+  // named lights are matched by name downstream.
   var n = state.lights.length + 1;
+  while (state.lights.some(function (l) { return l.name === "light" + n; }))
+    n++;
   state.lights.push({ name: "light" + n, enabled: true, azimuth: 270,
     elevation: 30, intensity: 0.9, color: "#37e0ff", kind: "point",
     x: 0, y: 0 });
@@ -679,18 +700,24 @@ $("relPreviews").addEventListener("click", function () {
 });
 $("relRender").addEventListener("click", function () {
   if (!state.jobDir) { ensureJobDir(function () { $("relRender").click(); }); return; }
-  var settingsPath = state.jobDir + "/cep_relight_settings.json";
+  // Snapshot job + settings at click time: the completion handler
+  // re-read state.jobDir/relightSettings(), so switching job or
+  // dragging a light during the render imported the wrong folder
+  // with controls that did not match the rendered frames.
+  var jobDir = state.jobDir;
+  var settings = relightSettings();
+  var settingsPath = jobDir + "/cep_relight_settings.json";
   try {
     node.fs.writeFileSync(settingsPath,
-      JSON.stringify(relightSettings(), null, 2));
+      JSON.stringify(settings, null, 2));
   } catch (e) { status("Could not write settings: " + e.message, "err"); return; }
-  runEngine(["-m", "amvfx", "relight", state.jobDir,
+  runEngine(["-m", "amvfx", "relight", jobDir,
              "--settings", settingsPath],
     "Rendering relight (all passes)", function (err) {
       if (err) return;
-      setJobDir(state.jobDir);
+      if (state.jobDir === jobDir) setJobDir(jobDir);
       host("amvfxImportRelitJson",
-           { jobDir: state.jobDir, settings: relightSettings() },
+           { jobDir: jobDir, settings: settings },
            function (res) {
              var name = hostResult(res); if (name === null) return;
              status("Relit frames imported into comp “" + name + "”.", "ok");
