@@ -265,7 +265,8 @@ $("sel").addEventListener("click", function () {
       previewSource(info.path);
       status("Source set from timeline selection" +
         (info.start >= 0 ? " (frames " + info.start + "–" +
-         (info.end - 1) + ")." : "."), "ok");
+         (info.end - 1) + " of the source)." : ".") +
+        (info.note ? " " + info.note : ""), "ok");
     } catch (e) { status("Selected-clip reply unreadable: " + raw, "err"); }
   });
 });
@@ -494,6 +495,21 @@ function relightSettings() {
   LOOK.forEach(function (l) { s[l[0]] = look[l[0]]; });
   return s;
 }
+/* The preset dropdown used to be decorative: render/preview always
+ * sent the slider settings, so picking "Sunset" (or clicking its
+ * preview thumbnail, which claimed "Preset applied") changed
+ * nothing. Now a chosen preset IS the settings -- preview asks the
+ * engine for the preset and render passes --preset (never both:
+ * the CLI lets --settings override --preset entirely) -- and any
+ * manual light/look/style edit drops back to Custom so what is on
+ * screen is always what renders. */
+function activePreset() { return $("relPreset").value || ""; }
+function markCustom() {
+  if (activePreset()) {
+    $("relPreset").value = "";
+    status("Custom settings — preset cleared by your edit.");
+  }
+}
 function updateFrameLabel() {
   $("frameLabel").textContent = state.frameCount
     ? "frame " + (state.frame + 1) + " / " + state.frameCount : "frame –";
@@ -521,8 +537,11 @@ function renderPreview() {
   var code = "import json,sys; sys.path.insert(0, sys.argv[1]);" +
     "from amvfx.desktop_api import relight_frame_preview;" +
     "print(json.dumps(relight_frame_preview(json.loads(sys.argv[2]))))";
-  var payload = JSON.stringify({ job_dir: state.jobDir,
-    frame: state.frame, settings: relightSettings() });
+  var payload = JSON.stringify(activePreset()
+    ? { job_dir: state.jobDir, frame: state.frame,
+        preset: activePreset() }
+    : { job_dir: state.jobDir, frame: state.frame,
+        settings: relightSettings() });
   // Kill the superseded preview: seq only dropped its RESULT,
   // while every drag step spawned another Python writing the same
   // relit_preview.png -- the image shown could be an older frame's
@@ -589,7 +608,7 @@ function renderHandles() {
         light.elevation = Math.round(Math.asin(Math.max(-1, Math.min(1, ny / 0.84))) * 180 / Math.PI);
         var p2 = handlePos(light);
         h.style.left = p2.x + "%"; h.style.top = p2.y + "%";
-        syncLightCard(i); refreshStage(true);
+        markCustom(); syncLightCard(i); refreshStage(true);
       }
       function up() {
         h.removeEventListener("pointermove", move);
@@ -630,24 +649,24 @@ function renderLights() {
     var on = head.querySelector("input[type=checkbox]");
     on.checked = light.enabled;
     on.addEventListener("change", function () {
-      light.enabled = on.checked; refreshStage(); });
+      light.enabled = on.checked; markCustom(); refreshStage(); });
     var kind = head.querySelector("select"); kind.value = light.kind;
     kind.addEventListener("change", function () {
-      light.kind = kind.value; refreshStage(); });
+      light.kind = kind.value; markCustom(); refreshStage(); });
     var col = head.querySelector("input[type=color]"); col.value = light.color;
     col.addEventListener("input", function () {
-      light.color = col.value; refreshStage(); });
+      light.color = col.value; markCustom(); refreshStage(); });
     head.querySelector(".del").addEventListener("click", function () {
       if (state.lights.length <= 1) {
         status("Keep at least one light.", "err"); return; }
-      state.lights.splice(i, 1); renderLights(); refreshStage();
+      state.lights.splice(i, 1); markCustom(); renderLights(); refreshStage();
     });
     card.appendChild(head);
     var rows = {};
     [["azimuth","Azimuth",0,360,1],["elevation","Elevation",-60,90,1],
      ["intensity","Intensity",0,3,0.01]].forEach(function (spec) {
       var row = sliderRow(spec[1], spec[2], spec[3], spec[4],
-        light[spec[0]], function (v) { light[spec[0]] = v; refreshStage(); });
+        light[spec[0]], function (v) { light[spec[0]] = v; markCustom(); refreshStage(); });
       rows[spec[0]] = row; card.appendChild(row);
     });
     lightCards.push(rows);
@@ -668,17 +687,26 @@ $("addLight").addEventListener("click", function () {
   state.lights.push({ name: "light" + n, enabled: true, azimuth: 270,
     elevation: 30, intensity: 0.9, color: "#37e0ff", kind: "point",
     x: 0, y: 0 });
-  renderLights(); refreshStage();
+  markCustom(); renderLights(); refreshStage();
   status("Light added — drag its handle on the preview.", "ok");
 });
 LOOK.forEach(function (spec) {
   $("lookSliders").appendChild(sliderRow(spec[1], spec[2], spec[3],
-    spec[4], spec[5], function (v) { look[spec[0]] = v; refreshStage(); }));
+    spec[4], spec[5], function (v) {
+      look[spec[0]] = v; markCustom(); refreshStage(); }));
 });
-$("relStyle").addEventListener("change", refreshStage);
-$("relPreset").addEventListener("change", function () {
-  status("Preset “" + $("relPreset").value + "” will apply on render; " +
-         "use Preview presets to see it on your clip."); });
+$("relStyle").addEventListener("change", function () {
+  markCustom(); refreshStage(); });
+function applyPresetChoice() {
+  var name = activePreset();
+  status(name ? "Preset applied: " + name +
+                " — preview and render use it; editing any slider " +
+                "switches back to Custom."
+              : "Custom settings — the sliders below drive preview " +
+                "and render.", "ok");
+  refreshStage();
+}
+$("relPreset").addEventListener("change", applyPresetChoice);
 $("relPreviews").addEventListener("click", function () {
   if (!state.jobDir) { ensureJobDir(function () { $("relPreviews").click(); }); return; }
   runEngine(["-m", "amvfx", "relight", state.jobDir, "--preset-previews"],
@@ -691,8 +719,7 @@ $("relPreviews").addEventListener("click", function () {
                   "?t=" + Date.now();
         img.title = name;
         img.addEventListener("click", function () {
-          $("relPreset").value = name;
-          status("Preset applied: " + name, "ok"); });
+          $("relPreset").value = name; applyPresetChoice(); });
         box.appendChild(img);
       });
       status("Preset previews on your clip — click one to apply.", "ok");
@@ -705,17 +732,35 @@ $("relRender").addEventListener("click", function () {
   // dragging a light during the render imported the wrong folder
   // with controls that did not match the rendered frames.
   var jobDir = state.jobDir;
+  var preset = activePreset();
   var settings = relightSettings();
-  var settingsPath = jobDir + "/cep_relight_settings.json";
-  try {
-    node.fs.writeFileSync(settingsPath,
-      JSON.stringify(settings, null, 2));
-  } catch (e) { status("Could not write settings: " + e.message, "err"); return; }
-  runEngine(["-m", "amvfx", "relight", jobDir,
-             "--settings", settingsPath],
-    "Rendering relight (all passes)", function (err) {
+  var args = ["-m", "amvfx", "relight", jobDir];
+  if (preset) {
+    // --preset alone: with --settings too, the CLI discards the
+    // preset (settings win) while the record still claims it.
+    args = args.concat(["--preset", preset]);
+  } else {
+    var settingsPath = jobDir + "/cep_relight_settings.json";
+    try {
+      node.fs.writeFileSync(settingsPath,
+        JSON.stringify(settings, null, 2));
+    } catch (e) {
+      status("Could not write settings: " + e.message, "err"); return; }
+    args = args.concat(["--settings", settingsPath]);
+  }
+  runEngine(args,
+    preset ? "Rendering relight preset " + preset + " (all passes)"
+           : "Rendering relight (all passes)", function (err) {
       if (err) return;
       if (state.jobDir === jobDir) setJobDir(jobDir);
+      // Controls null must describe the render that just happened:
+      // the engine's own relight_settings.json, not stale sliders
+      // (for a preset the sliders never held the look at all).
+      try {
+        var rec = JSON.parse(node.fs.readFileSync(
+          jobDir + "/relight_settings.json", "utf8"));
+        if (rec && rec.settings) settings = rec.settings;
+      } catch (e2) {}
       host("amvfxImportRelitJson",
            { jobDir: jobDir, settings: settings },
            function (res) {
@@ -725,6 +770,10 @@ $("relRender").addEventListener("click", function () {
     });
 });
 $("relBuild").addEventListener("click", function () {
+  if (activePreset())
+    status("Building the comp with the Custom slider values — " +
+           "preset “" + activePreset() + "” applies to preview/" +
+           "render; render it to import the preset look.");
   importJob(state.jobDir || $("jobDir").value.trim() ||
             localStorage.getItem("amvfxJobDir") || "", true); });
 
@@ -885,6 +934,14 @@ function applyCustomize(c) {
   }
   // Background video is motion too: animations-off must pause it
   // (it used to autoplay/loop regardless), re-enabling resumes.
+  // Animated-image backgrounds (GIF/WebP) cannot be paused either:
+  // hide them while motion is off instead of animating anyway.
+  var bgImg = document.querySelector("#bgMedia img");
+  if (bgImg) {
+    var bgAnimated = /\.(gif|webp|avif)(\?|$)/i.test(
+      $("bgPath").value || "");
+    bgImg.style.display = (bgAnimated && motionOff(c)) ? "none" : "";
+  }
   var bgVideo = document.querySelector("#bgMedia video");
   if (bgVideo) {
     if (motionOff(c)) bgVideo.pause();
@@ -910,9 +967,48 @@ function applyCustomize(c) {
       s.classList.toggle("on", on);
       s.setAttribute("aria-pressed", String(on)); });
 }
+/* Stored customization is untrusted input (hand-edited, or written
+   by a newer/older panel): an unknown theme/density left the
+   <select> blank, a string accent made c.accent[0] its first
+   character, and a non-string bg crashed the path handling.
+   Keep only known-good values; anything else falls back to the
+   defaults applyCustomize already uses. */
+function sanitizeCustomize(c) {
+  var out = {};
+  if (!c || typeof c !== "object") return out;
+  var themes = ["midnight", "sakura", "neon", "mono", "sunset",
+                "forest"];
+  if (themes.indexOf(c.theme) >= 0) out.theme = c.theme;
+  if (c.density === "cozy" || c.density === "compact")
+    out.density = c.density;
+  if (typeof c.animations === "boolean")
+    out.animations = c.animations;
+  if (typeof c.bg === "string") out.bg = c.bg;
+  if (Array.isArray(c.accent) && c.accent.length === 2 &&
+      /^#[0-9a-f]{6}$/i.test(c.accent[0]) &&
+      /^#[0-9a-f]{6}$/i.test(c.accent[1]))
+    out.accent = [c.accent[0].toLowerCase(),
+                  c.accent[1].toLowerCase()];
+  return out;
+}
 function loadCustomize() {
-  try { return JSON.parse(localStorage.getItem("amvfxCustomize") || "{}"); }
-  catch (e) { return {}; }
+  try {
+    return sanitizeCustomize(
+      JSON.parse(localStorage.getItem("amvfxCustomize") || "{}"));
+  } catch (e) { return {}; }
+}
+/* Which element a panel-background path belongs in (desktop hero
+   parity): anything else used to be stuffed into an <img> and
+   vanish silently when it could not decode. */
+function bgMediaKind(p) {
+  var ext = String(p || "").split("?")[0].split(".").pop()
+    .toLowerCase();
+  if (["mp4", "webm", "mov", "m4v", "mkv"].indexOf(ext) >= 0)
+    return "video";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]
+      .indexOf(ext) >= 0)
+    return "image";
+  return "";
 }
 function saveCustomize(patch) {
   var c = loadCustomize();
@@ -950,18 +1046,42 @@ function setBackground(p, silent) {
   }
   currentBgPath = p;
   var box = $("bgMedia"); box.innerHTML = "";
-  if (p) {
-    if (/\.(mp4|mov|webm|m4v|mkv)$/i.test(p)) {
+  var note = $("bgNote");
+  if (note) note.textContent = "";
+  if (p && !bgMediaKind(p)) {
+    // Unsupported type: name it instead of feeding it to an <img>
+    // that silently shows nothing over the theme background.
+    if (note) note.textContent = "Panel background not shown: " +
+      p + " \u2014 use mp4/webm/mov/m4v/mkv, " +
+      "png/jpg/gif/webp/bmp/avif.";
+  } else if (p) {
+    if (bgMediaKind(p) === "video") {
       var autoplay = motionOff(loadCustomize()) ? "" : " autoplay";
       box.innerHTML = '<video' + autoplay +
         ' loop muted src="' + fileUrl(p) + '"></video>';
     }
     else box.innerHTML = '<img src="' + fileUrl(p) + '">';
-    // A moved/deleted bg file must not leave a broken-image glyph
-    // floating over the panel: hide it, keep the theme background.
+    // A moved/deleted bg file (or undecodable codec) must not
+    // leave a broken-image glyph floating over the panel, and
+    // must not vanish silently either: hide it, keep the theme
+    // background, and say why in Customize.
     var media = box.firstChild;
-    if (media) media.addEventListener("error", function () {
-      media.style.display = "none"; });
+    if (media) {
+      media.addEventListener("error", function () {
+        media.style.display = "none";
+        var n = $("bgNote");
+        if (n) n.textContent = "Panel background not shown: " +
+          p + " \u2014 the file could not be loaded or decoded. " +
+          "Check it still exists at that path (for video, that " +
+          "its codec plays in a browser).";
+      });
+      var clearNote = function () {
+        var n = $("bgNote");
+        if (n && currentBgPath === p) n.textContent = "";
+      };
+      media.addEventListener("load", clearNote);
+      media.addEventListener("canplay", clearNote);
+    }
   }
   if (!silent) saveCustomize({bg: p});
 }

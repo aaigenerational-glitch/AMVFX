@@ -89,6 +89,7 @@
     <div class="row">
       <div><label>Preset (previews on your clip)</label>
         <select id="relPreset">
+          <option value="">Custom (sliders below)</option>
           <option value="studio_anime">Studio Anime</option>
           <option value="sunset">Sunset</option>
           <option value="neon_night">Neon Night</option>
@@ -241,6 +242,7 @@
     <div class="row"><input type="text" id="bgPath" placeholder="None" spellcheck="false">
       <button class="ghost slim" id="pickBg">Browse…</button>
       <button class="ghost slim" id="clearBg">Clear</button></div>
+    <p class="hint" id="bgNote" role="status"></p>
     <label class="check"><input type="checkbox" id="animations" checked>
       Animations</label>
     <p class="hint">Customization is saved on this machine and survives updates.</p>

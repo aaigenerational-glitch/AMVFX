@@ -135,8 +135,10 @@
             selRange = {start: r.startFrame, end: r.endFrame};
             status.text = "Source from timeline: " + r.label +
                 (r.startFrame >= 0
-                    ? " (frames " + r.startFrame + "-" + (r.endFrame - 1) + ")"
-                    : " (whole file)");
+                    ? " (frames " + r.startFrame + "-" + (r.endFrame - 1) +
+                      " of the source)"
+                    : " (whole file)") +
+                (r.note ? " " + r.note : "");
         };
 
         var g3 = pal.add("group");
@@ -514,9 +516,28 @@ function amvfxSafeJobName(stem) {
             var cmd = isWin
                 ? 'cmd /c "cd /d ' + q(amvfxDir.text) + ' && ' + run + '"'
                 : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            // callSystem returns no exit code: a failed run must
+            // not import the PREVIOUS run's previews as success.
+            var priorPreviews = new File(out.fsName +
+                "/preset_previews/preset_previews.json");
+            var priorPreviewStamp = priorPreviews.exists
+                ? priorPreviews.modified.getTime() : 0;
             status.text = "Rendering preset previews on your clip...";
             pal.update();
             system.callSystem(cmd);
+            var freshPreviews = new File(out.fsName +
+                "/preset_previews/preset_previews.json");
+            if (!freshPreviews.exists ||
+                    freshPreviews.modified.getTime() <=
+                        priorPreviewStamp) {
+                status.text = "Preset previews failed - no new " +
+                    "previews were written (old ones not imported).";
+                alert("AMVFX preset previews failed: no new " +
+                      "preset_previews.json in " + out.fsName +
+                      ". Check the AMVFX folder / Python fields, " +
+                      "then try again.");
+                return;
+            }
             var names = ["studio_anime","sunset","neon_night",
                          "moonlight","horror_red","golden_hour"];
             app.beginUndoGroup("AMVFX: preset previews");
@@ -581,9 +602,30 @@ function amvfxSafeJobName(stem) {
             var cmd = isWin
                 ? 'cmd /c "cd /d ' + q(amvfxDir.text) + ' && ' + run + '"'
                 : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            // Same freshness rule as Generate: relight_settings
+            // .json is rewritten by every successful render, so a
+            // failed run cannot pass off the old relit/ as new.
+            var priorRelight = new File(out.fsName +
+                "/relight_settings.json");
+            var priorRelightStamp = priorRelight.exists
+                ? priorRelight.modified.getTime() : 0;
             status.text = "Relighting with all passes... (AE is paused)";
             pal.update();
             system.callSystem(cmd);
+            var freshRelight = new File(out.fsName +
+                "/relight_settings.json");
+            if (!freshRelight.exists ||
+                    freshRelight.modified.getTime() <=
+                        priorRelightStamp) {
+                status.text = "Relight failed - no new render " +
+                    "was written (previous relit output not " +
+                    "imported).";
+                alert("AMVFX relight failed: no new " +
+                      "relight_settings.json in " + out.fsName +
+                      ". Check the AMVFX folder / Python fields, " +
+                      "then try again.");
+                return;
+            }
             var dir = new Folder(out.fsName + "/relit");
             var relitMovie = null;
             var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
@@ -630,17 +672,36 @@ function amvfxSafeJobName(stem) {
     // {start: -1, end: -1} for the whole file when the range is
     // unmappable - still images, reversed layers (inPoint > outPoint),
     // or a zero stretch.
-    function layerFrameRange(layer, comp) {
+    function layerFrameRange(layer, comp, src) {
+        // Source frames are counted at the SOURCE rate, not the comp
+        // rate: a 24 fps clip trimmed in a 30 fps comp mapped to
+        // 30 fps frame numbers, so Generate processed the wrong span
+        // (25% too far into the file). FootageItem.frameRate is the
+        // footage rate (AE scripting reference, AVItem); a rendered
+        // precomp is written at the comp rate, so it keeps comp fps.
         var fps = comp.frameRate || 30;
+        var durFrames = -1;
+        if (src instanceof FootageItem) {
+            if (src.frameRate > 0) fps = src.frameRate;
+            if (src.duration > 0)
+                durFrames = Math.ceil(src.duration * fps);
+            else return {start: -1, end: -1, note: ""};  // still image
+        }
         var stretch = (layer.stretch || 100) / 100;
-        if (!stretch) return {start: -1, end: -1};
+        if (!stretch) return {start: -1, end: -1, note: ""};
+        if (stretch < 0 || layer.inPoint > layer.outPoint)
+            // Reversed layer: no forward frame range exists. Whole
+            // file, but say so instead of silently widening the trim.
+            return {start: -1, end: -1, note: "Layer is time-reversed, " +
+                    "so the whole source file will be processed."};
         function toFrame(sec) {
-            return Math.max(0, Math.round(sec * fps));
+            var f = Math.max(0, Math.round(sec * fps));
+            return durFrames > 0 ? Math.min(f, durFrames) : f;
         }
         var start = toFrame((layer.inPoint - layer.startTime) / stretch);
         var end = toFrame((layer.outPoint - layer.startTime) / stretch);
-        if (end <= start) return {start: -1, end: -1};
-        return {start: start, end: end};
+        if (end <= start) return {start: -1, end: -1, note: ""};
+        return {start: start, end: end, note: ""};
     }
 
     // Resolve the layer selected in the active comp's timeline to a
@@ -661,13 +722,14 @@ function amvfxSafeJobName(stem) {
             return {error: "No layer is selected in the active " +
                            "composition."};
         var layer = sel[0];
-        var range = layerFrameRange(layer, comp);
         var src = layer.source;
+        var range = layerFrameRange(layer, comp, src);
         if (src instanceof FootageItem) {
             if (src.file)
                 return {path: src.file.fsName,
                         label: layer.name + " (" + src.name + ")",
-                        startFrame: range.start, endFrame: range.end};
+                        startFrame: range.start, endFrame: range.end,
+                        note: range.note};
             return {error: "The selected layer's footage has no file " +
                            "on disk (generated or missing footage). " +
                            "Pick a file instead."};
@@ -693,7 +755,8 @@ function amvfxSafeJobName(stem) {
                     return {path: tmp.fsName,
                             label: layer.name + " (rendered comp: " +
                                    src.name + ")",
-                            startFrame: range.start, endFrame: range.end};
+                            startFrame: range.start, endFrame: range.end,
+                            note: range.note};
                 return {error: "Rendering the selected composition " +
                                "did not produce a file."};
             } catch (e) {

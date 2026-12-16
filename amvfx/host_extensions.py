@@ -191,12 +191,25 @@ def _same_tree(src, dst):
     b.pop(STAMP, None)
     if set(a) != set(b):
         return False
-    return all(filecmp.cmp(a[k], b[k], shallow=False) for k in a)
+    try:
+        return all(filecmp.cmp(a[k], b[k], shallow=False) for k in a)
+    except OSError:
+        # An unreadable host copy (locked folder, permissions) is
+        # "differs", not a crash: the comparison ran outside the
+        # sync try blocks, so filecmp's OSError escaped
+        # sync_host_extensions entirely, breaking its never-raises
+        # promise. Returning False lets the replace attempt run
+        # and land as a named error row if it also fails.
+        return False
 
 
 def _same_file(src, dst):
-    return (os.path.isfile(dst)
-            and filecmp.cmp(src, dst, shallow=False))
+    if not os.path.isfile(dst):
+        return False
+    try:
+        return filecmp.cmp(src, dst, shallow=False)
+    except OSError:
+        return False
 
 
 def _write_stamp(dst_dir, version):

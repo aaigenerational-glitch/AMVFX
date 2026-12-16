@@ -203,17 +203,25 @@ function createWindow() {
 ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
 ipcMain.handle("api-port", () => apiPort);
 ipcMain.handle("api-token", () => apiToken);
-ipcMain.handle("pick-file", async () => {
+ipcMain.handle("pick-file", async (_e, kind) => {
+  // Two accepted-type sets share this dialog and they differ:
+  // Generate/preview take avi/tif but not avif; the hero takes
+  // avif but cannot display avi/tif. One shared filter hid avif
+  // from the hero Browse… (the hero note even tells users to use
+  // avif) while offering it avi/tif files it then rejects.
+  // Electron filter extensions are bare names, no dots/wildcards.
+  const filters = kind === "hero"
+    ? [{ name: "Hero clips & images",
+         extensions: ["mp4", "webm", "mov", "m4v", "mkv",
+                      "png", "jpg", "jpeg", "gif", "webp", "bmp",
+                      "avif"] }]
+    : [{ name: "Clips & images",
+         extensions: ["mp4", "mov", "mkv", "webm", "m4v", "avi",
+                      "png", "jpg", "jpeg", "gif", "webp", "bmp",
+                      "tif", "tiff"] }];
   const r = await dialog.showOpenDialog(mainWindow, {
     properties: ["openFile"],
-    // Every type preview/Generate accept must be pickable here:
-    // m4v/avi/bmp/tif/tiff were accepted by the renderer and
-    // preflight but hidden by this filter, so Browse… could
-    // never select them (only drag-drop / typing the path could).
-    filters: [{ name: "Clips & images",
-      extensions: ["mp4", "mov", "mkv", "webm", "m4v", "avi",
-                   "png", "jpg", "jpeg", "gif", "webp", "bmp",
-                   "tif", "tiff"] }],
+    filters,
   });
   return r.canceled ? "" : r.filePaths[0];
 });

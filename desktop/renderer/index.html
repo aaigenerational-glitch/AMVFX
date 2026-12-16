@@ -563,8 +563,11 @@
         <label>Your hero media (anime edit clip / GIF, optional)</label>
         <div class="row"><input id="set-hero" placeholder="/path/to/your-edit.mp4">
           <button id="set-hero-pick">Browse…</button></div>
-        <p class="hint">Bring your own edit as the home hero loop. Built-in
+        <p class="hint">Bring your own edit as the home hero loop
+          (mp4/webm/mov/m4v/mkv or png/jpg/gif/webp/bmp/avif; animated
+          images freeze to a still when motion is reduced). Built-in
           artwork is original; your clips stay on your machine.</p>
+        <p class="hint" id="hero-note" role="status"></p>
         <button class="primary" id="set-save">Save customization</button>
         <div class="row">
           <button id="set-export">Export settings + presets</button>

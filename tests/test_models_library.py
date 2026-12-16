@@ -142,6 +142,35 @@ def test_catalog_licence_truth_and_commercial_classes():
     assert ml.commercial_use(ml.catalog_entry("iid")) == "restricted"
     assert ml.commercial_use(ml.catalog_entry("depth-da3-metric")) == "yes"
     assert ml.commercial_use(ml.catalog_entry("moge3")) == "non-commercial"
+    assert ml.commercial_use(
+        ml.catalog_entry("moge3-vitg")) == "non-commercial"
+    assert ml.catalog_entry("moge3-vitg")["wired"] is False
+    # MapAnything: only the -apache checkpoint is Apache-2.0; the
+    # default facebook/map-anything repo upstream loads first is
+    # CC-BY-NC-4.0, so the catalog must never point at it.
+    mapa = ml.catalog_entry("depth-mapanything")
+    assert mapa["repo"] == "facebook/map-anything-apache"
+    assert mapa["wired"] is False
+    assert ml.commercial_use(mapa) == "yes"
+    assert "facebook/map-anything" not in [
+        e["repo"] for e in ml.CATALOG]
+    # Alpha discovery 2026-12-15: SAM 2.1 checkpoints are
+    # Apache-2.0 (temporally consistent mask, but hard mask +
+    # prompt, so unwired); ViTMatte weights read Apache-2.0 on
+    # HF yet its Composition-1k/Adobe DIM training data carries
+    # non-commercial terms, so it must never classify "yes";
+    # MODNet is Apache-2.0 but portrait-only.
+    sam2 = ml.catalog_entry("alpha-sam2")
+    assert sam2["repo"] == "facebook/sam2.1-hiera-large"
+    assert sam2["wired"] is False
+    assert ml.commercial_use(sam2) == "yes"
+    vitmatte = ml.catalog_entry("alpha-vitmatte")
+    assert vitmatte["wired"] is False
+    assert ml.commercial_use(vitmatte) == "non-commercial"
+    modnet = ml.catalog_entry("alpha-modnet")
+    assert modnet["wired"] is False
+    assert modnet["profile"] == "lite"
+    assert ml.commercial_use(modnet) == "yes"
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():
@@ -155,7 +184,12 @@ def test_commercial_use_never_reads_silence_or_research_only_as_yes():
                     "NTU S-Lab License 1.0 (non-commercial)",
                     "Apple Machine Learning Research Model",
                     "FLUX.1 [dev] Non-Commercial License",
-                    "noncommercial research"):
+                    "noncommercial research",
+                    # RGB<->X weights: the Adobe Research License
+                    # grants noncommercial research only without
+                    # spelling it in the licence name.
+                    "Adobe Research License",
+                    "for research purposes only"):
         assert ml.commercial_use({"license": licence}) == \
             "non-commercial", licence
     assert ml.commercial_use({"license": "apache-2.0"}) == "yes"

@@ -13,6 +13,7 @@ installer alike:
 """
 import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -83,6 +84,22 @@ def parse_version(text):
         # between huge chunks still reads correctly.
         parts.append(int(digits[:18]) if digits else 0)
     return tuple(parts) or (0,)
+
+
+def is_version_text(text):
+    """True only for a plausible version string ("0.200.0", "v1.2",
+    "1.2.3-rc1"). parse_version is deliberately forgiving (garbage
+    parses as 0), which is right for comparisons but wrong for
+    deciding whether a fetched VERSION is a version at all: a proxy
+    error page or an empty body used to read as "latest = <html>..."
+    and the check reported "up to date" instead of failing."""
+    core = str(text).strip().lstrip("vV")
+    core = core.split("-", 1)[0].split("+", 1)[0]
+    if not core:
+        return False
+    return all(chunk.strip() and all("0" <= c <= "9"
+                                     for c in chunk.strip())
+               for chunk in core.split("."))
 
 
 def is_newer(remote, local):
@@ -228,15 +245,24 @@ def next_check_due(settings, now):
     settings = settings if isinstance(settings, dict) else {}
     if not settings.get("auto_update", True):
         return False, None
+    # NaN/inf survive float() (JSON allows both literals, and a
+    # hand-edited settings file can carry them): int(inf) raised
+    # OverflowError and int(nan) ValueError, crashing the
+    # auto-update schedule instead of falling back to defaults.
     try:
-        hours = int(float(settings.get("update_interval_hours", 24)))
-    except (TypeError, ValueError):
+        hours_f = float(settings.get("update_interval_hours", 24))
+        hours = int(hours_f) if math.isfinite(hours_f) else 24
+    except (TypeError, ValueError, OverflowError):
         hours = 24
     interval = max(1, min(hours, 24 * 30)) * 3600
     try:
         last = float(settings.get("last_update_check") or 0)
-    except (TypeError, ValueError):
+        if not math.isfinite(last):
+            last = 0
+    except (TypeError, ValueError, OverflowError):
         last = 0
+    if not isinstance(now, (int, float)) or not math.isfinite(now):
+        return True, 0
     due_at = last + interval
     return now >= due_at, max(0, int(due_at - now))
 
@@ -249,6 +275,14 @@ def check_for_update(app_dir):
     except Exception as exc:
         return {"current": current, "latest": None,
                 "update_available": False, "error": str(exc)}
+    if not is_version_text(latest):
+        # A 200 response that is not a version (proxy/captive-portal
+        # HTML, empty body) is a failed check, not "up to date".
+        return {"current": current, "latest": None,
+                "update_available": False,
+                "error": "GitHub returned an unreadable version "
+                         f"response ({latest[:60]!r}); check the "
+                         "connection and try again"}
     available = is_newer(latest, current)
     changes = []
     if available:
@@ -356,7 +390,31 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                 and os.path.isdir(os.path.join(src_root, "amvfx"))):
             raise RuntimeError("Update archive is missing VERSION/amvfx; "
                                "installed app left untouched.")
-        new_version = local_version(src_root)
+        # Read the archive's own VERSION directly: local_version()
+        # falls back to the *installed* package version, so a
+        # corrupt archive VERSION reported "Updated -> v<old>" for
+        # whatever was actually swapped in. A branch zipball can
+        # also move between check and apply (GitHub docs), and the
+        # Gradio Update button applies without a prior check, so
+        # refuse an unreadable or older archive before touching
+        # the payload; an equal version is a repair reinstall.
+        try:
+            with open(os.path.join(src_root, "VERSION"),
+                      encoding="utf-8", errors="replace") as f:
+                new_version = f.read().strip()
+        except OSError:
+            new_version = ""
+        if not is_version_text(new_version):
+            raise RuntimeError(
+                "Update archive VERSION is unreadable; installed "
+                "app left untouched. Try the update again.")
+        installed = local_version(app_dir)
+        if is_newer(installed, new_version):
+            raise RuntimeError(
+                f"Update archive is v{new_version}, older than "
+                f"the installed v{installed}; refusing to "
+                "downgrade. Installed app left untouched.")
+        repair = not is_newer(new_version, installed)
         for notice in model_changes(load_model_manifest(app_dir),
                                     load_model_manifest(src_root)):
             log(f"Model {notice['change']}: {notice['model']} - "
@@ -447,8 +505,13 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                 log(sync_report[0]["detail"])
         if result is not None:
             result["extension_sync"] = sync_report
-        log(f"Updated AMVFX in place -> v{new_version}. "
-            "Restart the app to use it.")
+        if repair:
+            log(f"Reinstalled AMVFX v{new_version} in place "
+                "(already current; payload repaired). "
+                "Restart the app to use it.")
+        else:
+            log(f"Updated AMVFX in place -> v{new_version}. "
+                "Restart the app to use it.")
         return new_version
     finally:
         shutil.rmtree(work, ignore_errors=True)

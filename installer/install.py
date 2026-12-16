@@ -86,11 +86,26 @@ REPO = "aaigenerational-glitch/AMVFX"
 _SELF_UPDATE_TMP = None
 
 
+def _looks_like_version(text):
+    # Mirror of amvfx.updater.is_version_text: _ver_tuple is
+    # forgiving (garbage -> (0,)), so without this a proxy error
+    # page read as "installer is current" and a corrupt payload
+    # VERSION displayed replacement characters as a version.
+    core = str(text).strip().lstrip("vV")
+    core = core.split("-", 1)[0].split("+", 1)[0]
+    if not core:
+        return False
+    return all(chunk.strip() and all("0" <= c <= "9"
+                                     for c in chunk.strip())
+               for chunk in core.split("."))
+
+
 def payload_version():
     try:
         with open(os.path.join(PAYLOAD, "VERSION"),
                   encoding="utf-8", errors="replace") as f:
-            return f.read().strip() or "0.0.0"
+            v = f.read().strip()
+        return v if _looks_like_version(v) else "0.0.0"
     except OSError:
         return "0.0.0"
 
@@ -136,6 +151,11 @@ def self_update_payload(log_fn=log):
         log_fn(f"Installer self-update check failed ({exc}); "
                f"installing bundled v{current}.")
         return current
+    if not _looks_like_version(latest):
+        log_fn("Installer self-update check returned an unreadable "
+               f"version response ({latest[:60]!r}); installing "
+               f"bundled v{current}.")
+        return current
     if _ver_tuple(latest) <= _ver_tuple(current):
         log_fn(f"Installer is current (v{current}).")
         return current
@@ -166,6 +186,17 @@ def self_update_payload(log_fn=log):
         if not (os.path.isfile(os.path.join(src_root, "VERSION"))
                 and os.path.isdir(os.path.join(src_root, "amvfx"))):
             raise RuntimeError("archive missing VERSION/amvfx")
+        # A branch zipball can move between check and download;
+        # never switch to a payload older than the bundled one
+        # (or with an unreadable VERSION) and call it an update.
+        with open(os.path.join(src_root, "VERSION"),
+                  encoding="utf-8", errors="replace") as f:
+            archive_version = f.read().strip()
+        if not _looks_like_version(archive_version) or \
+                _ver_tuple(archive_version) < _ver_tuple(current):
+            raise RuntimeError(
+                f"downloaded payload version {archive_version!r} "
+                f"is not newer than bundled v{current}")
         PAYLOAD = src_root
         log_fn(f"Installer payload updated to v{payload_version()}.")
         return payload_version()

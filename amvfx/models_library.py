@@ -136,6 +136,77 @@ CATALOG = [
               "(trust_remote_code) so it stays unwired until "
               "benchmarked on a user clip. Repo + Apache-2.0 badge "
               "verified 2026-12-13; SD2 base keeps RAIL restrictions."},
+    {"id": "depth-mapanything", "pass": "depth",
+     "name": "MapAnything (Apache-2.0 variant, metric depth+pose)",
+     "repo": "facebook/map-anything-apache", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False, "media": "video+image",
+     "notes": "Feed-forward metric depth + camera pose/intrinsics "
+              "from one or many views (Meta/CMU). ONLY this "
+              "-apache checkpoint is Apache-2.0 (trained on the "
+              "commercially usable data subset); the default "
+              "facebook/map-anything checkpoint the upstream "
+              "README loads first is CC-BY-NC-4.0 - never wire "
+              "that repo. Needs the mapanything package; unwired "
+              "until benchmarked against DA3 on a user clip. "
+              "Official repo + HF card verified 2026-12-14."},
+    {"id": "moge3-vitg", "pass": "depth+normal",
+     "name": "MoGe-3 ViT-G (metric depth+normal, 1.25B)",
+     "repo": "microsoft/moge-3-vitg", "profile": "gpu",
+     "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+     "wired": False, "media": "image",
+     "notes": "Largest MoGe-3 checkpoint (1.25B vs ViT-L 370M) "
+              "but the same non-commercial weights terms and no "
+              "macOS - listed so the licence is seen before "
+              "anyone reaches for the bigger model. Official "
+              "microsoft/MoGe licence section + HF card verified "
+              "2026-12-14."},
+    {"id": "alpha-sam2", "pass": "alpha",
+     "name": "SAM 2.1 Hiera Large (promptable video mask)",
+     "repo": "facebook/sam2.1-hiera-large", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Promptable segmentation with streaming-memory "
+              "propagation through video - the temporally "
+              "consistent alpha candidate with permissive "
+              "checkpoint terms (MatAnyone is S-Lab "
+              "non-commercial, RVM is GPL-3.0). Output is a hard "
+              "mask, not a soft matte, and it needs a point/box "
+              "prompt, so wiring means a prompt UI plus trimap "
+              "refinement of the mask edge; unwired until that "
+              "exists and it is benchmarked on a user clip. "
+              "Official HF card + facebookresearch/sam2 licence "
+              "section (checkpoints Apache-2.0) verified "
+              "2026-12-15."},
+    {"id": "alpha-vitmatte", "pass": "alpha",
+     "name": "ViTMatte Base (trimap matting refinement)",
+     "repo": "hustvl/vitmatte-base-composition-1k",
+     "profile": "gpu",
+     "license": "Apache-2.0 weights; Composition-1k "
+                "(Adobe Deep Image Matting) training data "
+                "non-commercial terms",
+     "wired": False, "media": "video+image",
+     "notes": "Soft-alpha refinement from image + trimap "
+              "(0 background / 0.5 unknown / 1 foreground): the "
+              "edge stage a coarse BiRefNet or SAM 2 mask lacks "
+              "for hair and semi-transparency. HF lists the "
+              "weights Apache-2.0, but Composition-1k is built "
+              "from Adobe's Deep Image Matting dataset, whose "
+              "terms restrict trained models to non-commercial "
+              "use - listed so that caveat is seen before "
+              "anyone wires it into a commercial default. "
+              "Official HF card verified 2026-12-15."},
+    {"id": "alpha-modnet", "pass": "alpha",
+     "name": "MODNet (ONNX, real-time portrait matting)",
+     "repo": "Xenova/modnet", "profile": "lite",
+     "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Trimap-free portrait matting, ~26 MB ONNX, "
+              "real-time on CPU - a lite-profile alpha option "
+              "for people shots only; it degrades on general "
+              "subjects where BiRefNet stays the default. "
+              "Official ZHKKKe/MODNet releases code, models and "
+              "demos under Apache-2.0; this repo is the ONNX "
+              "export. Verified 2026-12-15."},
 ]
 
 PROFILE_MODELS = {
@@ -196,7 +267,12 @@ def commercial_use(entry):
     if any(marker in squashed for marker in (
             "non-commercial", "noncommercial", "cc-by-nc",
             "research-only", "research-use-only", "s-lab",
-            "apple-machine-learning-research", "academic-only")):
+            "apple-machine-learning-research", "academic-only",
+            # Adobe Research License (RGB<->X weights): grants
+            # "noncommercial research purposes only" without ever
+            # spelling "non-commercial" in its name, so it read
+            # as "unknown" instead of non-commercial.
+            "adobe-research", "research-purposes-only")):
         return "non-commercial"
     if "rail" in lic or "cc-by-nd" in squashed \
             or any(marker in squashed for marker in (

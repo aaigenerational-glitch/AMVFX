@@ -2,6 +2,41 @@
 
 Every version from the original release to the latest. The app shows the newest entry under Updates > Latest Update and the full archive under Updates > Archive.
 
+## v0.201.0 — 2026-12-15
+
+- Update truth (anchor bundle): the updater can no longer silently downgrade you — an update archive older than your installed version (or with an unreadable VERSION) is refused before anything is touched, and re-applying the same version is labelled a repair reinstall instead of an update
+- Update-check truth: a garbage or empty version response from the network (proxy/captive-portal HTML) now reports a failed check with the fix, instead of claiming you are up to date; the auto-update schedule no longer crashes on NaN/infinite values in a hand-edited settings file
+- Host-extension sync truth: an unreadable After Effects/Blender/Resolve copy (locked folder, permissions) now lands as a named error row with the fix instead of crashing the whole sync
+- Installer truth: an unreadable version response no longer reads as "installer is current", and a downloaded payload older than the bundled one is refused instead of installed as an update
+
+## v0.200.0 — 2026-12-15
+
+- Model discovery (morning bundle, alpha focus): SAM 2.1 Hiera Large (`facebook/sam2.1-hiera-large`, Apache-2.0 checkpoints) added to the Models library unwired — promptable segmentation propagated through video is the temporally consistent alpha candidate with permissive terms (MatAnyone is non-commercial, RVM is GPL), but it outputs a hard mask and needs a prompt, so wiring waits for a prompt UI, trimap edge refinement and a benchmark on your clip
+- Model discovery: ViTMatte Base (trimap soft-alpha refinement for hair/semi-transparent edges) added unwired with its licence caveat stated on the card — HF lists the weights Apache-2.0, but its Composition-1k training data comes from Adobe's Deep Image Matting dataset with non-commercial terms, so it is classified non-commercial and never a commercial default; MODNet (Apache-2.0, ~26 MB ONNX, real-time CPU portrait matting) added unwired as a lite-profile people-shots option
+- Checked and recorded in MODELS.md, not listed: UniDepth V2 (CC-BY-NC-4.0 weights), Metric3D v2 (BSD code but no stated weights licence — silence is not permission), GeoWizard (no official licence-verified weights repo), Marigold Depth v1.1 (RAIL, no evidence it beats the catalogued DA3/Lotus depth candidates)
+
+## v0.199.0 — 2026-12-14
+
+- Desktop hero load-failure truth (evening bundle): a moved/deleted/undecodable hero file no longer vanishes silently or reappears as a black box on the next settings save — Customize names the path and the fix, the built-in artwork shows instead, and restoring the file + Save retries the load (the element stays hidden until it actually decodes); a reduced-motion freeze failure explains itself too
+- CEP panel background truth: unsupported background types are named instead of being fed to an <img> that shows nothing, and load/decode failures say why in Customize instead of silently hiding
+- CEP customize sanitising: stored theme/density/accent/animations/background values are validated on load, so a hand-edited or cross-version value can no longer blank the selects or break the accent
+- Pages site icon: apple-touch-icon is now a real 180x180 opaque PNG (generated from the icon source, embedded since binaries cannot ride the snapshot push) instead of an SVG iOS ignores for home-screen icons
+
+## v0.198.0 — 2026-12-14
+
+- Desktop hero picker truth (afternoon small fix; bundle #2 shipped within the hour): the hero Browse… filter never offered AVIF even though the hero displays it and the unsupported-type note tells users to use it, while offering avi/tif the hero rejects. The picker now takes a kind — hero filter exactly matches the hero's displayable types (incl. AVIF, no avi/tif); Generate/Stage filter unchanged (avi/tif yes, AVIF no, since Generate rejects AVIF)
+
+## v0.197.0 — 2026-12-14
+
+- AE preset truth (anchor bundle): the CEP relight preset dropdown actually applies now — preview and render use the chosen preset (Custom sliders are the explicit default; editing any light/look/style control switches back to Custom), preset-preview thumbnails apply on click, and the imported controls null reads the engine's relight_settings.json instead of stale sliders
+- AE selected-clip truth: frame ranges are counted at the source footage frame rate, not the comp rate (a 24 fps clip trimmed in a 30 fps comp generated the wrong span), clamped to the source duration; time-reversed layers say the whole file will be processed instead of silently widening the trim (CEP + ScriptUI)
+- ScriptUI stale-output truth: relight render and preset previews require a freshly written record before importing, so a failed engine run can no longer import the previous run's output as success
+- Desktop hero/motion truth: /file serves .bmp/.avif heroes the picker offers; animated GIF/WebP/AVIF heroes freeze to a still frame under animations-off/reduced motion (and the CEP animated background hides); explicit Full motion now wins over the OS reduced-motion CSS too; unsupported hero types (avi/tif) are named instead of silently ignored
+
+## v0.196.0 — 2026-12-14
+
+- Model discovery (morning bundle): MapAnything Apache-2.0 variant (`facebook/map-anything-apache`, metric depth + pose/intrinsics) and MoGe-3 ViT-G (1.25B, CC-BY-NC-SA weights) added to the Models library unwired - MapAnything's default checkpoint is CC-BY-NC and must never be wired, only the `-apache` repo; licence classifier now reads the Adobe Research License (RGB<->X, noncommercial research only) as non-commercial instead of unknown; MODELS.md verdicts recorded for RGB<->X and Robust Video Matting (GPL-3.0) excluded, RMBG-2.0/3.0 CC-BY-NC re-verified against official cards, ZipDepth (MIT, GitHub-only weights, trails DA-V2-Small on accuracy) noted as a future lite speed option
+
 ## v0.195.0 — 2026-12-13
 
 - Relight/Stage/Looks/Models truth batch (20 fixes): settings coercion/unknown/duplicate reporting, dtype truth, preset-preview isolation, stage tiny-frame and adjustment reporting, look unknown-field and shared-adjustments fix, strict atomic .cube, licence commercial-use whitelist, model marker/link/delete safety, discovery dedupe and strict limits

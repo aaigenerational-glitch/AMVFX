@@ -1909,7 +1909,11 @@ class Handler(BaseHTTPRequestHandler):
         """
         path = (query.get("path") or [""])[0]
         ext = os.path.splitext(path)[1].lower()
+        # .bmp/.avif: the picker offers bmp and the hero/preview
+        # renderers classify both as images, but /file 404'd them,
+        # so a chosen BMP hero silently never showed.
         if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp",
+                       ".bmp", ".avif",
                        ".mp4", ".webm", ".mov", ".mkv", ".m4v",
                        ".avi", ".tif", ".tiff") or not os.path.isfile(path):
             return self._send_json(404, {"error": "not found"})
@@ -1944,6 +1948,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
         length = end - start + 1
         self.send_response(status)
+        # The renderer is file:// (Origin "null"); without this its
+        # canvas is tainted and an animated hero GIF cannot be
+        # frozen to a still frame under reduced motion. The token
+        # guard above still gates every /file read.
+        self.send_header("Access-Control-Allow-Origin", "null")
         self.send_header("Content-Type", mime)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))

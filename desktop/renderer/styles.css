@@ -22,11 +22,21 @@ select:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
 /* Honour the OS reduced-motion preference: drop non-essential motion
    (hero loop, bob/pulse/rise, hover lifts); progress stays readable. */
 @media (prefers-reduced-motion: reduce){
-  .brand-mark,.character,.moon,.speedlines line,.petals ellipse,
-  .section,.progress-fill::after{animation:none!important}
-  *{transition-duration:.01ms!important}
-  .card:hover,.thumb:hover,button:hover,
-  #nav-items button:hover{transform:none}
+  /* body.motion-full = user explicitly chose Full motion in
+     Customize; that choice wins over the OS preference here too
+     (JS motion already honoured it, CSS did not). */
+  body:not(.motion-full) .brand-mark,
+  body:not(.motion-full) .character,
+  body:not(.motion-full) .moon,
+  body:not(.motion-full) .speedlines line,
+  body:not(.motion-full) .petals ellipse,
+  body:not(.motion-full) .section,
+  body:not(.motion-full) .progress-fill::after{animation:none!important}
+  body:not(.motion-full) *{transition-duration:.01ms!important}
+  body:not(.motion-full) .card:hover,
+  body:not(.motion-full) .thumb:hover,
+  body:not(.motion-full) button:hover,
+  body:not(.motion-full) #nav-items button:hover{transform:none}
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);

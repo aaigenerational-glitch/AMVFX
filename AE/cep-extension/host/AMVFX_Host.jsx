@@ -39,15 +39,36 @@ function amvfxPickFolder(json) {
 }
 
 /* ---------- selected timeline clip ---------- */
-function layerFrameRange(layer, comp) {
+function layerFrameRange(layer, comp, src) {
+    // Source frames are counted at the SOURCE rate, not the comp
+    // rate: a 24 fps clip trimmed in a 30 fps comp mapped to
+    // 30 fps frame numbers, so Generate processed the wrong span
+    // (25% too far into the file). FootageItem.frameRate is the
+    // footage rate (AE scripting reference, AVItem); a rendered
+    // precomp is written at the comp rate, so it keeps comp fps.
     var fps = comp.frameRate || 30;
+    var durFrames = -1;
+    if (src instanceof FootageItem) {
+        if (src.frameRate > 0) fps = src.frameRate;
+        if (src.duration > 0)
+            durFrames = Math.ceil(src.duration * fps);
+        else return {start: -1, end: -1, note: ""};  // still image
+    }
     var stretch = (layer.stretch || 100) / 100;
-    if (!stretch) return {start: -1, end: -1};
-    function toFrame(sec) { return Math.max(0, Math.round(sec * fps)); }
+    if (!stretch) return {start: -1, end: -1, note: ""};
+    if (stretch < 0 || layer.inPoint > layer.outPoint)
+        // Reversed layer: no forward frame range exists. Whole
+        // file, but say so instead of silently widening the trim.
+        return {start: -1, end: -1, note: "Layer is time-reversed, " +
+                "so the whole source file will be processed."};
+    function toFrame(sec) {
+        var f = Math.max(0, Math.round(sec * fps));
+        return durFrames > 0 ? Math.min(f, durFrames) : f;
+    }
     var start = toFrame((layer.inPoint - layer.startTime) / stretch);
     var end = toFrame((layer.outPoint - layer.startTime) / stretch);
-    if (end <= start) return {start: -1, end: -1};
-    return {start: start, end: end};
+    if (end <= start) return {start: -1, end: -1, note: ""};
+    return {start: start, end: end, note: ""};
 }
 function amvfxSelectedSourceJson(json) {
     try {
@@ -58,8 +79,8 @@ function amvfxSelectedSourceJson(json) {
         if (!sel || sel.length === 0)
             return "ERROR:No layer is selected in the active composition.";
         var layer = sel[0];
-        var range = layerFrameRange(layer, comp);
         var src = layer.source;
+        var range = layerFrameRange(layer, comp, src);
         var path = null;
         if (src instanceof FootageItem) {
             if (!src.file)
@@ -91,7 +112,8 @@ function amvfxSelectedSourceJson(json) {
             return "ERROR:The selected layer is not footage or a composition — solids, text, shapes and cameras can't be a pass source.";
         }
         return 'OK:{"path":"' + amvfxEsc(path) + '","start":' + range.start +
-               ',"end":' + range.end + "}";
+               ',"end":' + range.end + ',"note":"' +
+               amvfxEsc(range.note || "") + '"}';
     } catch (e) { return amvfxErr(e, "Selected clip lookup failed"); }
 }
 

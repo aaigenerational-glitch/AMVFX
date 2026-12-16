@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld("amvfx", {
   api: (method, route, body) => ipcRenderer.invoke("api", method, route, body),
   apiPort: () => ipcRenderer.invoke("api-port"),
   apiToken: () => ipcRenderer.invoke("api-token"),
-  pickFile: () => ipcRenderer.invoke("pick-file"),
+  pickFile: (kind) => ipcRenderer.invoke("pick-file", kind),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   saveFile: (defaultName) => ipcRenderer.invoke("save-file", defaultName),
   openPath: (p) => ipcRenderer.invoke("open-path", p),

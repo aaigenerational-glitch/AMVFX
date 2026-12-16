@@ -39,7 +39,7 @@ def test_engine_start_failure_shows_error_with_fix():
 
 
 def test_picker_filter_covers_every_accepted_type():
-    m = re.search(r'filters: \[\{ name: "Clips & images",\s*'
+    m = re.search(r'\{ name: "Clips & images",\s*'
                   r'extensions: \[([^\]]+)\]', MAIN)
     assert m, "picker filter not found"
     exts = set(re.findall(r'"([a-z0-9]+)"', m.group(1)))

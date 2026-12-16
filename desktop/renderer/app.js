@@ -211,9 +211,19 @@ function heroMediaKind(path) {
   const ext = String(path || "").split("?")[0].split(".").pop()
     .toLowerCase();
   if (["mp4", "webm", "mov", "m4v", "mkv"].includes(ext)) return "video";
-  if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext))
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]
+      .includes(ext))
     return "image";
   return "";
+}
+// Animated-image heroes (GIF / animated WebP / AVIF) have no pause
+// API and CSS cannot stop them: under animations-off / reduced
+// motion the hero must be frozen to a still frame (canvas) or not
+// shown animated at all.
+function heroAnimatedImage(path) {
+  const ext = String(path || "").split("?")[0].split(".").pop()
+    .toLowerCase();
+  return ["gif", "webp", "avif"].includes(ext);
 }
 function hexToRgbTriplet(hex, fallback) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
@@ -255,6 +265,12 @@ function applySettings(s, forceKeys) {
   document.body.dataset.theme = s.theme || "midnight";
   document.body.dataset.density = s.density || "comfortable";
   document.body.classList.toggle("no-anim", motionReduced(s));
+  // Explicit Full motion must also win over the OS-level CSS
+  // media query (styles.css gates its reduce block on this class):
+  // before, choosing Full still left every CSS animation killed
+  // on a reduced-motion OS while JS motion ran -- half on, half off.
+  document.body.classList.toggle("motion-full",
+    !!s.animations && s.motion === "full");
   // Accents go on <body>, not <html>: body[data-theme=...] rules
   // declare --accent on body itself, and a custom property declared
   // on an element beats the value inherited from its parent -- so
@@ -350,6 +366,18 @@ function applySettings(s, forceKeys) {
 }
 
 let heroMediaSeq = 0;
+// URL of the hero that last failed to load/decode. applySettings
+// re-runs showHeroMedia on EVERY save, so without this a failed
+// hero was silently re-shown (black video box / broken image) and
+// its note cleared by the next unrelated theme/nav save.
+let heroFailedFor = "";
+function heroFailNote(path) {
+  const note = $("hero-note");
+  if (note) note.textContent = "Hero media not shown: " + path +
+    " — the file could not be loaded or decoded. Check it still " +
+    "exists at that path (for video, that its codec plays in a " +
+    "browser); the built-in artwork is shown instead.";
+}
 function syncHeroVideo() {
   const vid = $("hero-video");
   if (!vid || vid.hidden || !vid.getAttribute("src")) return;
@@ -371,31 +399,112 @@ async function showHeroMedia(path) {
   const img = $("hero-media"), vid = $("hero-video");
   const seq = ++heroMediaSeq;
   const kind = heroMediaKind(path);
-  if (!path || !kind) {
+  if (!path) {
+    heroFailedFor = "";
     img.hidden = vid.hidden = true;
     vid.pause(); vid.removeAttribute("src"); img.removeAttribute("src");
+    const note0 = $("hero-note");
+    if (note0) note0.textContent = "";
     return;
   }
   const url = await fileUrl(path);
   if (seq !== heroMediaSeq) return; // a newer apply owns the hero
-  // A moved/deleted hero file used to leave a broken-image icon (or a
-  // black video box) over the built-in artwork forever: hide the
-  // element on error so the original art shows through.
+  if (!kind) {
+    // Picker-offered types the hero cannot display (avi/tif/...):
+    // say so instead of silently keeping the built-in art (or the
+    // previous hero) as if the new one had loaded.
+    img.hidden = vid.hidden = true; vid.pause();
+    const note = $("hero-note");
+    if (note) note.textContent = "Hero media not shown: " + path +
+      " — use mp4/webm/mov/m4v/mkv, png/jpg/gif/webp/bmp/avif.";
+    return;
+  }
+  // A moved/deleted hero file (or an undecodable codec in an
+  // mp4/mkv) used to vanish silently: the element hid on error,
+  // no note said why, and the next applySettings re-showed the
+  // black box and cleared the note. Name the failure, keep the
+  // element hidden until a load actually succeeds, and retry the
+  // load on each apply so restoring the file + Save recovers it.
+  const retrying = heroFailedFor === url;
+  if (retrying) { img.removeAttribute("src");
+                  vid.removeAttribute("src"); }
   const onError = () => {
-    if (seq !== heroMediaSeq) return;
+    // Ignore a stale error from a hero the user already replaced.
+    if (img.getAttribute("src") !== url &&
+        vid.getAttribute("src") !== url) return;
+    heroFailedFor = url;
     img.hidden = vid.hidden = true;
+    heroFailNote(path);
   };
   img.onerror = vid.onerror = onError;
+  const onLoaded = () => {
+    if (img.getAttribute("src") !== url &&
+        vid.getAttribute("src") !== url &&
+        img.dataset.frozenFor !== url) return;
+    heroFailedFor = "";
+    const note = $("hero-note");
+    if (note) note.textContent = "";
+  };
+  vid.oncanplay = () => { onLoaded(); vid.hidden = false;
+                          syncHeroVideo(); };
   if (kind === "video") {
     img.hidden = true;
+    vid.preload = "auto"; // a hidden retry must still reach canplay
     if (vid.getAttribute("src") !== url) vid.src = url;
-    vid.hidden = false;
+    vid.hidden = retrying; // shown by oncanplay once it decodes
     syncHeroVideo();
   } else {
     vid.hidden = true; vid.pause();
-    if (img.getAttribute("src") !== url) img.src = url;
-    img.hidden = false;
+    const freeze = heroAnimatedImage(path) &&
+      document.body.classList.contains("no-anim");
+    // Freeze the first frame (canvas -> still): animated images
+    // cannot be paused. If the canvas is unavailable/tainted, hide
+    // the hero rather than animate against the user's setting.
+    // dataset.frozenFor tracks the still so toggling motion with
+    // the same hero already loaded freezes/unfreezes too.
+    let heroFreezeFailed = false;
+    const freezeNow = () => {
+      if (seq !== heroMediaSeq) return;
+      try {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        c.getContext("2d").drawImage(img, 0, 0);
+        img.onload = null;
+        img.dataset.frozenFor = url;
+        img.src = c.toDataURL("image/png");
+      } catch (e) {
+        img.hidden = true;
+        const note = $("hero-note");
+        if (note) note.textContent = "Hero media not shown: " +
+          path + " — it could not be frozen to a still for " +
+          "reduced motion, so it is hidden rather than animated.";
+        heroFreezeFailed = true;
+      }
+    };
+    if (freeze && img.dataset.frozenFor === url &&
+        img.getAttribute("src") !== url) {
+      img.hidden = false; // already the frozen still
+      onLoaded();
+    } else if (img.getAttribute("src") !== url) {
+      img.crossOrigin = "anonymous"; // /file sends ACAO: null
+      img.onload = () => { onLoaded();
+                           if (freeze) freezeNow();
+                           if (!heroFreezeFailed)
+                             img.hidden = false; };
+      img.src = url;
+      img.hidden = retrying; // shown by onload once it decodes
+    } else if (freeze) {
+      if (img.complete && img.naturalWidth) freezeNow();
+      else img.onload = () => { onLoaded(); freezeNow();
+                                if (!heroFreezeFailed)
+                                  img.hidden = false; };
+      img.hidden = heroFreezeFailed;
+    } else img.hidden = false;
+    if (heroFreezeFailed) return; // keep the freeze note below
   }
+  const note = $("hero-note");
+  if (note && kind && !retrying) note.textContent = "";
+  else if (note && retrying) heroFailNote(path);
 }
 
 // Saves are serialised in the order the user made them and only
@@ -1427,7 +1536,7 @@ document.querySelectorAll("[data-density]").forEach((b) =>
     customizeSave({ density: b.dataset.density })));
 $("set-hero-pick").addEventListener("click", async () => {
   if (!window.amvfx) return;
-  const picked = await window.amvfx.pickFile();
+  const picked = await window.amvfx.pickFile("hero");
   if (picked) $("set-hero").value = picked;
 });
 $("set-save").addEventListener("click", async () => {
@@ -1583,6 +1692,26 @@ function videoFrameAt(time, duration, fps) {
     frame = Math.min(frame, Math.max(1, Math.round(dur * sane)) - 1);
   return frame;
 }
+// A clip the browser cannot decode used to sit as a silent black
+// player under a "Previewing/Loaded" status. Name the MediaError
+// and the fix (MDN MediaError.code: 1 aborted, 2 network,
+// 3 decode, 4 src not supported). Code 1 is the user/new pick
+// interrupting the fetch — not a failure to report.
+function mediaErrorMessage(code) {
+  switch (Number(code)) {
+    case 1: return "";
+    case 2: return "Preview could not load the clip (network/" +
+      "engine unreachable) — check the AMVFX engine is running, " +
+      "then pick the clip again.";
+    case 3: return "Preview could not decode this clip — the " +
+      "file may be corrupt; re-export it and pick it again.";
+    case 4: return "Preview cannot play this clip's codec/" +
+      "container in the browser — Generate may still handle it " +
+      "via ffmpeg, or convert it to MP4 (H.264) to preview it.";
+    default: return "Preview could not load this clip — pick " +
+      "it again, or convert it to MP4 (H.264).";
+  }
+}
 class Player {
   constructor(prefix, onFrame) {
     this.pre = prefix; this.onFrame = onFrame || (() => {});
@@ -1649,6 +1778,25 @@ class Player {
       } else this.setPlaying(false);
     });
     this.video.addEventListener("click", () => this.toggle());
+    this.video.addEventListener("error", () => {
+      // Ignore errors from clear()/loadVideo() unloading the old
+      // clip (no src, or no longer in video mode); only a failure
+      // of the clip actually on screen is named.
+      if (this.mode !== "video" ||
+          !this.video.getAttribute("src")) return;
+      const msg = mediaErrorMessage(
+        this.video.error && this.video.error.code);
+      if (!msg) return;
+      this.setPlaying(false);
+      const status = $(this.pre + "-status");
+      if (status) status.textContent = msg;
+    });
+  }
+  resetReadout() {
+    this.seek.value = 0;
+    this.seek.setAttribute("aria-valuetext",
+      "0:00.00 of 0:00.00, frame 0");
+    $(this.pre + "-time").textContent = "0:00.00 / 0:00.00 · frame 0";
   }
   setPlaying(on) {
     this.playing = on;
@@ -1658,6 +1806,17 @@ class Player {
     const token = ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
     this.mode = "video"; this.frames = [];
+    // Reset synchronously: the old clip kept playing (only the
+    // button said paused) and its frame/seek/readout stayed live
+    // until the new metadata arrived — live relight rendered the
+    // PREVIOUS clip's frame over the new clip at frame 0.
+    // Removing src alone does not unload it (HTML spec), so
+    // load() too; the error handler ignores the no-src state.
+    this.frame = 0; this.scrubbing = false;
+    this.video.pause();
+    this.video.removeAttribute("src");
+    this.video.load();
+    this.resetReadout();
     // Frame stepping/readout need the clip's real rate; never keep
     // the previous clip's. Unknown rate falls back to 24 and the
     // readout marks the frame number approximate until probed.
@@ -1683,18 +1842,17 @@ class Player {
     this.mode = "none"; this.frames = []; this.frame = 0;
     this.fpsKnown = false;
     this.video.pause(); this.video.removeAttribute("src");
+    this.video.load(); // actually unload, not just hide
     this.video.hidden = true;
     this.img.hidden = true; this.overlay.hidden = true;
     $(this.pre + "-empty").hidden = false;
-    this.seek.value = 0;
-    this.seek.setAttribute("aria-valuetext",
-      "0:00.00 of 0:00.00, frame 0");
-    $(this.pre + "-time").textContent = "0:00.00 / 0:00.00 · frame 0";
+    this.resetReadout();
   }
   async loadSequence(frames, fps) {
     if (!frames || !frames.length) { this.clear(); return; }
     ++this.loadToken;
     clearInterval(this.timer); this.setPlaying(false);
+    this.scrubbing = false; // a drag on the old clip is over
     this.mode = "sequence"; this.frames = frames || [];
     const saneFps = Number(fps);
     this.fpsKnown = isFinite(saneFps) && saneFps > 0 && saneFps <= 240;
