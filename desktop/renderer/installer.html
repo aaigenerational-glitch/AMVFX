@@ -92,6 +92,25 @@ async function api(method, route, body) {
     body: body ? JSON.stringify(body) : undefined });
   return r.json();
 }
+// The installer shares the desktop stylesheet (pulsing brand mark,
+// hover lifts, progress slide) but never applied the saved
+// customization: theme/accent stayed Midnight and animations-off /
+// reduced-motion users still got every animation here. Mirror
+// desktop applySettings' motion rule exactly.
+function applyCustomization(s) {
+  document.body.dataset.theme = s.theme || "midnight";
+  document.body.dataset.density = s.density || "comfortable";
+  const osReduced = window.matchMedia &&
+    matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = !s.animations || s.motion === "reduced" ||
+    (s.motion !== "full" && osReduced);
+  document.body.classList.toggle("no-anim", reduced);
+  document.body.classList.toggle("motion-full",
+    !!s.animations && s.motion === "full");
+  if (s.accent) document.body.style.setProperty("--accent", s.accent);
+  if (s.accent2)
+    document.body.style.setProperty("--accent2", s.accent2);
+}
 setInstallerBusy(true);
 (async () => {
   try {
@@ -101,7 +120,10 @@ setInstallerBusy(true);
         " · desktop app + extensions";
       // The auto-update checkbox must show the saved preference, not
       // a hardcoded tick that Install then writes back over it.
-      if (s.settings) $("opt-auto").checked = !!s.settings.auto_update;
+      if (s.settings) {
+        $("opt-auto").checked = !!s.settings.auto_update;
+        applyCustomization(s.settings);
+      }
     } else {
       log("Could not read the installed version/settings from the " +
           "engine — the auto-update tick below may not match your " +
@@ -188,8 +210,10 @@ $("install").addEventListener("click", async () => {
       (r.extension_sync || []).forEach((e) =>
         log(`${e.name}: ${e.status}` +
             (e.detail ? ` — ${e.detail}` : "")));
+      // "skipped" (payload missing) is not synced either.
       const syncBad = (r.extension_sync || [])
-        .filter((e) => e.status === "error");
+        .filter((e) => e.status === "error" ||
+                       e.status === "skipped");
       progress(syncBad.length ? 0 : 100);
       $("status").textContent = syncBad.length
         ? "App is up to date, but some host extensions could not " +
@@ -216,8 +240,10 @@ $("install").addEventListener("click", async () => {
       (r.extension_sync || []).forEach((e) =>
         log(`${e.name}: ${e.status}` +
             (e.detail ? ` — ${e.detail}` : "")));
+      // "skipped" (payload missing) is not synced either.
       const syncBad = (r.extension_sync || [])
-        .filter((e) => e.status === "error");
+        .filter((e) => e.status === "error" ||
+                       e.status === "skipped");
       $("status").textContent =
         "Done. Your customization, presets and models carried over. " +
         `Auto-update ${autoUpdate ? "on" : "off"}.` +

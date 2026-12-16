@@ -2,6 +2,19 @@
 
 Every version from the original release to the latest. The app shows the newest entry under Updates > Latest Update and the full archive under Updates > Archive.
 
+## v0.203.0 — 2026-12-15
+
+- Packaged-app host-extension truth (evening bundle): the electron-builder package now ships the Blender add-on, blender loader, CHANGELOG and desktop icon generator as real payload files — before, a packaged install had no Blender payload to sync (the Blender copy silently never updated), an empty Latest Update tab, and no way to regenerate panel icons
+- Sync truth: a host copy skipped because its payload is missing from the app folder no longer counts as success — desktop and installer now say some extensions could not sync instead of "at the app version"
+- CEP panel icons: regeneration checks all four panel icons (light/dark, 1x/@2X) decode-verified — a missing dark or hi-DPI icon was previously synced to After Effects as a partial set and showed the generic panel icon
+- Extensions tab truth: built-in extensions show the app version they actually ship/sync at (was a hardcoded v1.0), and a missing payload reads "payload missing" with the repair step instead of "enabled"
+- Customize parity: changing the CEP panel theme now resets the accent to that theme's colours like the desktop app (a once-picked accent overrode every later theme with no way back), and the installer window honours your saved theme, accent, density and animations-off/reduced-motion settings instead of always showing Midnight with full animation
+
+## v0.202.0 — 2026-12-15
+
+- Preview-player load/error truth (afternoon bundle): picking a new clip pauses and unloads the previous one and resets frame/seek/readout immediately — live relight could render the previous clip's frame over the new clip, and the old clip kept playing under the new name; clearing the player actually unloads
+- Preview-player error truth: a clip the browser cannot decode now names the failure (network/engine, corrupt decode, or unsupported codec/container — Generate may still handle it via ffmpeg) instead of a silent black player under a "Loaded" status
+
 ## v0.201.0 — 2026-12-15
 
 - Update truth (anchor bundle): the updater can no longer silently downgrade you — an update archive older than your installed version (or with an unreadable VERSION) is refused before anything is touched, and re-applying the same version is labelled a repair reinstall instead of an update

@@ -21,6 +21,28 @@
       {
         "from": "../models.json",
         "to": "models.json"
+      },
+      {
+        "from": "../Blender Export",
+        "to": "Blender Export"
+      },
+      {
+        "from": "../blender",
+        "to": "blender"
+      },
+      {
+        "from": "../CHANGELOG.md",
+        "to": "CHANGELOG.md"
+      },
+      {
+        "from": "../desktop",
+        "to": "desktop",
+        "filter": [
+          "make_icons.py",
+          "assets/**",
+          "renderer/**",
+          "README.md"
+        ]
       }
     ],
     "files": [
@@ -67,5 +89,5 @@
     "start": "electron .",
     "icons": "python3 make_icons.py"
   },
-  "version": "0.202.0"
+  "version": "0.203.0"
 }

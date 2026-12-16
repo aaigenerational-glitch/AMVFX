@@ -912,6 +912,15 @@ $("stageRun").addEventListener("click", function () {
 var ACCENTS = [["#ff4d8d","#37e0ff"],["#37e0ff","#b6ff4d"],
                ["#ffb84d","#ff4d8d"],["#9d6bff","#37e0ff"],
                ["#3ddc97","#37e0ff"],["#f2f2fa","#9a9a9a"]];
+// Theme accent pairs, matching client/styles.css body[data-theme]
+// (midnight = the :root pair). Desktop theme buttons reset the
+// accent to the theme pair; the CEP theme select did not, so an
+// accent picked once overrode every later theme forever and there
+// was no way back to a theme's own colours.
+var THEME_ACCENTS = {
+  midnight: ["#ff4d8d", "#37e0ff"], sakura: ["#ff8fb8", "#ffd1e3"],
+  neon: ["#37e0ff", "#b6ff4d"], mono: ["#f2f2fa", "#9a9a9a"],
+  sunset: ["#ff7b00", "#ff2e63"], forest: ["#2ee66b", "#08d9d6"]};
 var reducedMotionQuery = window.matchMedia
   ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 function motionOff(c) {
@@ -931,6 +940,12 @@ function applyCustomize(c) {
     // so accent swatches did nothing outside the midnight theme.
     document.body.style.setProperty("--accent", c.accent[0]);
     document.body.style.setProperty("--accent2", c.accent[1]);
+  } else {
+    // No stored accent: drop any inline pair so the theme's own
+    // --accent/--accent2 apply (a cleared accent used to linger
+    // inline until the panel restarted).
+    document.body.style.removeProperty("--accent");
+    document.body.style.removeProperty("--accent2");
   }
   // Background video is motion too: animations-off must pause it
   // (it used to autoplay/loop regardless), re-enabling resumes.
@@ -1012,7 +1027,8 @@ function bgMediaKind(p) {
 }
 function saveCustomize(patch) {
   var c = loadCustomize();
-  Object.keys(patch).forEach(function (k) { c[k] = patch[k]; });
+  Object.keys(patch).forEach(function (k) {
+    if (patch[k] === null) delete c[k]; else c[k] = patch[k]; });
   localStorage.setItem("amvfxCustomize", JSON.stringify(c));
   applyCustomize(c);
 }
@@ -1029,7 +1045,9 @@ ACCENTS.forEach(function (pair) {
   $("accents").appendChild(s);
 });
 $("theme").addEventListener("change", function () {
-  saveCustomize({theme: $("theme").value}); });
+  var theme = $("theme").value;
+  saveCustomize({theme: theme,
+                 accent: THEME_ACCENTS[theme] || null}); });
 $("density").addEventListener("change", function () {
   saveCustomize({density: $("density").value}); });
 $("animations").addEventListener("change", function () {

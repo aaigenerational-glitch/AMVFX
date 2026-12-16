@@ -941,9 +941,25 @@ BUILTIN_EXTENSIONS = [
 def list_extensions(app_dir=None):
     settings = load_settings()
     enabled = settings.get("extensions_enabled") or {}
+    # Built-in host extensions ship and sync at the APP version
+    # (host_extensions stamps it into every host copy); the registry
+    # literals ("1.0") left the Extensions tab claiming v1.0 for a
+    # panel actually synced at the current release.
+    app_version = ""
+    if app_dir:
+        try:
+            with open(os.path.join(app_dir, "VERSION"),
+                      encoding="utf-8", errors="replace") as f:
+                app_version = f.read().strip()
+        except OSError:
+            app_version = ""
+        if "\ufffd" in app_version:
+            app_version = ""
     out = []
     for ext in BUILTIN_EXTENSIONS:
         item = dict(ext)
+        if app_version:
+            item["version"] = app_version
         item["builtin"] = True
         item["enabled"] = bool(enabled.get(ext["id"], True))
         if app_dir:

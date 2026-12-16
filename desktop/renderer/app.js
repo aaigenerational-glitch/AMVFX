@@ -654,11 +654,21 @@ $("preset-import-file").addEventListener("change", async (e) => {
 });
 
 function renderExtensions() {
+  // present === false: the payload is not in the app folder (e.g. a
+  // packaged build missing it). The card used to read "enabled"
+  // anyway, so a Blender add-on that could never sync looked fine.
   $("extension-list").innerHTML = state.extensions.map((e) =>
     `<div class="card"><div class="ext-head"><h3>${esc(e.name)}</h3>
-      <span class="pill ${e.enabled ? "on" : ""}">${e.enabled ? "enabled" : "off"}</span></div>
+      <span class="pill ${e.present === false ? "warn" : e.enabled ? "on" : ""}">${
+        e.present === false ? "payload missing"
+          : e.enabled ? "enabled" : "off"}</span></div>
      <p><b>${esc(e.host)}</b> · v${esc(e.version)}${e.builtin ? "" : " · custom"}</p>
-     <p>${esc(e.description)}</p><p class="hint">${esc(e.install_hint || "")}</p>
+     <p>${esc(e.description)}</p><p class="hint">${
+       e.present === false
+         ? "Not found in the app folder (" + esc(e.entry || "") +
+           ") — re-run the installer (Install / Update) to repair " +
+           "the payload; Sync cannot copy what is not there."
+         : esc(e.install_hint || "")}</p>
      <button data-ext="${esc(e.id)}" data-on="${e.enabled ? 0 : 1}">
        ${e.enabled ? "Disable" : "Enable"}</button></div>`).join("");
   document.querySelectorAll("[data-ext]").forEach((b) =>
@@ -1391,7 +1401,10 @@ $("sync-extensions").addEventListener("click", async () => {
     if (!r || r.error)
       throw new Error((r && r.error) || "no reply from the engine");
     const rows = r.extension_sync || [];
-    const bad = rows.filter((e) => e.status === "error");
+    // "skipped" = payload missing from the app folder: that host
+    // copy is NOT at the app version, so it must not read as success.
+    const bad = rows.filter((e) =>
+      e.status === "error" || e.status === "skipped");
     $("update-notes").innerHTML = rows.map((e) =>
       `<li>${esc(e.name)}: ${esc(e.status)}` +
       (e.detail ? ` — ${esc(e.detail)}` : "") + "</li>").join("");
@@ -1419,7 +1432,7 @@ $("update-apply").addEventListener("click", async () => {
   const r = await runJob("update-apply", {}, "upd-progress")
     .catch((e) => ({ error: e.message })) || {};
   const syncBad = (r.extension_sync || [])
-    .filter((e) => e.status === "error");
+    .filter((e) => e.status === "error" || e.status === "skipped");
   if (!r.updated) {
     updateApplying = false;
     $("update-apply").disabled = false;

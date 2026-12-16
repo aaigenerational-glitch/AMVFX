@@ -342,10 +342,13 @@ def _ensure_cep_icons(app_dir, log):
     Best-effort: Pillow ships with the app venv, but a failure here
     must not block the extension sync itself.
     """
-    images = os.path.join(app_dir, "AE", "cep-extension", "images")
-    if os.path.isfile(os.path.join(images, "IconLight.png")) and \
-            os.path.isfile(os.path.join(images, "IconDark@2X.png")):
-        return
+    # No existence gate here: the old one checked only IconLight.png
+    # + IconDark@2X.png, so a missing/corrupt IconDark.png or
+    # IconLight@2X.png (partial update, interrupted generation) was
+    # synced to AE as-is and the panel fell back to a generic icon
+    # on that theme/DPI. ensure_icons() itself is the completeness
+    # check (all four CEP icons, decode-verified at exact sizes,
+    # plus the desktop set) and is a no-op when everything is intact.
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
