@@ -543,6 +543,20 @@ def _generate_numbers(body):
     return nums
 
 
+GPU_ONLY_PASSES = ("basecolor", "roughness", "metallic", "specular")
+
+
+def _cohere_profile(profile, chosen):
+    """GPU-only passes on lite auto-switch to gpu (John wants all
+    passes; the AE panel errored exit 2 on exactly this). Returns
+    (profile, note-or-None)."""
+    blocked = [p for p in (chosen or []) if p in GPU_ONLY_PASSES]
+    if profile == "lite" and blocked:
+        return "gpu", (f"Profile switched lite -> gpu: "
+                       f"{blocked} need Marigold intrinsics")
+    return profile, None
+
+
 def _alpha_quality(body, profile):
     """Strict alpha_quality from a request body.
 
@@ -662,6 +676,9 @@ def _run_job(kind, body, progress, cancel_event=None):
         # or unwritable output was discovered only after profile models
         # had been installed/downloaded.
         progress("Preflight: checking input, output, device, deps…", 0.01)
+        profile, _note = _cohere_profile(profile, body.get("passes"))
+        if _note:
+            progress(_note, 0.012)
         chosen = validate_request(
             profile, body.get("passes"),
             device=body.get("device", "auto"))
@@ -1529,6 +1546,7 @@ def _handle(method, path, body=None):
         src = body["input"]
         out = body.get("out") or _default_out(src)
         profile = body.get("profile", "lite")
+        profile, _note = _cohere_profile(profile, body.get("passes"))
         chosen = validate_request(profile, body.get("passes"),
                                   device=body.get("device", "auto"))
         # Resolve the Output Module + collision policy exactly as

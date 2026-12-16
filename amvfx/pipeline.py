@@ -549,7 +549,8 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
             raise ValueError(
                 f"pass(es) {blocked} need the gpu profile (Marigold "
                 "intrinsics); the lite profile produces "
-                f"{LITE_PASSES}")
+                f"{LITE_PASSES} -- re-run with --profile gpu, or "
+                f"drop {blocked} from --passes")
     if not isinstance(alpha_quality, bool):
         raise ValueError("alpha_quality must be true or false, "
                          f"got {alpha_quality!r} (a string like "
@@ -714,7 +715,20 @@ def generate(frames, profile: str = "lite", passes=None,
         total_stages = max(1, len(_stages))
         start = time.monotonic()
         out = []
+        prev_sig = prev_out = None
+        skipped = 0
         for i, frame in enumerate(frames):
+            # Ultra: near-duplicate frames reuse the previous
+            # frame's pass instead of re-running the model.
+            sig = None
+            if eff.get("skip_duplicates"):
+                sig = frame[::8, ::8].mean(axis=2)
+                if prev_sig is not None and sig.shape == prev_sig.shape \
+                        and float(abs(sig - prev_sig).max()) < 0.002:
+                    out.append(prev_out.copy() if hasattr(
+                        prev_out, "copy") else prev_out)
+                    skipped += 1
+                    continue
             _check_cancel(cancel_event, f"{label} frame {i + 1}/{n}")
             done_frac = (idx + i / max(1, n)) / total_stages
             elapsed = time.monotonic() - start
@@ -741,11 +755,20 @@ def generate(frames, profile: str = "lite", passes=None,
             hb = threading.Thread(target=_heartbeat, daemon=True)
             hb.start()
             try:
-                out.append(fn(frame))
+                result = fn(frame)
+                out.append(result)
+                if sig is not None:
+                    prev_sig, prev_out = sig, result
             finally:
                 stop_hb.set()
+        if skipped:
+            provenance.setdefault("ultra_duplicate_skip", {})[name] = \
+                f"{skipped}/{n} near-duplicate frames reused the " \
+                "previous frame's pass (ultra profile)"
         say(f"{label} — done ({n} frame{'s' if n != 1 else ''}, "
-            f"{time.monotonic() - start:.0f}s)",
+            f"{time.monotonic() - start:.0f}s"
+            + (f", {skipped} duplicates reused" if skipped else "")
+            + ")",
             0.05 + 0.9 * (idx + 1) / total_stages)
         return out
 
@@ -1027,6 +1050,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                             encode_preset=encode_preset)
     alpha_quality = eff["alpha_quality"]
     marigold_steps = eff["marigold_steps"]
+    if eff.get("max_width_cap") and not max_width:
+        # Ultra caps processing width (labelled in progress +
+        # manifest via speed_settings); explicit max_width wins.
+        max_width = eff["max_width_cap"]
+        if progress:
+            progress(f"Ultra Fast: processing width capped at "
+                     f"{max_width}px (set max width to override)")
     chosen = validate_request(profile, passes, marigold_steps,
                               normal_format, alpha_backend, key_color,
                               key_similarity, key_smoothness, device,

@@ -144,6 +144,7 @@
           <option value="cpu">CPU only</option></select>
         <label>Speed vs quality</label>
         <select id="gen-speed-profile">
+          <option value="ultra">Ultra Fast (alpha 512, depth 196, Marigold 1 step, duplicate-frame reuse, 1280px cap, ultrafast encode)</option>
           <option value="speed">Speed (alpha 512, depth 256, Marigold 2 steps, fast encode)</option>
           <option value="balanced" selected>Balanced (alpha 512, depth 384, Marigold 4 steps)</option>
           <option value="quality">Quality (alpha 1024, depth 518, Marigold 8 steps, slow encode)</option></select>
@@ -156,6 +157,7 @@
           <label>Depth inference size
             <select id="gen-depth-size">
               <option value="0">From speed profile</option>
+              <option value="196">196 — ultra</option>
               <option value="256">256 — fast</option>
               <option value="384">384 — balanced</option>
               <option value="518">518 — quality</option></select></label>

@@ -10,6 +10,9 @@ manifest and the resume fingerprint.
 """
 
 PROFILES = {
+    "ultra": {"alpha_size": 512, "depth_size": 196,
+              "marigold_steps": 1, "encode_preset": "ultrafast",
+              "skip_duplicates": True, "max_width_cap": 1280},
     "speed": {"alpha_size": 512, "depth_size": 256,
               "marigold_steps": 2, "encode_preset": "veryfast"},
     "balanced": {"alpha_size": 512, "depth_size": 384,
@@ -20,7 +23,7 @@ PROFILES = {
 ENCODE_PRESETS = ("ultrafast", "superfast", "veryfast", "faster",
                   "fast", "medium", "slow", "slower", "veryslow")
 ALPHA_SIZES = (512, 1024)
-DEPTH_SIZES = (256, 384, 518)
+DEPTH_SIZES = (196, 256, 384, 518)
 
 
 def resolve(speed_profile="balanced", alpha_quality=None,
@@ -35,7 +38,16 @@ def resolve(speed_profile="balanced", alpha_quality=None,
             f"speed_profile must be one of {list(PROFILES)}, "
             f"got {speed_profile!r}")
     eff = dict(PROFILES[profile])
-    if alpha_quality is True and not alpha_size:
+    eff.setdefault("skip_duplicates", False)
+    eff.setdefault("max_width_cap", 0)
+    # An explicit fast profile beats a stale legacy alpha_quality
+    # checkbox (John: fastest chosen, progress still said alpha
+    # 1024 -- the persisted checkbox silently overrode Speed).
+    # Only an explicit alpha_size override may force 1024 then.
+    if alpha_quality is True and not alpha_size and \
+            profile in ("speed", "ultra"):
+        eff["alpha_quality_ignored"] = True
+    elif alpha_quality is True and not alpha_size:
         eff["alpha_size"] = 1024
     elif alpha_quality is False and not alpha_size and \
             profile == "quality":

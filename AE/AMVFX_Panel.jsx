@@ -144,7 +144,11 @@
         var g3 = pal.add("group");
         g3.add("statictext", undefined, "Profile:");
         var profile = g3.add("dropdownlist", undefined, ["lite", "gpu"]);
-        profile.selection = 0;
+        profile.selection = 1; // gpu: all passes default on
+        g3.add("statictext", undefined, "Speed:");
+        var speedProfile = g3.add("dropdownlist", undefined,
+            ["ultra", "speed", "balanced", "quality"]);
+        speedProfile.selection = 2;
 
         var grp = pal.add("panel", undefined, "Passes");
         grp.orientation = "row";
@@ -227,6 +231,19 @@ function amvfxSafeJobName(stem) {
                 alert("Choose at least one pass to generate.");
                 return;
             }
+            // Coherence: GPU-only passes on lite auto-switch to gpu
+            // (exit-2 error John hit in the CEP panel).
+            var gpuOnly = ["basecolor", "roughness", "metallic",
+                           "specular"];
+            var blocked = [];
+            for (var gi = 0; gi < gpuOnly.length; gi++)
+                if (checks[gpuOnly[gi]].value) blocked.push(gpuOnly[gi]);
+            if (blocked.length &&
+                    profile.selection.text === "lite") {
+                profile.selection = 1;
+                status.text = "Profile switched lite -> gpu: " +
+                    blocked.join(", ") + " need Marigold intrinsics.";
+            }
             var out = outFolder();
             // A manifest from a PREVIOUS run must not certify this
             // one: generation could fail (wrong folder/python) and
@@ -238,7 +255,9 @@ function amvfxSafeJobName(stem) {
             var cd = 'cd /d ' + q(amvfxDir.text);
             var run = q(pyCmd.text) + ' -m amvfx ' + q(srcPath.text) +
                       ' --out ' + q(out.fsName) + ' --profile ' +
-                      profile.selection.text + ' --passes ' +
+                      profile.selection.text +
+                      ' --speed-profile ' + speedProfile.selection.text +
+                      ' --passes ' +
                       chosen.join(",");
             // Trim to the selected layer's in/out points when set.
             if (selRange.start >= 0)

@@ -974,15 +974,15 @@ def main(argv=None):
                     help="normalcrafter = temporally consistent video normals "
                          "(needs a NormalCrafter clone + CUDA GPU)")
     ap.add_argument("--speed-profile",
-                    choices=["speed", "balanced", "quality"],
+                    choices=["ultra", "speed", "balanced", "quality"],
                     default="balanced",
-                    help="speed/balanced/quality per-pass defaults "
+                    help="ultra/speed/balanced/quality per-pass defaults "
                          "(alpha/depth size, Marigold steps, encode "
                          "preset); per-pass flags override")
     ap.add_argument("--alpha-size", type=int, default=0,
                     choices=[0, 512, 1024])
     ap.add_argument("--depth-size", type=int, default=0,
-                    choices=[0, 256, 384, 518])
+                    choices=[0, 196, 256, 384, 518])
     ap.add_argument("--encode-preset", default="",
                     help="x264 preset (ultrafast..veryslow); "
                          "empty = speed profile")

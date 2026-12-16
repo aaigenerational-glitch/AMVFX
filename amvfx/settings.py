@@ -61,7 +61,7 @@ DEFAULT_SETTINGS = {
     "profile": "lite",
     "device": "auto",             # auto | gpu | cpu
     "alpha_quality": False,       # legacy: force BiRefNet 1024 alpha
-    "speed_profile": "balanced",  # speed | balanced | quality
+    "speed_profile": "balanced",  # ultra | speed | balanced | quality
     "alpha_size": 0,              # 0=profile | 512 | 1024
     "depth_size": 0,              # 0=profile | 256 | 384 | 518
     "marigold_steps": 0,          # 0=profile | 1-100
@@ -93,7 +93,7 @@ _ENUMS = {
     "density": {"comfortable", "compact"},
     "motion": {"system", "full", "reduced"},
     "profile": {"lite", "gpu"},
-    "speed_profile": {"speed", "balanced", "quality"},
+    "speed_profile": {"ultra", "speed", "balanced", "quality"},
     "encode_preset": {"", "ultrafast", "superfast", "veryfast",
                       "faster", "fast", "medium", "slow", "slower",
                       "veryslow"},

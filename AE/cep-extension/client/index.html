@@ -37,13 +37,19 @@
       <div><label>Python (blank = auto: venv → py/python)</label>
         <input type="text" id="py" placeholder="auto" spellcheck="false"></div>
       <div><label>Profile</label>
-        <select id="profile"><option>lite</option><option>gpu</option></select></div>
+        <select id="profile"><option selected>gpu</option><option>lite</option></select></div>
     </div>
     <label>Source clip / image</label>
     <div class="row"><input type="text" id="src" placeholder="Pick a clip…" spellcheck="false">
       <button class="ghost slim" id="pickSrc">Browse…</button></div>
     <button id="sel" class="ghost">Use selected timeline clip</button>
     <div id="srcPreview" class="previewBox hidden"></div>
+    <div class="row"><div><label>Speed vs quality</label>
+      <select id="speedProfile">
+        <option value="ultra">Ultra Fast</option>
+        <option value="speed">Speed</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="quality">Quality</option></select></div></div>
     <label>Passes</label>
     <div id="passes" class="chips"></div>
     <label class="check"><input type="checkbox" id="autoImport" checked>

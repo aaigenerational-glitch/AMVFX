@@ -818,9 +818,15 @@ $("gen-history-clear").addEventListener("click", async () => {
 });
 
 // ---- generate ----
-$("gen-profile").addEventListener("change", () => {
-  // GPU profile installs the 1024 alpha model — use it by default.
-  $("gen-alpha-quality").checked = $("gen-profile").value === "gpu";
+// Profile must NOT force alpha 1024 (John: fastest chosen, alpha
+// 1024 ran anyway). The speed profile owns alpha size; sync the
+// legacy checkbox to it so what the UI shows is what runs.
+$("gen-speed-profile").addEventListener("change", () => {
+  const sp = $("gen-speed-profile").value;
+  if (sp === "ultra" || sp === "speed")
+    $("gen-alpha-quality").checked = false;
+  else if (sp === "quality")
+    $("gen-alpha-quality").checked = true;
 });
 function renderDeviceHint() {
   const d = state.devices;

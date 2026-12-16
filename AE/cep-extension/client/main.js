@@ -20,6 +20,20 @@ try { node = { fs: require("fs"), path: require("path"), os: require("os"),
 var $ = function (id) { return document.getElementById(id); };
 var PASSES = ["source","alpha","depth","normal","basecolor","roughness",
               "metallic","specular","ao"];
+var GPU_ONLY_PASSES = ["basecolor","roughness","metallic","specular"];
+/* Profile/pass coherence: all passes default on, so the profile
+ * must default to gpu and auto-switch back if GPU-only passes are
+ * chosen on lite (John's exit-2 error, 2026-12-15). */
+function cohereProfile() {
+  var blocked = GPU_ONLY_PASSES.filter(function (p) { return chosen[p]; });
+  if (blocked.length && $("profile").value === "lite") {
+    $("profile").value = "gpu";
+    status("Profile switched lite -> gpu: " + blocked.join(", ") +
+           " need Marigold intrinsics.", "ok");
+    return true;
+  }
+  return false;
+}
 var PRESETS = ["studio_anime","sunset","neon_night","moonlight",
                "horror_red","golden_hour"];
 var isWin = navigator.platform.indexOf("Win") !== -1;
@@ -251,7 +265,8 @@ PASSES.forEach(function (p) {
   var chip = document.createElement("button");
   chip.className = "chip on"; chip.textContent = p; chip.type = "button";
   chip.addEventListener("click", function () {
-    chosen[p] = !chosen[p]; chip.classList.toggle("on", chosen[p]); });
+    chosen[p] = !chosen[p]; chip.classList.toggle("on", chosen[p]);
+    cohereProfile(); });
   $("passes").appendChild(chip);
 });
 $("sel").addEventListener("click", function () {
@@ -319,11 +334,13 @@ function outFolderFor(src) {
 $("gen").addEventListener("click", function () {
   var src = $("src").value.trim();
   if (!src) { status("Pick a source clip first (Browse or selected clip).", "err"); return; }
+  cohereProfile();
   var passes = PASSES.filter(function (p) { return chosen[p]; });
   if (!passes.length) { status("Choose at least one pass.", "err"); return; }
   var out = outFolderFor(src);
   var args = ["-m", "amvfx", src, "--out", out,
               "--profile", $("profile").value,
+              "--speed-profile", $("speedProfile").value,
               "--passes", passes.join(",")];
   if (state.selStart >= 0 && state.selEnd > state.selStart)
     args = args.concat(["--start-frame", String(state.selStart),

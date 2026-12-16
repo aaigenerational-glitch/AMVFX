@@ -527,7 +527,7 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                 speed_profile=name, alpha_size=alpha_size,
                 depth_size=depth_size,
                 marigold_steps=marigold_steps, gpu=gpu)
-            for name in ("speed", "balanced", "quality")}
+            for name in ("ultra", "speed", "balanced", "quality")}
         info["speed_profile"] = speed_profile
     except Exception:
         info["time_estimates"] = {}

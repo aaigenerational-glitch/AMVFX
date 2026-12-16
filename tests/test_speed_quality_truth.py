@@ -28,7 +28,10 @@ def test_resolve_profiles_and_overrides():
     assert speed.resolve("quality")["alpha_size"] == 1024
     # Per-pass override beats profile; legacy force still works.
     assert speed.resolve("quality", alpha_size=512)["alpha_size"] == 512
-    assert speed.resolve("speed", alpha_quality=True)["alpha_size"] == 1024
+    # Fast profile beats a stale legacy checkbox (John 2026-12-15:
+    # fastest chosen, alpha 1024 ran anyway); explicit size wins.
+    assert speed.resolve("speed", alpha_quality=True)["alpha_size"] == 512
+    assert speed.resolve("speed", alpha_size=1024)["alpha_size"] == 1024
     assert speed.resolve("quality", alpha_quality=False)["alpha_size"] == 512
     assert speed.resolve("speed", marigold_steps=9)["marigold_steps"] == 9
     for bad in (lambda: speed.resolve("turbo"),

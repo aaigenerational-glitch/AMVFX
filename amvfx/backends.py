@@ -123,6 +123,9 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
     # the process OOM-killed on small machines (verified on a 7 GB VM with
     # the 1024px BiRefNet export).
     opts = ort.SessionOptions()
+    _gol = getattr(ort, "GraphOptimizationLevel", None)
+    if _gol is not None:
+        opts.graph_optimization_level = _gol.ORT_ENABLE_ALL
     opts.enable_cpu_mem_arena = False
     opts.enable_mem_pattern = False
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL

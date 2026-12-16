@@ -1,5 +1,22 @@
 # AMVFX Changelog
 
+## v0.204.0 — profile/pass coherence + speed honoured + Ultra Fast
+
+- AE CEP + ScriptUI panels default to the gpu profile (all passes
+  default on) and auto-switch lite -> gpu with a visible note when
+  GPU-only passes (basecolor/roughness/metallic/specular) are
+  chosen; desktop API does the same. CLI error now names
+  `--profile gpu`. Fixes John's exit-2 panel error.
+- Fastest setting honoured: Speed/Ultra profiles beat a stale
+  persisted alpha-quality checkbox (was silently forcing BiRefNet
+  1024); desktop profile change no longer force-checks it, speed
+  profile syncs it. Explicit alpha size still wins.
+- New Ultra Fast profile (desktop/CLI/CEP/ScriptUI): alpha 512,
+  depth 196, Marigold 1 step, ultrafast encode, near-duplicate
+  frames reuse the previous pass (provenance-recorded), 1280px
+  processing-width cap unless max width set. ORT graph
+  optimisation pinned to ENABLE_ALL.
+
 Every version from the original release to the latest. The app shows the newest entry under Updates > Latest Update and the full archive under Updates > Archive.
 
 ## v0.203.0 — 2026-12-15
