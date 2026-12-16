@@ -710,25 +710,53 @@ def generate(frames, profile: str = "lite", passes=None,
         _stages.append("normals")
     _stage_idx = {name: i for i, name in enumerate(_stages)}
 
+    # Held-frame reuse (anime holds one drawing 2-3 frames; the
+    # EZFrames benchmark's core speed trick): compute the hold mask
+    # ONCE per job, every stage reuses it. Quality reuses only
+    # pixel-exact holds (zero quality loss); faster profiles allow
+    # a tiny grain/compression tolerance. A held frame's pass is
+    # identical by construction, so re-running the model on it is
+    # pure waste -- on held anime this is the largest honest win.
+    _hold_threshold = float(eff.get("hold_threshold") or 0.0)
+    hold_mask = [False] * n
+    _prev_sig = None
+    for _i, _frame in enumerate(frames):
+        if _hold_threshold > 0:
+            _sig = _frame[::8, ::8].mean(axis=2)
+            if _prev_sig is not None and _sig.shape == _prev_sig.shape \
+                    and float(abs(_sig - _prev_sig).max()) \
+                    < _hold_threshold:
+                hold_mask[_i] = True
+            else:
+                _prev_sig = _sig
+        elif _i and _frame.shape == frames[_i - 1].shape \
+                and bool((_frame == frames[_i - 1]).all()):
+            hold_mask[_i] = True
+    hold_count = sum(hold_mask)
+    if hold_count:
+        provenance["hold_frames"] = (
+            f"{hold_count}/{n} held frames reuse the previous "
+            f"frame's pass (threshold {_hold_threshold:g}"
+            + (", exact only" if _hold_threshold == 0 else "")
+            + ")")
+
     def run_stage(name, label, fn):
         idx = _stage_idx.get(name, 0)
         total_stages = max(1, len(_stages))
         start = time.monotonic()
         out = []
-        prev_sig = prev_out = None
+        prev_out = None
         skipped = 0
         for i, frame in enumerate(frames):
-            # Ultra: near-duplicate frames reuse the previous
-            # frame's pass instead of re-running the model.
-            sig = None
-            if eff.get("skip_duplicates"):
-                sig = frame[::8, ::8].mean(axis=2)
-                if prev_sig is not None and sig.shape == prev_sig.shape \
-                        and float(abs(sig - prev_sig).max()) < 0.002:
-                    out.append(prev_out.copy() if hasattr(
-                        prev_out, "copy") else prev_out)
-                    skipped += 1
-                    continue
+            # Held frame: reuse the previous frame's pass instead
+            # of re-running the model (mask computed once above).
+            if hold_mask[i] and prev_out is not None:
+                _check_cancel(cancel_event,
+                              f"{label} frame {i + 1}/{n}")
+                out.append(prev_out.copy() if hasattr(
+                    prev_out, "copy") else prev_out)
+                skipped += 1
+                continue
             _check_cancel(cancel_event, f"{label} frame {i + 1}/{n}")
             done_frac = (idx + i / max(1, n)) / total_stages
             elapsed = time.monotonic() - start
@@ -757,14 +785,18 @@ def generate(frames, profile: str = "lite", passes=None,
             try:
                 result = fn(frame)
                 out.append(result)
-                if sig is not None:
-                    prev_sig, prev_out = sig, result
+                prev_out = result
             finally:
                 stop_hb.set()
         if skipped:
-            provenance.setdefault("ultra_duplicate_skip", {})[name] = \
-                f"{skipped}/{n} near-duplicate frames reused the " \
-                "previous frame's pass (ultra profile)"
+            provenance.setdefault("hold_frame_reuse", {})[name] = \
+                f"{skipped}/{n} held frames reused the previous " \
+                "frame's pass"
+            if eff.get("skip_duplicates"):
+                provenance.setdefault(
+                    "ultra_duplicate_skip", {})[name] = \
+                    f"{skipped}/{n} near-duplicate frames reused " \
+                    "the previous frame's pass (ultra profile)"
         say(f"{label} — done ({n} frame{'s' if n != 1 else ''}, "
             f"{time.monotonic() - start:.0f}s"
             + (f", {skipped} duplicates reused" if skipped else "")

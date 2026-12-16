@@ -529,6 +529,16 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                 marigold_steps=marigold_steps, gpu=gpu)
             for name in ("ultra", "speed", "balanced", "quality")}
         info["speed_profile"] = speed_profile
+        # Suggest Settings: sample the clip, measure held frames,
+        # recommend a profile with the reason named.
+        try:
+            from . import suggest as suggest_mod
+            info["suggestion"] = suggest_mod.suggest_for_clip(
+                input_path,
+                info.get("frames_estimate") or 1,
+                out_res[0], out_res[1], gpu=gpu)
+        except Exception:
+            info["suggestion"] = None
     except Exception:
         info["time_estimates"] = {}
     if export_exr and not info["exr_available"]:

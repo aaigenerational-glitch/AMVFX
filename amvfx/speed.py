@@ -12,13 +12,17 @@ manifest and the resume fingerprint.
 PROFILES = {
     "ultra": {"alpha_size": 512, "depth_size": 196,
               "marigold_steps": 1, "encode_preset": "ultrafast",
-              "skip_duplicates": True, "max_width_cap": 1280},
+              "skip_duplicates": True, "max_width_cap": 1280,
+              "hold_threshold": 0.002},
     "speed": {"alpha_size": 512, "depth_size": 256,
-              "marigold_steps": 2, "encode_preset": "veryfast"},
+              "marigold_steps": 2, "encode_preset": "veryfast",
+              "hold_threshold": 0.001},
     "balanced": {"alpha_size": 512, "depth_size": 384,
-                 "marigold_steps": 4, "encode_preset": "medium"},
+                 "marigold_steps": 4, "encode_preset": "medium",
+                 "hold_threshold": 0.0005},
     "quality": {"alpha_size": 1024, "depth_size": 518,
-                "marigold_steps": 8, "encode_preset": "slow"},
+                "marigold_steps": 8, "encode_preset": "slow",
+                "hold_threshold": 0.0},
 }
 ENCODE_PRESETS = ("ultrafast", "superfast", "veryfast", "faster",
                   "fast", "medium", "slow", "slower", "veryslow")
@@ -40,6 +44,7 @@ def resolve(speed_profile="balanced", alpha_quality=None,
     eff = dict(PROFILES[profile])
     eff.setdefault("skip_duplicates", False)
     eff.setdefault("max_width_cap", 0)
+    eff.setdefault("hold_threshold", 0.0)
     # An explicit fast profile beats a stale legacy alpha_quality
     # checkbox (John: fastest chosen, progress still said alpha
     # 1024 -- the persisted checkbox silently overrode Speed).

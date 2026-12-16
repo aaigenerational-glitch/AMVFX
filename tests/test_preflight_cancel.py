@@ -88,7 +88,9 @@ def test_run_preflight_failure_writes_no_manifest(tmp_path):
 
 
 def test_generate_cancel_mid_stage():
-    frames = [np.zeros((8, 8, 3), np.float32) for _ in range(5)]
+    # Distinct frames (identical = held, reused since v0.205).
+    frames = [np.full((8, 8, 3), 0.15 * i, np.float32)
+              for i in range(5)]
     for f in frames:
         f[:, :, 1] = 0.8
     event = threading.Event()

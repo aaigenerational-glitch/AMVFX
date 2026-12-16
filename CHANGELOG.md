@@ -1,5 +1,22 @@
 # AMVFX Changelog
 
+## v0.205.0 — EZFrames benchmark: held frames, Suggest Settings, System Check
+
+- Held-frame reuse in EVERY speed profile (was Ultra only): anime
+  holds one drawing 2-3 frames, and a held frame's pass is
+  identical by construction. Quality reuses pixel-exact holds
+  only (zero quality loss); Balanced/Speed/Ultra allow a tiny
+  grain/compression tolerance. Mask computed once per job, shared
+  by all stages, provenance-recorded (`hold_frames`,
+  `hold_frame_reuse`).
+- Suggest Settings: preflight samples the clip, measures the
+  held-frame ratio, and recommends a speed profile with the
+  reason named in the Generate status line (hold-heavy clips can
+  afford Quality; long CPU jobs get Ultra).
+- System Check (Updates tab, `/api/system-check`, CLI
+  `python -m amvfx system-check`): GPU providers, torch/CUDA +
+  VRAM, RAM, disk, FFmpeg -- each non-ok row names the fix.
+
 ## v0.204.0 — profile/pass coherence + speed honoured + Ultra Fast
 
 - AE CEP + ScriptUI panels default to the gpu profile (all passes

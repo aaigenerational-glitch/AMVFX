@@ -934,6 +934,19 @@ def main(argv=None):
         return look_main(argv[1:])
     if argv and argv[0] == "plugins":
         return plugins_main(argv[1:])
+    if argv and argv[0] == "system-check":
+        import json as _json
+        from . import system_check
+        report = system_check.system_check()
+        if "--json" in argv[1:]:
+            print(_json.dumps(report, indent=2))
+        else:
+            for r in report["rows"]:
+                line = f"[{r['status']:5}] {r['name']}: {r['detail']}"
+                if r["fix"]:
+                    line += f"  -> {r['fix']}"
+                print(line)
+        return 0 if report["ok"] else 1
     ap = argparse.ArgumentParser(
         prog="amvfx",
         description="Open-source VFX passes generator (Beeble-style): "

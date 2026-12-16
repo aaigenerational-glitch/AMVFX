@@ -126,7 +126,10 @@ def test_generate_per_frame_progress_and_device_provenance(monkeypatch):
             return np.full(frame.shape[:2], 0.5, dtype=np.float32)
 
     monkeypatch.setattr(backends, "BiRefNetOnnx", FakeAlpha)
-    frames = [np.zeros((8, 8, 3), dtype=np.float32) for _ in range(3)]
+    # Distinct frames: identical ones are held frames and reuse
+    # the previous pass (v0.205), emitting one progress line.
+    frames = [np.full((8, 8, 3), 0.2 * i, dtype=np.float32)
+              for i in range(3)]
     seen = []
     results, provenance = pipeline.generate(
         frames, profile="lite", passes=["alpha"], alpha_quality=True,

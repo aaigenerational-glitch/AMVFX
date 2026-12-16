@@ -1396,6 +1396,18 @@ $("gen-ffmpeg-install").addEventListener("click", async () => {
       "FFmpeg install failed: " + e.message;
   } finally { btn.disabled = false; }
 });
+$("system-check").addEventListener("click", async () => {
+  const out = $("system-check-out");
+  out.textContent = "Checking GPU, memory, disk, FFmpeg…";
+  try {
+    const r = await api("GET", "/api/system-check");
+    out.textContent = (r.rows || []).map((row) =>
+      row.name + ": " + row.detail +
+      (row.fix ? " -> " + row.fix : "")).join(" · ");
+  } catch (e) {
+    out.textContent = "System Check failed: " + e.message;
+  }
+});
 $("sync-extensions").addEventListener("click", async () => {
   const btn = $("sync-extensions");
   if (btn.disabled) return;
@@ -2281,10 +2293,14 @@ async function probeGenerateInput(path, note) {
     bits.push("output -> " + preview.output_dir);
   const warn = (r && r.warnings && r.warnings.length)
     ? " Warning: " + r.warnings.join("; ") : "";
+  const sug = info.suggestion;
+  const sugTxt = sug
+    ? " Suggested: " + sug.speed_profile + " (" + sug.reason + ")."
+    : "";
   $("gen-status").textContent =
     "Previewing " + name +
     (bits.length ? " (" + bits.join(" · ") + ")" : "") +
-    " — preflight OK." + warn + note;
+    " — preflight OK." + sugTxt + warn + note;
 }
 
 // generate: preview chosen clip immediately (browse, type, or drop)

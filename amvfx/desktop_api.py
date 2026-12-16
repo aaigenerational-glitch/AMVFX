@@ -1814,6 +1814,9 @@ def _handle(method, path, body=None):
         return 200, updater.check_for_update(APP_DIR)
     if method == "POST" and path == "/api/update/apply":
         return 200, _run_sync("update-apply", body)
+    if method == "GET" and path == "/api/system-check":
+        from . import system_check
+        return 200, system_check.system_check(APP_DIR)
     if method == "GET" and path == "/api/ffmpeg/status":
         from . import ffmpeg_tools
         return 200, ffmpeg_tools.ffmpeg_status(APP_DIR)
