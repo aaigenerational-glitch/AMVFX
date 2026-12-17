@@ -1,5 +1,89 @@
 # AMVFX Changelog
 
+## v0.208.0 — readable accent labels, CEP keyboard focus, Resolve version stamp, real touch icon
+
+- Primary buttons and the active nav item put white text on the
+  accent gradient: on the Mono theme that was white-on-white
+  (1.11:1 contrast), and Neon/Sakura/Forest/Sunset were all hard
+  to read. The label colour is now picked automatically (dark ink
+  or white, whichever reads better on both gradient colours) for
+  every theme and custom accent pair — desktop app and installer.
+  The green "on" pill follows your second accent the same way.
+- After Effects CEP panel: keyboard focus is now visible on
+  buttons, inputs, selects and chips (only the accent swatches
+  showed a focus ring before).
+- DaVinci Resolve script now stamps its version in its output
+  ("AMVFX Resolve v0.208.0: imported …"), so a stale copy sitting
+  in Resolve's Scripts folder is identifiable at a glance.
+- The apple-touch icon is a real 180×180 icon generated with the
+  rest of the icon set (it pointed at the 64px favicon, which
+  upscaled to mush), and the app/installer/site pages declare the
+  dark theme colour for browser chrome.
+
+## v0.207.0 — desktop shell, installer and countdown truth
+
+- The desktop window can no longer be navigated away from the
+  app: dropping a clip anywhere except the Generate player used
+  to replace the whole UI with that file. Navigation is limited
+  to AMVFX's own pages, links open in your browser, and file
+  dialogs now attach to the window that asked for them.
+- Auto-update countdown: if a Generate/relight/model job is
+  running when the countdown ends, the update now waits and
+  applies when the job finishes instead of failing and being
+  forgotten until the next check. In installer mode the
+  notification no longer promises an auto-update nobody would
+  have applied.
+- Installer: if your saved settings can't be read, the
+  auto-update tick is disabled and your saved preference is left
+  untouched (it used to be overwritten by a guess). After a
+  successful update there's a Restart AMVFX now button.
+- Preview player: a missing/corrupt sequence frame is named
+  ("frame 12 of 240 could not load…") and playback pauses,
+  instead of a silent broken image; loading a sequence fully
+  unloads the previous video.
+
+## v0.206.1 — held-frame truth: small motion no longer freezes, Suggest measures real holds
+
+- Held-frame reuse (v0.205.0) compared a sparse signature — every
+  8th pixel, channels averaged — so a frame whose only change was
+  a small region between grid points (a moving mouth) or a colour
+  swap at equal channel mean counted as "held" and its passes
+  froze. Detection is now full-frame and per-channel: mean
+  difference under the profile threshold AND almost no genuinely
+  changed pixels, compared against the last non-held frame so
+  slow drift cannot chain holds. Quality stays pixel-exact only.
+- A chroma held frame's source pass is now that frame despilled,
+  not the previous frame's despill copied over it.
+- Suggest Settings sampled frames spaced across the clip and
+  diffed those, so a clip animated on twos measured 0% held
+  frames. It now reads short consecutive windows across the clip
+  and only diffs neighbours, on small downscaled signatures
+  (32 full-res float frames of a 4K clip pinned gigabytes in
+  preflight). Suggestions are video-only now (a still has no
+  holds), and the measured hold ratio feeds the preflight time
+  estimates, since held frames skip the model stages.
+- System Check: the RAM row no longer vanishes on macOS, the
+  torch-missing warning names what to do, and the disk row says
+  it measured the app drive.
+
+## v0.206.0 — model discovery (basecolor/roughness/metallic): Material Anything catalogued, licence classifier hardened
+
+- Material Anything estimator (`xanderhuang/material_estimator`)
+  added to the Models library, unwired: albedo + roughness +
+  metallic + bump per view, Apache-2.0-tagged weights/repo but an
+  SD2.1 backbone, so it carries the RAIL caveat and classifies
+  restricted. It needs a normal map + confidence mask + prompt
+  per view and was trained on rendered objects, so it only
+  displaces Marigold IID after a benchmark on your own clip.
+- Licence classifier: NVIDIA Open Model License, Stability AI
+  Community License and CC-BY-SA now classify restricted (were
+  unknown / plain yes); HF's `openrail++` tag pinned restricted.
+- MODELS.md verdicts: DualMat (no permissive weights release),
+  IntrinsicAnything (posed multi-view optimisation, not a pass
+  model), a brand-new third-party Marigold IID ONNX export (lead
+  to verify, not catalogued), DiffusionRenderer licence/VRAM
+  figures corrected.
+
 ## v0.205.0 — EZFrames benchmark: held frames, Suggest Settings, System Check
 
 - Held-frame reuse in EVERY speed profile (was Ultra only): anime

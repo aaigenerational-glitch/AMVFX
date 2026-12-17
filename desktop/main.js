@@ -11,6 +11,7 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
+const { fileURLToPath } = require("url");
 
 const INSTALLER_MODE = process.argv.includes("--installer");
 const APP_DIR = app.isPackaged
@@ -162,15 +163,22 @@ async function scheduleAutoUpdate() {
         ? effective.update_countdown_seconds : 60;
       const modelNote = (info.model_changes || [])
         .map((c) => `Model ${c.change}: ${c.model}`).join("\n");
+      // The countdown lives in the main renderer: in installer
+      // mode (or with the main window closed on macOS) nobody
+      // receives it, so "Auto-updating in Xs" was a false promise
+      // and the update silently never applied.
+      const canCountdown = !!mainWindow && !INSTALLER_MODE;
       if (Notification.isSupported()) {
         new Notification({
           title: `AMVFX ${info.latest} available`,
-          body: `Auto-updating in ${countdown}s. Settings, custom ` +
-                `presets, models and venv are preserved.` +
-                (modelNote ? "\n" + modelNote : ""),
+          body: (canCountdown
+            ? `Auto-updating in ${countdown}s. `
+            : "Open AMVFX (Updates tab) to install it. ") +
+            `Settings, custom presets, models and venv are ` +
+            `preserved.` + (modelNote ? "\n" + modelNote : ""),
         }).show();
       }
-      if (mainWindow) {
+      if (canCountdown) {
         mainWindow.webContents.send("update-countdown",
           { seconds: countdown, latest: info.latest,
             model_changes: info.model_changes || [] });
@@ -180,6 +188,34 @@ async function scheduleAutoUpdate() {
     }
     scheduleAutoUpdate();
   }, Math.min(wait, 2147483647));
+}
+
+// The preload bridge (engine API + session token, pickers,
+// relaunch) is injected on EVERY navigation, and nothing stopped
+// one: dropping a clip anywhere except the Generate player stage
+// navigated the window to that file (app gone, bridge live on the
+// dropped page), and any future external link would hand the
+// bridge to a website. Per Electron's security guidance, limit
+// navigation to the app's own renderer pages and deny renderer-
+// created windows, sending http(s) to the system browser instead.
+const RENDERER_DIR = path.join(__dirname, "renderer");
+function isRendererPage(url) {
+  try {
+    const p = fileURLToPath(url);
+    return path.dirname(p) === RENDERER_DIR &&
+      ["index.html", "installer.html"].includes(path.basename(p));
+  } catch (e) { return false; }
+}
+function guardWindow(win) {
+  win.webContents.on("will-navigate", (e, url) => {
+    if (!isRendererPage(url)) e.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url))
+      shell.openExternal(url).catch(() => {});
+    return { action: "deny" };
+  });
+  win.webContents.on("will-attach-webview", (e) => e.preventDefault());
 }
 
 function createWindow() {
@@ -196,6 +232,7 @@ function createWindow() {
     },
   });
   mainWindow.on("closed", () => { mainWindow = null; });
+  guardWindow(mainWindow);
   mainWindow.loadFile(path.join(__dirname, "renderer",
     INSTALLER_MODE ? "installer.html" : "index.html"));
 }
@@ -203,7 +240,20 @@ function createWindow() {
 ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
 ipcMain.handle("api-port", () => apiPort);
 ipcMain.handle("api-token", () => apiToken);
-ipcMain.handle("pick-file", async (_e, kind) => {
+// Dialogs parent to the window that asked: hardcoding mainWindow
+// made installer-window dialogs modal to the main window (or
+// parentless once it closed on macOS, where Electron wants the
+// argument omitted, not null).
+function senderWindow(e) {
+  return BrowserWindow.fromWebContents(e.sender) || mainWindow;
+}
+async function showOpen(e, options) {
+  const win = senderWindow(e);
+  return win ? dialog.showOpenDialog(win, options)
+             : dialog.showOpenDialog(options);
+}
+
+ipcMain.handle("pick-file", async (e, kind) => {
   // Two accepted-type sets share this dialog and they differ:
   // Generate/preview take avi/tif but not avif; the hero takes
   // avif but cannot display avi/tif. One shared filter hid avif
@@ -219,25 +269,33 @@ ipcMain.handle("pick-file", async (_e, kind) => {
          extensions: ["mp4", "mov", "mkv", "webm", "m4v", "avi",
                       "png", "jpg", "jpeg", "gif", "webp", "bmp",
                       "tif", "tiff"] }];
-  const r = await dialog.showOpenDialog(mainWindow, {
+  const r = await showOpen(e, {
     properties: ["openFile"],
     filters,
   });
   return r.canceled ? "" : r.filePaths[0];
 });
-ipcMain.handle("pick-folder", async () => {
-  const r = await dialog.showOpenDialog(mainWindow,
-    { properties: ["openDirectory"] });
+ipcMain.handle("pick-folder", async (e) => {
+  const r = await showOpen(e, { properties: ["openDirectory"] });
   return r.canceled ? "" : r.filePaths[0];
 });
-ipcMain.handle("save-file", async (_e, defaultName) => {
-  const r = await dialog.showSaveDialog(mainWindow, {
+ipcMain.handle("save-file", async (e, defaultName) => {
+  const win = senderWindow(e);
+  const options = {
     defaultPath: defaultName || "amvfx-stage.png",
     filters: [{ name: "PNG image", extensions: ["png"] }],
-  });
+  };
+  const r = win ? await dialog.showSaveDialog(win, options)
+                : await dialog.showSaveDialog(options);
   return r.canceled ? "" : r.filePath;
 });
-ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
+// shell.openPath resolves to an error string ("" = opened); a
+// non-string/empty path from the renderer must say so, not throw
+// in the main process or silently open nothing.
+ipcMain.handle("open-path", (_e, p) =>
+  typeof p === "string" && p.trim()
+    ? shell.openPath(p)
+    : "no path to open");
 ipcMain.handle("open-installer", () => {
   // One installer window: every click used to open another, and
   // two installer windows could run update-apply over the same
@@ -257,6 +315,7 @@ ipcMain.handle("open-installer", () => {
   });
   installerWindow = win;
   win.on("closed", () => { installerWindow = null; });
+  guardWindow(win);
   win.loadFile(path.join(__dirname, "renderer", "installer.html"));
   return true;
 });

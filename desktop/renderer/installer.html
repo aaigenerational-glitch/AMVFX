@@ -5,7 +5,8 @@
 <title>AMVFX Installer</title>
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
-<link rel="apple-touch-icon" href="favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<meta name="theme-color" content="#0b0b14">
 <link rel="stylesheet" href="styles.css">
 <style>
   body{overflow:auto}
@@ -56,6 +57,7 @@
     <div class="row">
       <button class="primary big" id="install">Install / Update now</button>
       <button id="check">Check for updates</button>
+      <button class="primary big" id="restart" hidden>Restart AMVFX now</button>
     </div>
     <p class="hint" id="status" role="status" aria-live="polite"></p>
   </div>
@@ -76,10 +78,21 @@ let installerBusy = false;
 // a hardcoded tick: toggling it (or clicking Install) in that
 // window was overwritten by / wrote back the wrong value.
 let installerReady = false;
+// If the saved settings never loaded, the auto-update tick is a
+// hardcoded guess: writing it back on Install silently flipped a
+// saved "off" to on. Until settings load, the tick stays disabled
+// and Install leaves the saved preference untouched.
+let settingsLoaded = false;
 function setInstallerBusy(busy) {
   installerBusy = busy;
   for (const id of ["install", "check", "opt-extensions", "opt-auto"])
     $(id).disabled = busy;
+  if (!settingsLoaded) $("opt-auto").disabled = true;
+}
+function autoNote(autoUpdate) {
+  return settingsLoaded
+    ? `Auto-update ${autoUpdate ? "on" : "off"}.`
+    : "Auto-update preference left as saved (it could not be read).";
 }
 function modelNotes(info) {
   (info.model_changes || []).forEach((c) =>
@@ -110,6 +123,29 @@ function applyCustomization(s) {
   if (s.accent) document.body.style.setProperty("--accent", s.accent);
   if (s.accent2)
     document.body.style.setProperty("--accent2", s.accent2);
+  // Primary-button label must stay readable on light accents
+  // (mono/neon): same WCAG luminance pick as desktop app.js.
+  const lum = (hex) => {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92
+        : Math.pow((c + 0.055) / 1.055, 2.4); });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const onAccent = (a, b) => {
+    const stops = [a, b].map(lum).filter((v) => v !== null);
+    if (!stops.length) return "#ffffff";
+    const worst = (fg) => Math.min(...stops.map((bg) =>
+      (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)));
+    return worst(0.0037) >= worst(1) ? "#0b0b12" : "#ffffff";
+  };
+  document.body.style.setProperty("--on-accent",
+    onAccent(s.accent || "#ff2e63", s.accent2 || "#08d9d6"));
+  document.body.style.setProperty("--on-accent2",
+    onAccent(s.accent2 || "#08d9d6"));
 }
 setInstallerBusy(true);
 (async () => {
@@ -121,19 +157,26 @@ setInstallerBusy(true);
       // The auto-update checkbox must show the saved preference, not
       // a hardcoded tick that Install then writes back over it.
       if (s.settings) {
+        settingsLoaded = true;
         $("opt-auto").checked = !!s.settings.auto_update;
         applyCustomization(s.settings);
       }
     } else {
       log("Could not read the installed version/settings from the " +
-          "engine — the auto-update tick below may not match your " +
-          "saved preference.");
+          "engine — the auto-update tick is disabled and your " +
+          "saved preference will be left untouched.");
+      $("opt-auto").title =
+        "Saved preference could not be read — left unchanged";
     }
   } finally {
     installerReady = true;
     setInstallerBusy(false);
   }
 })();
+$("restart").addEventListener("click", () => {
+  if (window.amvfx && window.amvfx.relaunch) window.amvfx.relaunch();
+  else log("Close and reopen AMVFX to use the new version.");
+});
 $("check").addEventListener("click", async () => {
   if (installerBusy || !installerReady) return;
   setInstallerBusy(true);
@@ -168,6 +211,7 @@ $("install").addEventListener("click", async () => {
   // the auto-update tick is saved as the app preference.
   const updateExtensions = $("opt-extensions").checked;
   const autoUpdate = $("opt-auto").checked;
+  $("restart").hidden = true;
   progress(10); log("Replacing previous app version in place…");
   log("Preserving models, venv, settings, custom presets" +
       (updateExtensions ? ", extensions." :
@@ -186,12 +230,19 @@ $("install").addEventListener("click", async () => {
     modelNotes(info);
     progress(45);
     // Save the auto-update preference even when already current:
-    // the user set it here, so it must stick either way.
-    const saved = await api("POST", "/api/settings",
-                            { auto_update: autoUpdate });
-    if (!saved || saved.error)
-      log("⚠ Could not save the auto-update preference: " +
-          ((saved && saved.error) || "no reply from the engine"));
+    // the user set it here, so it must stick either way. But only
+    // when it was actually read first — an unread tick is a guess
+    // and must never overwrite the saved preference.
+    if (settingsLoaded) {
+      const saved = await api("POST", "/api/settings",
+                              { auto_update: autoUpdate });
+      if (!saved || saved.error)
+        log("⚠ Could not save the auto-update preference: " +
+            ((saved && saved.error) || "no reply from the engine"));
+    } else {
+      log("Auto-update preference not changed (saved value could " +
+          "not be read).");
+    }
     if (!info.update_available) {
       // App current does not mean host copies are: apply still
       // syncs AE/Blender/Resolve copies to this version.
@@ -221,12 +272,12 @@ $("install").addEventListener("click", async () => {
           " — close the host app and retry."
         : !updateExtensions
           ? "Up to date; host extensions left as installed. " +
-            `Auto-update ${autoUpdate ? "on" : "off"}.`
+            autoNote(autoUpdate)
           : (r.extension_sync || []).length
             ? "Up to date; extensions synced. " +
-              `Auto-update ${autoUpdate ? "on" : "off"}.`
+              autoNote(autoUpdate)
             : "Up to date; no host extensions detected. " +
-              `Auto-update ${autoUpdate ? "on" : "off"}.`;
+              autoNote(autoUpdate);
       return;
     }
     log(`Downloading v${info.latest}…`);
@@ -234,6 +285,9 @@ $("install").addEventListener("click", async () => {
                         { update_extensions: updateExtensions });
     if (r && r.updated) {
       progress(100);
+      // The desktop Updates tab auto-restarts; the installer only
+      // said "Restart AMVFX" with no way to do it from here.
+      $("restart").hidden = false;
       log(`Installed v${r.version}. Restart AMVFX to use it.` +
           (r.extensions_updated === false
             ? " Host extensions were left as installed." : ""));
@@ -246,7 +300,7 @@ $("install").addEventListener("click", async () => {
                        e.status === "skipped");
       $("status").textContent =
         "Done. Your customization, presets and models carried over. " +
-        `Auto-update ${autoUpdate ? "on" : "off"}.` +
+        autoNote(autoUpdate) +
         (syncBad.length
           ? ` ⚠ ${syncBad.length} host extension(s) could not ` +
             "sync (see log) — close the host app and use Sync " +

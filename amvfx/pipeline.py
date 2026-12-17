@@ -719,19 +719,18 @@ def generate(frames, profile: str = "lite", passes=None,
     # pure waste -- on held anime this is the largest honest win.
     _hold_threshold = float(eff.get("hold_threshold") or 0.0)
     hold_mask = [False] * n
-    _prev_sig = None
+    # Compare against the last NON-held frame (the anchor whose pass
+    # is reused), so slow drift cannot chain holds indefinitely.
+    # Full-frame per-channel metric (speed.is_held): the old sparse
+    # channel-averaged signature froze small unsampled motion (a
+    # mouth between grid points) and equal-mean colour swaps.
+    _anchor = None
     for _i, _frame in enumerate(frames):
-        if _hold_threshold > 0:
-            _sig = _frame[::8, ::8].mean(axis=2)
-            if _prev_sig is not None and _sig.shape == _prev_sig.shape \
-                    and float(abs(_sig - _prev_sig).max()) \
-                    < _hold_threshold:
-                hold_mask[_i] = True
-            else:
-                _prev_sig = _sig
-        elif _i and _frame.shape == frames[_i - 1].shape \
-                and bool((_frame == frames[_i - 1]).all()):
+        if _anchor is not None and speed_mod.is_held(
+                _anchor, _frame, _hold_threshold):
             hold_mask[_i] = True
+        else:
+            _anchor = _frame
     hold_count = sum(hold_mask)
     if hold_count:
         provenance["hold_frames"] = (
@@ -836,6 +835,16 @@ def generate(frames, profile: str = "lite", passes=None,
                     smoothness=key_smoothness))
             alphas = [a for a, _ in keyed]
             despilled = [d for _, d in keyed]
+            # A held frame reuses the anchor's alpha, but its source
+            # pass must be THIS frame despilled, not the anchor's --
+            # the keying math is cheap, so recompute it per held
+            # frame instead of freezing the source pass too.
+            for _i in range(n):
+                if hold_mask[_i]:
+                    despilled[_i] = keying.chroma_key(
+                        frames[_i], key=key_color,
+                        similarity=key_similarity,
+                        smoothness=key_smoothness)[1]
             smooth_info = {}
             if n > 1:
                 alphas = _smooth_alpha(alphas, frames=frames,

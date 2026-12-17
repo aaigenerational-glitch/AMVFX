@@ -37,6 +37,17 @@ def _ram_gb():
             return round(ms.ullTotalPhys / 1073741824, 1)
     except Exception:
         pass
+    # macOS has neither /proc nor windll -- the RAM row used to
+    # vanish silently there. sysctl is the documented source.
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"], capture_output=True,
+            text=True, timeout=5)
+        if out.returncode == 0 and out.stdout.strip().isdigit():
+            return round(int(out.stdout.strip()) / 1073741824, 1)
+    except Exception:
+        pass
     return None
 
 
@@ -89,21 +100,26 @@ def system_check(app_dir=None):
     except Exception:
         row("GPU (torch/Marigold)", "warn",
             "torch not installed -- gpu profile will install it "
-            "on first use")
+            "on first use",
+            "nothing to do, or use lite profile to skip it")
 
     ram = _ram_gb()
     if ram:
         row("RAM", "ok" if ram >= 8 else "warn", f"{ram} GB",
             "" if ram >= 8 else "close other apps during "
             "generation")
+    else:
+        row("RAM", "warn", "could not read installed memory",
+            "check your OS system info; 8 GB+ recommended")
 
     target = app_dir or os.getcwd()
     try:
         free = shutil.disk_usage(target).free / 1073741824
         row("Disk free", "ok" if free >= 10 else "warn",
-            f"{free:.1f} GB at {target}",
-            "" if free >= 10 else "models + passes need room; "
-            "free space or move the output folder")
+            f"{free:.1f} GB free on the app drive ({target})",
+            "" if free >= 10 else "models install beside the app "
+            "and passes need room; free space on this drive or "
+            "point the output folder at another one")
     except OSError as exc:
         row("Disk free", "error", str(exc))
 

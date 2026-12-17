@@ -198,6 +198,33 @@ document.querySelectorAll("#nav-items button").forEach((b) =>
 document.querySelectorAll("[data-goto]").forEach((b) =>
   b.addEventListener("click", () => goto(b.dataset.goto)));
 
+
+// Text sitting ON the accent gradient (primary buttons, active nav)
+// was hardcoded white: on the mono theme (accent #f4f1ff) that is
+// 1.11:1 contrast -- invisible -- and neon/sakura/forest/sunset all
+// sat under 2.7:1. Pick ink or white by WCAG relative luminance,
+// judged on the WORSE of the two gradient stops, so any theme or
+// custom accent pair keeps its label readable. Pure + node-tested.
+function _relLuminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+function onAccentColor(accent, accent2) {
+  const stops = [accent, accent2].map(_relLuminance)
+    .filter((v) => v !== null);
+  if (!stops.length) return "#ffffff";
+  const worst = (fg) => Math.min(...stops.map((bg) =>
+    (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)));
+  // ink #0b0b12 luminance ~= 0.0037; white = 1
+  return worst(0.0037) >= worst(1) ? "#0b0b12" : "#ffffff";
+}
+
 const THEME_ACCENTS = {
   midnight: ["#ff2e63", "#08d9d6"], sakura: ["#ff7eb6", "#ffd166"],
   neon: ["#00e5ff", "#ff2e63"], mono: ["#f4f1ff", "#8a8a8a"],
@@ -278,6 +305,10 @@ function applySettings(s, forceKeys) {
   // do nothing in every theme except midnight (no body rule).
   document.body.style.setProperty("--accent", s.accent || "#ff2e63");
   document.body.style.setProperty("--accent2", s.accent2 || "#08d9d6");
+  document.body.style.setProperty("--on-accent",
+    onAccentColor(s.accent || "#ff2e63", s.accent2 || "#08d9d6"));
+  document.body.style.setProperty("--on-accent2",
+    onAccentColor(s.accent2 || "#08d9d6"));
   // Mark the active theme / accent pair so Customize shows state.
   document.querySelectorAll("[data-theme]").forEach((b) => {
     const on = b.dataset.theme === (s.theme || "midnight");
@@ -1514,6 +1545,18 @@ $("open-installer").addEventListener("click", () => {
     });
   }));
 
+// The engine refuses update-apply while any job runs (it would
+// swap the payload under it), so a countdown landing mid-Generate
+// used to click Apply, eat the refusal, and lose the auto-update
+// until the next check interval (up to 30 days). Defer instead:
+// name the running work and retry shortly; Cancel still stops it.
+// Pure helper so tests can run it under node.
+function countdownDeferral(runningJobs) {
+  const kinds = [...new Set((runningJobs || [])
+    .filter((j) => j && j.kind && j.kind !== "update-apply")
+    .map((j) => String(j.kind)))];
+  return kinds.length ? kinds.join(", ") : null;
+}
 function startCountdown(seconds, latest) {
   clearInterval(countdownTimer);
   // A non-finite countdown never reached <= 0: the box sat at
@@ -1522,14 +1565,34 @@ function startCountdown(seconds, latest) {
     ? Math.max(0, Math.min(3600, Math.round(Number(seconds)))) : 60;
   const box = $("update-countdown");
   box.hidden = false; goto("updates");
-  const tick = () => {
-    $("countdown-text").textContent =
-      `AMVFX ${latest} will auto-update in ${left}s — your settings, ` +
-      `custom presets, models and venv are preserved.`;
-    if (left-- <= 0) {
-      clearInterval(countdownTimer); box.hidden = true;
-      $("update-apply").click();
+  let checking = false;
+  const tick = async () => {
+    if (left > 0) {
+      $("countdown-text").textContent =
+        `AMVFX ${latest} will auto-update in ${left}s — your ` +
+        `settings, custom presets, models and venv are preserved.`;
+      left--;
+      return;
     }
+    if (checking) return;
+    checking = true;
+    let defer = null;
+    try {
+      const s = await api("GET", "/api/status");
+      defer = countdownDeferral(s && s.running_jobs);
+    } catch (e) { /* engine unreachable: Apply names the error */ }
+    checking = false;
+    if (box.hidden) return; // cancelled while checking
+    if (defer) {
+      left = 30;
+      $("countdown-text").textContent =
+        `AMVFX ${latest} update waiting — a ${defer} job is ` +
+        `running; it will apply when that finishes (checking ` +
+        `again in 30s), or cancel to skip it.`;
+      return;
+    }
+    clearInterval(countdownTimer); box.hidden = true;
+    $("update-apply").click();
   };
   tick(); countdownTimer = setInterval(tick, 1000);
 }
@@ -1808,6 +1871,20 @@ class Player {
           restarted.catch(() => this.setPlaying(false));
       } else this.setPlaying(false);
     });
+    // A corrupt/missing sequence frame painted a broken-image
+    // icon under a normal frame readout (the video path names its
+    // decode failures; the sequence path said nothing) and
+    // playback kept stepping over it. Name the frame and pause.
+    this.img.addEventListener("error", () => {
+      if (this.mode !== "sequence" || !this.img.getAttribute("src"))
+        return;
+      this.pause();
+      const status = $(this.pre + "-status");
+      if (status) status.textContent =
+        `Preview frame ${this.frame + 1} of ${this.frames.length} ` +
+        "could not load — the file may be missing or corrupt; " +
+        "re-generate the job or pick another folder.";
+    });
     this.video.addEventListener("click", () => this.toggle());
     this.video.addEventListener("error", () => {
       // Ignore errors from clear()/loadVideo() unloading the old
@@ -1888,7 +1965,10 @@ class Player {
     const saneFps = Number(fps);
     this.fpsKnown = isFinite(saneFps) && saneFps > 0 && saneFps <= 240;
     this.fps = this.fpsKnown ? saneFps : 24;
+    // Unload, not just pause+hide: the old clip stayed buffered
+    // (and its audio graph alive) behind the sequence.
     this.video.hidden = true; this.video.pause();
+    this.video.removeAttribute("src"); this.video.load();
     this.overlay.hidden = true; // previous job's relit frame is stale
     this.img.hidden = false;
     $(this.pre + "-empty").hidden = this.frames.length > 0;

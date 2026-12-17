@@ -171,6 +171,15 @@ def test_catalog_licence_truth_and_commercial_classes():
     assert modnet["wired"] is False
     assert modnet["profile"] == "lite"
     assert ml.commercial_use(modnet) == "yes"
+    # Material discovery 2026-12-16: Material Anything's estimator
+    # is Apache-2.0-tagged (HF card + official repo) but built on
+    # SD2.1, so RAIL keeps it restricted; it needs normal +
+    # confidence-mask + prompt inputs, so it stays unwired until
+    # benchmarked against the wired Marigold IID on a user clip.
+    matany = ml.catalog_entry("iid-material-anything")
+    assert matany["repo"] == "xanderhuang/material_estimator"
+    assert matany["wired"] is False
+    assert ml.commercial_use(matany) == "restricted"
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():
@@ -195,6 +204,15 @@ def test_commercial_use_never_reads_silence_or_research_only_as_yes():
     assert ml.commercial_use({"license": "apache-2.0"}) == "yes"
     assert ml.commercial_use(
         {"license": "CreativeML Open RAIL++-M"}) == "restricted"
+    # HF licence-tag spellings + house licences with conditions:
+    # usable commercially, never plain "yes", never "unknown"
+    # (which would hide that the terms have actually been read).
+    for licence in ("openrail++", "cc-by-sa-4.0", "CC BY-SA 4.0",
+                    "nvidia-open-model-license",
+                    "NVIDIA Open Model License",
+                    "Stability AI Community License"):
+        assert ml.commercial_use({"license": licence}) == \
+            "restricted", licence
     stable = ml.catalog_entry("normal-stablenormal")
     assert stable["wired"] is False
     assert ml.commercial_use(stable) == "restricted"

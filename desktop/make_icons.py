@@ -181,6 +181,13 @@ def make_icons():
     fav_png = os.path.join(RENDERER, "favicon.png")
     _save_atomic(draw_icon_small(64), fav_png, format="PNG")
     paths["favicon.png"] = fav_png
+    # apple-touch-icon is specified at 180x180; the pages pointed it
+    # at the 64px favicon, so home-screen/bookmark icons upscaled
+    # mush. Full artwork at 180 (legible, unlike the small mark).
+    touch = os.path.join(RENDERER, "apple-touch-icon.png")
+    _save_atomic(master.resize((180, 180), Image.LANCZOS), touch,
+                 format="PNG")
+    paths["apple-touch-icon.png"] = touch
     # AE CEP panel-tab icons: the simplified small mark (legible at
     # 23px); the same artwork serves light and dark AE UI themes --
     # its dark rounded square reads on both.
@@ -222,7 +229,8 @@ def _icons_complete():
         except OSError:
             return False
     for name, magic in (("favicon.ico", b"\x00\x00\x01\x00"),
-                        ("favicon.png", b"\x89PNG")):
+                        ("favicon.png", b"\x89PNG"),
+                        ("apple-touch-icon.png", b"\x89PNG")):
         path = os.path.join(RENDERER, name)
         try:
             with open(path, "rb") as fh:
@@ -262,6 +270,13 @@ def _icons_complete():
             img.verify()
         with Image.open(os.path.join(RENDERER, "favicon.png")) as img:
             if img.size != (64, 64):
+                return False
+        with Image.open(os.path.join(RENDERER,
+                                     "apple-touch-icon.png")) as img:
+            img.verify()
+        with Image.open(os.path.join(RENDERER,
+                                     "apple-touch-icon.png")) as img:
+            if img.size != (180, 180):
                 return False
         # ICO directory entries are not integrity either: payload
         # corruption keeps the header/directory (and the sizes set)

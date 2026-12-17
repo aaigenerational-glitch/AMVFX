@@ -207,6 +207,29 @@ CATALOG = [
               "Official ZHKKKe/MODNet releases code, models and "
               "demos under Apache-2.0; this repo is the ONNX "
               "export. Verified 2026-12-15."},
+    {"id": "iid-material-anything",
+     "pass": "basecolor+roughness+metallic",
+     "name": "Material Anything estimator (albedo/roughness/metallic/bump)",
+     "repo": "xanderhuang/material_estimator", "profile": "gpu",
+     "license": "Apache-2.0; Stable Diffusion 2.1 base "
+                "CreativeML Open RAIL++-M",
+     "wired": False, "media": "image",
+     "notes": "Triple-head diffusion material estimator "
+              "(CVPR 2025): albedo + roughness + metallic + bump "
+              "per view, the closest Apache-2.0-tagged rival to "
+              "the wired Marigold IID Appearance model. It is "
+              "object/mesh-centric, not footage-native: each view "
+              "also takes a normal map, an illumination-confidence "
+              "mask and a text prompt, and it was trained on "
+              "rendered Objaverse objects (Material3D), so wiring "
+              "needs those inputs synthesised from AMVFX passes "
+              "plus a user-clip benchmark against Marigold IID "
+              "before it can displace it. HF card tags the "
+              "weights Apache-2.0 and the official "
+              "3DTopia/MaterialAnything repo is Apache-2.0; the "
+              "SD2.1 backbone keeps RAIL restrictions, so this "
+              "classifies restricted, not permissive. Repo + "
+              "licence verified 2026-12-16."},
 ]
 
 PROFILE_MODELS = {
@@ -276,8 +299,25 @@ def commercial_use(entry):
         return "non-commercial"
     if "rail" in lic or "cc-by-nd" in squashed \
             or any(marker in squashed for marker in (
-                "gpl", "mpl-", "epl-", "cddl")):
-        # RAIL use restrictions, no-derivatives, copyleft: usable
+                "gpl", "mpl-", "epl-", "cddl",
+                # Share-alike (pure CC-BY-SA; the NC variant is
+                # caught above): commercial, but derivatives must
+                # carry the same licence - the "cc-by-" permissive
+                # marker below used to read it as plain "yes".
+                "cc-by-sa",
+                # NVIDIA Open Model License (Cosmos weights):
+                # commercially usable, but revocable, with
+                # attribution + "Built on NVIDIA Cosmos" duties.
+                # It classified "unknown", which hid that it is
+                # usable-with-conditions rather than unread.
+                "nvidia-open-model",
+                # Stability AI Community License (SVD/SF3D-class
+                # weights): free commercially only under a revenue
+                # cap, enterprise licence above it.
+                "stability-ai-community",
+                "stability-community")):
+        # RAIL use restrictions, no-derivatives, copyleft,
+        # share-alike, house licences with conditions: usable
         # commercially only under conditions worth flagging.
         return "restricted"
     # Word-boundary match for the short names: a substring test
@@ -285,8 +325,9 @@ def commercial_use(entry):
     if re.search(r"(?<![a-z])(mit|bsd|isc|cc0|zlib|unlicense|"
                  r"wtfpl)(?![a-z])", squashed) or any(
             marker in squashed for marker in (
-                "apache", "cc-by-", "public-domain", "boost",
-                "openrail")):
+                "apache", "cc-by-", "public-domain", "boost")):
+        # Note: HF's "openrail++" licence tag never reaches here -
+        # the "rail" check above classifies it restricted first.
         return "yes"
     if squashed in ("cc-by", "cc-by-4.0", "cc-by-3.0"):
         return "yes"

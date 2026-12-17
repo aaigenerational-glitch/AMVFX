@@ -5,6 +5,7 @@
 :root{
   --bg:#0b0b14; --panel:#14142b; --panel2:#1b1b38; --text:#f4f1ff;
   --muted:#a7a3c7; --accent:#ff2e63; --accent2:#08d9d6;
+  --on-accent:#0b0b12; --on-accent2:#0b0b12;
   --radius:16px; --pad:22px; --nav-w:232px;
 }
 body[data-theme="sakura"]{--bg:#1d0f1e;--panel:#2b1630;--panel2:#381c40;--accent:#ff7eb6;--accent2:#ffd166}
@@ -67,7 +68,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
   transition:all .22s cubic-bezier(.2,.9,.3,1.4)}
 #nav-items button:hover{color:var(--text);transform:translateX(4px);background:#ffffff0d}
 #app.nav-horizontal #nav-items button:hover{transform:translateY(-2px)}
-#nav-items button.active{color:#fff;background:linear-gradient(90deg,var(--accent),transparent 160%);
+#nav-items button.active{color:var(--on-accent,#fff);background:linear-gradient(90deg,var(--accent),var(--accent2));
   border-color:#ffffff22;box-shadow:0 8px 22px -10px var(--accent)}
 .nav-foot{margin-top:auto;color:var(--muted);font-size:11px;line-height:1.5}
 #content{flex:1;overflow-y:auto;padding:var(--pad)}
@@ -128,7 +129,7 @@ button{background:#ffffff12;border:1px solid #ffffff26;color:var(--text);
   transition:all .2s}
 button:hover{border-color:var(--accent2);transform:translateY(-1px)}
 button.primary{background:linear-gradient(90deg,var(--accent),var(--accent2));
-  border:none;color:#fff;font-weight:700;box-shadow:0 10px 26px -10px var(--accent)}
+  border:none;color:var(--on-accent,#fff);font-weight:700;box-shadow:0 10px 26px -10px var(--accent)}
 button.big{padding:14px 26px;font-size:16px}
 .hint{color:var(--muted);line-height:1.55}
 .sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
@@ -144,7 +145,7 @@ button.big{padding:14px 26px;font-size:16px}
   border:1px solid var(--accent);border-radius:12px;padding:14px}
 .ext-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .pill{font-size:11px;padding:3px 9px;border-radius:99px;background:#ffffff18;color:var(--muted)}
-.pill.on{background:var(--accent2);color:#04222a;font-weight:700}
+.pill.on{background:var(--accent2);color:var(--on-accent2,#04222a);font-weight:700}
 .pill.warn{background:#ffb84d;color:#2a1a04;font-weight:700}
 .switch{cursor:pointer}
 #update-notes{color:var(--muted);line-height:1.7}

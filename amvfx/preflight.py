@@ -9,7 +9,9 @@ the fix), ``warnings`` ride along into progress + the manifest, and
 ``info`` records what was actually probed (kind, resolution, fps,
 frame count, device providers, ffmpeg/EXR availability, disk space).
 
-It never downloads models and never decodes more than one frame.
+It never downloads models; beyond the one probe frame it decodes
+only the Suggest Settings sample (a few short consecutive windows,
+downscaled to small signatures before storage).
 Missing models are a warning, not an error: the desktop flow installs
 them automatically and the CLI downloads on first use — but a missing
 *dependency* (onnxruntime / huggingface_hub / torch for gpu passes)
@@ -520,25 +522,33 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         out_res = info.get("output_resolution") or [width, height]
         gpu = bool(((info.get("devices") or {}).get("onnx") or {})
                    .get("is_gpu"))
+        # Suggest Settings first (video only -- a still has no
+        # holds to measure): sample consecutive windows, measure
+        # held frames, recommend a profile with the reason named.
+        # The measured hold ratio then feeds the time estimates,
+        # since held frames skip the model stages.
+        info["suggestion"] = None
+        if is_video:
+            try:
+                from . import suggest as suggest_mod
+                info["suggestion"] = suggest_mod.suggest_for_clip(
+                    input_path,
+                    info.get("frames_estimate") or 1,
+                    out_res[0], out_res[1], gpu=gpu)
+            except Exception:
+                info["suggestion"] = None
+        hold_ratio = (info["suggestion"] or {}).get(
+            "hold_ratio") or 0.0
         info["time_estimates"] = {
             name: speed_mod.estimate_seconds(
                 info.get("frames_estimate") or 1,
                 out_res[0], out_res[1], passes, profile=profile,
                 speed_profile=name, alpha_size=alpha_size,
                 depth_size=depth_size,
-                marigold_steps=marigold_steps, gpu=gpu)
+                marigold_steps=marigold_steps, gpu=gpu,
+                hold_ratio=hold_ratio)
             for name in ("ultra", "speed", "balanced", "quality")}
         info["speed_profile"] = speed_profile
-        # Suggest Settings: sample the clip, measure held frames,
-        # recommend a profile with the reason named.
-        try:
-            from . import suggest as suggest_mod
-            info["suggestion"] = suggest_mod.suggest_for_clip(
-                input_path,
-                info.get("frames_estimate") or 1,
-                out_res[0], out_res[1], gpu=gpu)
-        except Exception:
-            info["suggestion"] = None
     except Exception:
         info["time_estimates"] = {}
     if export_exr and not info["exr_available"]:

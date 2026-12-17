@@ -26,6 +26,11 @@ import os
 import re
 import sys
 
+# Version stamp: this file is copied into Resolve's Scripts folder,
+# so a stale copy must be identifiable from its own output. Kept in
+# lockstep with the repo VERSION by tests.
+__version__ = "0.208.0"
+
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
 
@@ -375,8 +380,8 @@ def main(job_dir=None):
     except Exception:
         resolve = None
     if resolve is None:
-        print("AMVFX Resolve (dry-run, Resolve API not available) "
-              f"would import into bin '{bin_name}':")
+        print(f"AMVFX Resolve v{__version__} (dry-run, Resolve API "
+              f"not available) would import into bin '{bin_name}':")
         for name, path, kind, frames in items:
             detail = f"{kind}, {frames} frames" if frames else kind
             print(f"  {name} ({detail}): {path}")
@@ -446,7 +451,8 @@ def main(job_dir=None):
                           f"{name} to {fps:g} fps — set it in Clip "
                           "Attributes > Video Frame Rate.")
     done = imported + len(skipped)
-    print(f"AMVFX Resolve: imported {done}/{len(items)} passes "
+    print(f"AMVFX Resolve v{__version__}: imported "
+          f"{done}/{len(items)} passes "
           f"into bin {bin_name}: "
           + ", ".join(name for name, _p, _k, _f in items)
           + (f" ({len(skipped)} already in bin, skipped: "
