@@ -224,6 +224,9 @@ class _Folder:
     def GetClipList(self):
         return self.clips
 
+    def GetSubFolderList(self):
+        return getattr(self, "subfolders", [])
+
 
 class _Pool:
     def __init__(self, folder):
@@ -231,10 +234,9 @@ class _Pool:
         self.imported_paths = None
 
     def GetRootFolder(self):
-        return _Folder("root")
-
-    def GetSubFolderList(self, _root):
-        return [self.folder]
+        root = _Folder("root")
+        root.subfolders = [self.folder]
+        return root
 
     def AddSubFolder(self, _root, name):
         return _Folder(name)

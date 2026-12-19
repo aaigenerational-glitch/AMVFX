@@ -17,4 +17,6 @@ contextBridge.exposeInMainWorld("amvfx", {
   },
   onUpdateCountdown: (fn) =>
     ipcRenderer.on("update-countdown", (_e, data) => fn(data)),
+  onShowSection: (fn) =>
+    ipcRenderer.on("show-section", (_e, section) => fn(section)),
 });

@@ -74,6 +74,10 @@ def test_update_preserves_user_data_and_removes_stale(tmp_path):
     (src / "amvfx").mkdir()
     (src / "amvfx" / "__init__.py").write_text("")
     (src / "VERSION").write_text("0.30.0\n")
+    for core in ("app.py", "launch_amvfx.py", "requirements.txt"):
+        (src / core).write_text("# core\n")
+    (src / "installer").mkdir()
+    (src / "installer" / "install.py").write_text("# core\n")
     (src / "models.json").write_text(json.dumps(
         {"models": {"depth": {"repo": "new/depth"}}}))
     archive = tmp_path / "update.zip"

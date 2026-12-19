@@ -234,20 +234,53 @@ def _versioned_dirs(base, leaf):
     return out
 
 
+def _blender_env_addons_dir():
+    """Mirror host_extensions.py: BLENDER_USER_SCRIPTS wins over
+    BLENDER_USER_RESOURCES/scripts (Blender manual)."""
+    scripts = os.environ.get("BLENDER_USER_SCRIPTS")
+    if scripts:
+        return os.path.join(scripts, "addons")
+    resources = os.environ.get("BLENDER_USER_RESOURCES")
+    if resources:
+        return os.path.join(resources, "scripts", "addons")
+    return None
+
+
+def _blender_env_extensions_dir():
+    extensions = os.environ.get("BLENDER_USER_EXTENSIONS")
+    if extensions:
+        return extensions
+    resources = os.environ.get("BLENDER_USER_RESOURCES")
+    if resources:
+        return os.path.join(resources, "extensions")
+    return None
+
+
 def detect_blender_addons_dirs():
     override = os.environ.get("AMVFX_BLENDER_ADDONS_DIRS")
     if override:
         return [p for p in override.split(os.pathsep) if p]
+    env_dir = _blender_env_addons_dir()
+    if os.environ.get("BLENDER_USER_RESOURCES"):
+        # RESOURCES replaces the user directory outright.
+        return [env_dir]
     home = os.path.expanduser("~")
     if IS_WIN:
         base = os.path.join(os.environ.get("APPDATA", ""),
                             "Blender Foundation", "Blender")
-        return _versioned_dirs(base, ["scripts", "addons"])
-    if IS_MAC:
-        base = os.path.join(home, "Library", "Application Support", "Blender")
-        return _versioned_dirs(base, ["scripts", "addons"])
-    base = os.path.join(home, ".config", "blender")
-    return _versioned_dirs(base, ["scripts", "addons"])
+    elif IS_MAC:
+        base = os.path.join(home, "Library", "Application Support",
+                            "Blender")
+    else:
+        # Blender honours $XDG_CONFIG_HOME on Linux (manual,
+        # "Blender's Directory Layout"); mirror host_extensions.py.
+        config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            home, ".config")
+        base = os.path.join(config, "blender")
+    dirs = _versioned_dirs(base, ["scripts", "addons"])
+    if env_dir and env_dir not in dirs:
+        dirs.insert(0, env_dir)
+    return dirs
 
 
 def detect_blender_binary():
@@ -333,6 +366,24 @@ def install_app(target, dry):
             "AMVFX installer: the install folder is the installer "
             f"payload folder itself ({PAYLOAD}) -- choose a "
             "different folder; nothing was changed.")
+    if os.path.isdir(target) and not _looks_like_install(target):
+        # Payload names are generic (desktop/, docs/, examples/,
+        # tests/...): installing into a non-AMVFX folder that
+        # already has same-named folders rmtree'd the user's own
+        # files. Refuse, naming the conflicts; an empty/new
+        # folder, a folder with no payload-name conflicts, or an
+        # existing AMVFX install are all fine.
+        conflicts = [item for item in PAYLOAD_ITEMS
+                     if os.path.lexists(os.path.join(target, item))]
+        if conflicts:
+            raise SystemExit(
+                "AMVFX installer: "
+                f"{target} is not an AMVFX install folder and "
+                "already contains "
+                + ", ".join(conflicts)
+                + ", which installing would replace/delete. "
+                "Choose an empty/new folder (or your existing "
+                "AMVFX folder to update it); nothing was changed.")
     if dry:
         return
     os.makedirs(target, exist_ok=True)
@@ -420,9 +471,18 @@ def install_models(target, full, dry):
 
 
 def _blender_version_of_dir(path):
-    """(major, minor) from a .../Blender/<ver>/... user dir, else None."""
-    for part in path.replace("\\", "/").split("/"):
-        bits = part.split(".")
+    """(major, minor) of the <ver> folder in <base>/<ver>/scripts/addons.
+
+    Anchored to the component directly above scripts/addons (the
+    layout in Blender's manual): scanning the whole path for the
+    first dotted-number component misread a dotted username or
+    parent folder (C:/Users/john.2026/.../Blender/4.0/...)
+    as version (2026, 12), sending a legacy install to the
+    extensions layout where that Blender never looks. A path that
+    does not end in scripts/addons has no known version."""
+    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    if len(parts) >= 3 and parts[-2:] == ["scripts", "addons"]:
+        bits = parts[-3].split(".")
         if len(bits) >= 2 and all(b.isdigit() for b in bits[:2]):
             return (int(bits[0]), int(bits[1]))
     return None
@@ -453,20 +513,32 @@ def blender_install_plan(addons_dirs):
         else:
             plan.append((os.path.join(d, "amvfx_blender_export"),
                          "amvfx_blender_export"))
+    # Env-relocated Blender (mirror host_extensions.py): version
+    # is not in the path and the legacy copy alone does not show
+    # on 4.2+/5.x, so also place the Extensions-layout copy.
+    if not os.environ.get("AMVFX_BLENDER_ADDONS_DIRS"):
+        ext = _blender_env_extensions_dir()
+        if ext:
+            dest = os.path.join(ext, "user_default",
+                                "amvfx_blender_export")
+            if dest not in [p[0] for p in plan]:
+                plan.append(
+                    (dest, "bl_ext.user_default.amvfx_blender_export"))
     return plan
 
 
 def install_blender_addon(target, dry):
     dirs = detect_blender_addons_dirs()
+    plan = blender_install_plan(dirs)
     src = os.path.join(PAYLOAD, "Blender Export", "amvfx_blender_export")
-    if not dirs:
+    if not plan:
         log("Blender add-on: no Blender user folders detected - skipped. "
             "In Blender 4.2+/5.x use Edit > Preferences > Add-ons > "
             "Install from Disk with AMVFX_Blender_Extension.zip "
             "(build it: python \"Blender Export/build_zip.py\").")
         return
     modules = []
-    for dst, module in blender_install_plan(dirs):
+    for dst, module in plan:
         log(f"Blender add-on -> {dst}")
         modules.append(module)
         if dry:

@@ -12,6 +12,7 @@
 Zips are gitignored (*.zip, snapshot push is text-only): rebuild here
 after any add-on change. Run: python3 "Blender Export/build_zip.py"
 """
+import os
 import zipfile
 from pathlib import Path
 
@@ -21,28 +22,41 @@ EXT_OUT = HERE / "AMVFX_Blender_Extension.zip"
 LEGACY_OUT = HERE / "AMVFX_Blender_Export.zip"
 
 
+_JUNK_SUFFIXES = (".tmp", ".pyc", ".zip")
+_JUNK_NAMES = {".DS_Store", "Thumbs.db"}
+
+
 def _files():
     return sorted(
         p for p in SRC.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
-        and p.suffix != ".pyc")
+        and p.name not in _JUNK_NAMES
+        and not p.name.endswith(_JUNK_SUFFIXES))
+
+
+def _write_zip(out, entries):
+    """entries: [(path, arcname)]; atomic via a temp sibling so an
+    interrupted build never leaves a half-written, installable-
+    looking zip (Blender's Install from Disk then fails cryptically
+    or, worse, installs a truncated add-on)."""
+    tmp = Path(str(out) + ".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for p, arc in entries:
+            z.write(p, arc)
+    os.replace(tmp, out)
 
 
 def build_extension(out=EXT_OUT):
     files = _files()
     names = [p.relative_to(SRC).as_posix() for p in files]
     assert "blender_manifest.toml" in names and "__init__.py" in names
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in files:
-            z.write(p, p.relative_to(SRC))
+    _write_zip(out, [(p, p.relative_to(SRC)) for p in files])
     return out, names
 
 
 def build_legacy(out=LEGACY_OUT):
     files = _files()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in files:
-            z.write(p, p.relative_to(HERE))
+    _write_zip(out, [(p, p.relative_to(HERE)) for p in files])
     return out, [p.relative_to(HERE).as_posix() for p in files]
 
 

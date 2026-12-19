@@ -990,11 +990,17 @@ def relight_frame(source, passes=None, settings=None,
     metallic = np.clip(metallic * settings.metallic_scale, 0.0, 1.0)
 
     if "specular" in passes:
+        # Stored sRGB-encoded (pipeline encodes linear F0); read
+        # back to linear. Derived below must land in the same
+        # linear space or the same job renders differently with
+        # vs without a specular pass (metal tint was raw sRGB
+        # albedo used as linear: ~2.3x too strong at mid-grey).
         f0 = _srgb_to_linear(_as_rgb(passes["specular"], (h, w), "specular"))
         used.append("specular")
     else:
-        f0 = geometry.specular_f0(albedo_srgb, metallic)
-        derived.append("specular F0=mix(0.04, basecolor, metallic)")
+        f0 = geometry.specular_f0(albedo, metallic)
+        derived.append(
+            "specular F0=mix(0.04, linear basecolor, metallic)")
 
     if "ao" in passes:
         ao = _as_gray(passes["ao"], (h, w), "ao"); used.append("ao")

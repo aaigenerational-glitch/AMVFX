@@ -32,6 +32,9 @@ def _zip(path, version_bytes):
         z.writestr("AMVFX-main/VERSION", version_bytes)
         z.writestr("AMVFX-main/amvfx/__init__.py",
                    "__version__ = '0.0.0'\n")
+        for core in ("app.py", "launch_amvfx.py", "requirements.txt",
+                     "desktop/main.js", "installer/install.py"):
+            z.writestr("AMVFX-main/" + core, "# core\n")
 
 
 def _app(td, version="0.200.0"):

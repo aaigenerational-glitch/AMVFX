@@ -241,6 +241,9 @@ def _update_zip(tmp_path, version="9.9.9"):
         z.writestr("__MACOSX/._junk", "x")
         z.writestr("AMVFX-main/VERSION", version + "\n")
         z.writestr("AMVFX-main/amvfx/__init__.py", "")
+        for core in ("app.py", "launch_amvfx.py", "requirements.txt",
+                     "desktop/main.js", "installer/install.py"):
+            z.writestr("AMVFX-main/" + core, "# core\n")
     path = tmp_path / "update.zip"
     path.write_bytes(buf.getvalue())
     return str(path)
@@ -315,6 +318,7 @@ def test_install_app_removes_dropped_item_and_type_mismatch(
     (payload / "desktop").mkdir()
     target = tmp_path / "target"
     (target / "docs").mkdir(parents=True)
+    (target / "app.py").write_text("# existing install\n")
     (target / "docs" / "old.md").write_text("stale")
     (target / "desktop").write_text("a file where a dir belongs")
     monkeypatch.setattr(inst, "PAYLOAD", str(payload))
@@ -370,7 +374,7 @@ def test_main_single_flight_and_stale_settings():
     assert "if (apiStarting) return apiStarting;" in js
     assert "AMVFX engine is not running" in js
     assert "fresh.auto_update" in js  # re-read before countdown
-    assert "installerWindow.focus()" in js
+    assert "focusWindow(installerWindow)" in js  # restore+focus
     assert "updateScheduleSeq++" in js
 
 

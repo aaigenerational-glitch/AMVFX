@@ -230,6 +230,70 @@ CATALOG = [
               "SD2.1 backbone keeps RAIL restrictions, so this "
               "classifies restricted, not permissive. Repo + "
               "licence verified 2026-12-16."},
+    {"id": "depth-normal-tipsv2", "pass": "depth+normal",
+     "name": "TIPSv2 L/14 DPT (depth+normals, one pass)",
+     "repo": "google/tipsv2-l14-dpt", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Google DPT heads on the frozen TIPSv2 L/14 "
+              "backbone: depth + surface normals (+ ADE20K "
+              "segmentation) in one forward pass, Apache-2.0 "
+              "weights - a permissive rival to the wired "
+              "Depth Anything V2 Small + derived/Marigold "
+              "normals. Caveats before wiring: the depth and "
+              "normal heads were trained on NYU Depth V2 only "
+              "(indoor scenes), so generalisation to AMV/anime "
+              "footage is unproven and needs a user-clip "
+              "benchmark against the incumbents; loading needs "
+              "trust_remote_code; and this repo holds the heads "
+              "only - the google/tipsv2-l14 backbone is loaded "
+              "automatically from its own repo, so Install "
+              "fetches the heads and the first run fetches the "
+              "backbone. A smaller B/14 DPT variant exists. "
+              "Official HF card verified 2026-12-17."},
+    {"id": "depth-normal-basecolor-marigold2",
+     "pass": "depth+normal+basecolor",
+     "name": "Marigold V2 (depth/normals/albedo LoRAs)",
+     "repo": "huawei-bayerlab/marigold-v2-0", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Diffusion-transformer successor to the wired "
+              "Marigold v1.1 models (SIGGRAPH Asia 2026): "
+              "affine-invariant depth, camera-space normals and "
+              "linear albedo checkpoints, all Apache-2.0 - unlike "
+              "the v1.1 RAIL terms. Caveats before wiring: this "
+              "repo holds rank-128 LoRA adapters + fine-tuned VAE "
+              "decoders only (~17 GB), so the 20B "
+              "Qwen/Qwen-Image-Edit-2509 base (also Apache-2.0) "
+              "must be fetched separately and Install alone is "
+              "not a runnable model; inference needs ~17 GB VRAM "
+              "at 1024px (29 GB at 2048px); albedo only, no "
+              "roughness/metallic head, so it cannot replace "
+              "Marigold IID alone; per-frame, no temporal "
+              "consistency. Needs a user-clip benchmark against "
+              "DA2-Small depth / Marigold normals / IID albedo "
+              "before wiring. Official HF card verified "
+              "2026-12-18."},
+    {"id": "pbr-comfy-tatami",
+     "pass": "basecolor+normal+roughness+ao",
+     "name": "Comfy Tatami (texture PBR LoRAs, incl. AO)",
+     "repo": "Comfy-Org/Comfy-Tatami", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False,
+     "media": "image",
+     "notes": "Five Apache-2.0 LoRAs (basecolor, normal, "
+              "height, roughness, ambient occlusion) fine-tuned "
+              "from Marigold V2 on Qwen-Image-Edit-2509 - the "
+              "first catalogued model that predicts a real AO "
+              "map instead of AMVFX's depth-derived "
+              "approximation. Caveats: trained on top-down "
+              "renders of flat materials (Quixel Megascans + "
+              "MatSynth), so it expects a texture image, not "
+              "footage; no metallic map; and the LoRAs need the "
+              "Qwen base plus Marigold V2 conditioning "
+              "embeddings/VAEs, so Install alone is not "
+              "runnable. A texture-mode candidate, unwired until "
+              "benchmarked on a user texture. Official HF card "
+              "verified 2026-12-18."},
 ]
 
 PROFILE_MODELS = {
@@ -295,7 +359,22 @@ def commercial_use(entry):
             # "noncommercial research purposes only" without ever
             # spelling "non-commercial" in its name, so it read
             # as "unknown" instead of non-commercial.
-            "adobe-research", "research-purposes-only")):
+            "adobe-research", "research-purposes-only",
+            # NVIDIA Source Code License (original
+            # DiffusionRenderer / StyleGAN-class weights): its
+            # use limitation is non-commercial research or
+            # evaluation only, again without spelling that in
+            # the licence name, so it read "unknown". Distinct
+            # from the NVIDIA Open Model License below, which
+            # is commercially usable with conditions.
+            "nvidia-source-code",
+            # Qwen Research License Agreement (Qwen-Image-2.1
+            # class weights): non-commercial research/evaluation
+            # only, commercial use needs a separate licence -
+            # the name alone read "unknown". Distinct from the
+            # Apache-2.0 Qwen-Image-Edit-2509 base Marigold V2
+            # and Comfy Tatami build on.
+            "qwen-research")):
         return "non-commercial"
     if "rail" in lic or "cc-by-nd" in squashed \
             or any(marker in squashed for marker in (

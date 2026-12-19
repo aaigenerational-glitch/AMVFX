@@ -194,24 +194,26 @@ def test_main_dry_run_and_missing_folder(davinci, tmp_path, capsys):
 class _Folder:
     def __init__(self, name):
         self._name = name
+        self.subfolders = []
 
     def GetName(self):
         return self._name
+
+    def GetSubFolderList(self):
+        return self.subfolders
 
 
 class _Pool:
     def __init__(self, existing=(), import_count=None):
         self.root = _Folder("root")
         self.existing = [_Folder(n) for n in existing]
+        self.root.subfolders = self.existing
         self.import_count = import_count
         self.current = None
         self.added = []
 
     def GetRootFolder(self):
         return self.root
-
-    def GetSubFolderList(self, _root):
-        return self.existing
 
     def AddSubFolder(self, _root, name):
         self.added.append(name)

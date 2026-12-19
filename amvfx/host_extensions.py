@@ -50,10 +50,48 @@ def _versioned_dirs(base, leaf):
     return out
 
 
+def _blender_env_addons_dir():
+    """Legacy addons dir from Blender's own env overrides, or None.
+
+    BLENDER_USER_RESOURCES replaces the whole user directory and
+    BLENDER_USER_SCRIPTS overrides just the scripts folder inside
+    it (Blender manual, command-line arguments / directory
+    layout); the finer BLENDER_USER_* variables win over
+    RESOURCES. A user who relocated Blender this way (portable /
+    studio / dev setups) previously read as "no Blender
+    detected" and the add-on never synced to the folder Blender
+    actually reads. The version is not in these paths, so
+    blender_install_plan() also emits the Extensions-layout copy
+    (see _blender_env_extensions_dir)."""
+    scripts = os.environ.get("BLENDER_USER_SCRIPTS")
+    if scripts:
+        return os.path.join(scripts, "addons")
+    resources = os.environ.get("BLENDER_USER_RESOURCES")
+    if resources:
+        return os.path.join(resources, "scripts", "addons")
+    return None
+
+
+def _blender_env_extensions_dir():
+    """Extensions dir from Blender's env overrides, or None."""
+    extensions = os.environ.get("BLENDER_USER_EXTENSIONS")
+    if extensions:
+        return extensions
+    resources = os.environ.get("BLENDER_USER_RESOURCES")
+    if resources:
+        return os.path.join(resources, "extensions")
+    return None
+
+
 def detect_blender_addons_dirs():
     override = os.environ.get("AMVFX_BLENDER_ADDONS_DIRS")
     if override:
         return [p for p in override.split(os.pathsep) if p]
+    env_dir = _blender_env_addons_dir()
+    if os.environ.get("BLENDER_USER_RESOURCES"):
+        # RESOURCES replaces the user directory outright: the
+        # default versioned folders are not read by that Blender.
+        return [env_dir]
     home = os.path.expanduser("~")
     if IS_WIN:
         base = os.path.join(os.environ.get("APPDATA", ""),
@@ -62,8 +100,19 @@ def detect_blender_addons_dirs():
         base = os.path.join(home, "Library", "Application Support",
                             "Blender")
     else:
-        base = os.path.join(home, ".config", "blender")
-    return _versioned_dirs(base, ["scripts", "addons"])
+        # Blender honours $XDG_CONFIG_HOME on Linux (manual,
+        # "Blender's Directory Layout"); ignoring it meant a user
+        # with a relocated config home got "no Blender detected"
+        # and the add-on silently never synced.
+        config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            home, ".config")
+        base = os.path.join(config, "blender")
+    dirs = _versioned_dirs(base, ["scripts", "addons"])
+    if env_dir and env_dir not in dirs:
+        # BLENDER_USER_SCRIPTS alone: legacy addons move, but the
+        # default Extensions folders are still read, so keep both.
+        dirs.insert(0, env_dir)
+    return dirs
 
 
 def detect_ae_panel_dirs():
@@ -140,8 +189,18 @@ def detect_resolve_scripts_dir():
 
 
 def _blender_version_of_dir(path):
-    for part in path.replace("\\", "/").split("/"):
-        bits = part.split(".")
+    """(major, minor) of the <ver> folder in <base>/<ver>/scripts/addons.
+
+    Anchored to the component directly above scripts/addons (the
+    layout in Blender's manual): scanning the whole path for the
+    first dotted-number component misread a dotted username or
+    parent folder (C:/Users/john.2026/.../Blender/4.0/...)
+    as version (2026, 12), sending a legacy install to the
+    extensions layout where that Blender never looks. A path that
+    does not end in scripts/addons has no known version."""
+    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    if len(parts) >= 3 and parts[-2:] == ["scripts", "addons"]:
+        bits = parts[-3].split(".")
         if len(bits) >= 2 and all(b.isdigit() for b in bits[:2]):
             return (int(bits[0]), int(bits[1]))
     return None
@@ -163,6 +222,20 @@ def blender_install_plan(addons_dirs):
         else:
             plan.append((os.path.join(d, "amvfx_blender_export"),
                          "amvfx_blender_export"))
+    # Env-relocated Blender: the version is not in the path, and
+    # the legacy copy alone does not show on 4.2+/5.x (John,
+    # 2026-12-10), so also place the Extensions-layout copy where
+    # BLENDER_USER_EXTENSIONS / BLENDER_USER_RESOURCES point.
+    # Both copies are kept current by sync; whichever layout the
+    # running Blender reads is the one that appears.
+    if not os.environ.get("AMVFX_BLENDER_ADDONS_DIRS"):
+        ext = _blender_env_extensions_dir()
+        if ext:
+            dest = os.path.join(ext, "user_default",
+                                "amvfx_blender_export")
+            if dest not in [p[0] for p in plan]:
+                plan.append(
+                    (dest, "bl_ext.user_default.amvfx_blender_export"))
     return plan
 
 

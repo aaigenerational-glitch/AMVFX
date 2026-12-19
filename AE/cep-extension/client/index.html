@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>AMVFX</title>
+<link rel="icon" type="image/png" href="../images/IconDark.png">
+<meta name="theme-color" content="#0b0b14">
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -30,21 +32,21 @@
 
   <!-- GENERATE -->
   <section id="tab-generate" class="tab active">
-    <label>AMVFX install folder</label>
+    <label for="amvfxDir">AMVFX install folder</label>
     <div class="row"><input type="text" id="amvfxDir" spellcheck="false">
       <button class="ghost slim" id="pickDir">Browse…</button></div>
     <div class="row">
-      <div><label>Python (blank = auto: venv → py/python)</label>
+      <div><label for="py">Python (blank = auto: venv → py/python)</label>
         <input type="text" id="py" placeholder="auto" spellcheck="false"></div>
-      <div><label>Profile</label>
+      <div><label for="profile">Profile</label>
         <select id="profile"><option selected>gpu</option><option>lite</option></select></div>
     </div>
-    <label>Source clip / image</label>
+    <label for="src">Source clip / image</label>
     <div class="row"><input type="text" id="src" placeholder="Pick a clip…" spellcheck="false">
       <button class="ghost slim" id="pickSrc">Browse…</button></div>
     <button id="sel" class="ghost">Use selected timeline clip</button>
     <div id="srcPreview" class="previewBox hidden"></div>
-    <div class="row"><div><label>Speed vs quality</label>
+    <div class="row"><div><label for="speedProfile">Speed vs quality</label>
       <select id="speedProfile">
         <option value="ultra">Ultra Fast</option>
         <option value="speed">Speed</option>
@@ -62,7 +64,7 @@
   <section id="tab-import" class="tab">
     <p class="hint">Pick the folder that contains the generated passes
       (source/ alpha/ depth/ normal/ … or per-pass .mp4 files).</p>
-    <label>Passes folder</label>
+    <label for="jobDir">Passes folder</label>
     <div class="row"><input type="text" id="jobDir" placeholder="…_amvfx folder" spellcheck="false">
       <button class="ghost slim" id="pickJob">Browse…</button></div>
     <div id="passList" class="passList"></div>
@@ -87,13 +89,13 @@
       <div id="handles"></div>
     </div>
     <div class="row center">
-      <button class="ghost slim" id="framePrev">‹</button>
-      <input type="range" id="frameScrub" min="0" max="0" value="0" class="grow">
-      <button class="ghost slim" id="frameNext">›</button>
+      <button class="ghost slim" id="framePrev" aria-label="Previous frame">‹</button>
+      <input type="range" id="frameScrub" min="0" max="0" value="0" class="grow" aria-label="Preview frame">
+      <button class="ghost slim" id="frameNext" aria-label="Next frame">›</button>
       <span id="frameLabel" class="pill">frame –</span>
     </div>
     <div class="row">
-      <div><label>Preset (previews on your clip)</label>
+      <div><label for="relPreset">Preset (previews on your clip)</label>
         <select id="relPreset">
           <option value="">Custom (sliders below)</option>
           <option value="studio_anime">Studio Anime</option>
@@ -103,7 +105,7 @@
           <option value="horror_red">Horror Red</option>
           <option value="golden_hour">Golden Hour</option>
         </select></div>
-      <div><label>Style</label>
+      <div><label for="relStyle">Style</label>
         <select id="relStyle"><option value="anime">Anime</option>
         <option value="realistic">Realistic</option></select></div>
     </div>
@@ -133,10 +135,10 @@
       background plate — auto contact/cast shadow behind and under them,
       rim light auto-matched to the plate. The composite is imported
       into After Effects.</p>
-    <label>Character cut-out (RGBA)</label>
+    <label for="stageChar">Character cut-out (RGBA)</label>
     <div class="row"><input type="text" id="stageChar" placeholder="Pick a character…" spellcheck="false">
       <button class="ghost slim" id="pickStageChar">Browse…</button></div>
-    <label>Background plate</label>
+    <label for="stagePlate">Background plate</label>
     <div class="row"><input type="text" id="stagePlate" placeholder="Pick a plate…" spellcheck="false">
       <button class="ghost slim" id="pickStagePlate">Browse…</button></div>
     <div class="sliders">
@@ -153,7 +155,7 @@
       <label>Rim strength % <span id="stageRimVal">80</span>
         <input type="range" id="stageRim" min="0" max="200" value="80"></label>
     </div>
-    <label>Finishing look</label>
+    <label for="stageLook">Finishing look</label>
     <select id="stageLook">
       <option value="">None</option>
       <option>Neutral</option><option>Anime Pop</option>
@@ -234,17 +236,17 @@
     <label>Accent</label>
     <div id="accents" class="swatches"></div>
     <div class="row">
-      <div><label>Theme</label>
+      <div><label for="theme">Theme</label>
         <select id="theme"><option value="midnight">Midnight</option>
         <option value="sakura">Sakura</option><option value="neon">Neon City</option>
         <option value="mono">Mono Ink</option>
         <option value="sunset">Sunset Gel</option>
         <option value="forest">Forest Stage</option></select></div>
-      <div><label>Density</label>
+      <div><label for="density">Density</label>
         <select id="density"><option value="cozy">Cozy</option>
         <option value="compact">Compact</option></select></div>
     </div>
-    <label>Panel background (loopable clip or image)</label>
+    <label for="bgPath">Panel background (loopable clip or image)</label>
     <div class="row"><input type="text" id="bgPath" placeholder="None" spellcheck="false">
       <button class="ghost slim" id="pickBg">Browse…</button>
       <button class="ghost slim" id="clearBg">Clear</button></div>

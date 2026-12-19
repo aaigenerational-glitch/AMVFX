@@ -943,9 +943,19 @@ def generate(frames, profile: str = "lite", passes=None,
             if "metallic" in passes:
                 d["metallic"] = intrinsics[i]["metallic"]
             if "specular" in passes:
-                d["specular"] = geometry.specular_f0(intrinsics[i]["albedo"],
-                                                      intrinsics[i]["metallic"])
-                provenance["specular"] = "derived: PBR F0 = mix(0.04, basecolor, metallic)"
+                # F0 is linear; the pass file stores it sRGB-encoded
+                # (like basecolor) and relight linearizes on read.
+                # Mixing in sRGB space stored dielectric 0.04 raw,
+                # which linearized to 0.003 -- a job WITH this pass
+                # rendered ~13x weaker specular than the same job
+                # deriving F0 in relight.
+                d["specular"] = geometry.linear_to_srgb(
+                    geometry.specular_f0(
+                        geometry.srgb_to_linear(intrinsics[i]["albedo"]),
+                        intrinsics[i]["metallic"]))
+                provenance["specular"] = (
+                    "derived: PBR F0 = mix(0.04, linear basecolor, "
+                    "metallic), stored sRGB-encoded")
         if "normal" in passes:
             if normals_model is not None:
                 d["normal"] = normals_model[i]

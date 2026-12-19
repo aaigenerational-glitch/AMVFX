@@ -44,6 +44,10 @@ def _fixture(tmp):
     _write(os.path.join(src, "amvfx", "newtool.py"), "# new\n")
     _write(os.path.join(src, "AE", "panel.jsx"), "// new AE\n")
     _write(os.path.join(src, "blender", "addon.py"), "# new blender\n")
+    _write(os.path.join(src, "amvfx", "__init__.py"), "")
+    for core in ("launch_amvfx.py", "requirements.txt",
+                 "desktop/main.js", "installer/install.py"):
+        _write(os.path.join(src, core), "# core\n")
     zpath = os.path.join(tmp, "update.zip")
     with zipfile.ZipFile(zpath, "w") as z:
         for root, _dirs, files in os.walk(os.path.join(tmp, "src")):

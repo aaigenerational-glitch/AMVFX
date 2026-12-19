@@ -53,7 +53,8 @@ def test_host_import_is_manifest_driven():
 
 def test_host_relit_accepts_video_mode():
     assert '"/relit.mp4"' in HOST
-    assert "No relit/ sequence or relit.mp4" in HOST
+    assert "relight_settings.json" in HOST
+    assert "declaredName" in HOST
     assert '"/relit.mp4"' in PANEL
 
 

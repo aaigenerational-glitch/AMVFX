@@ -89,10 +89,29 @@ def ao_from_depth(depth: np.ndarray, radius: int = 9, power: float = 1.0) -> np.
     return ao.astype(np.float32)
 
 
+def srgb_to_linear(a):
+    """sRGB-encoded [0,1] -> linear-light [0,1] (exact sRGB EOTF)."""
+    a = np.clip(np.asarray(a, np.float32), 0.0, 1.0)
+    return np.where(a <= 0.04045, a / 12.92,
+                    ((a + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def linear_to_srgb(a):
+    """Linear-light [0,1] -> sRGB-encoded [0,1] (exact inverse)."""
+    a = np.clip(np.asarray(a, np.float32), 0.0, None)
+    return np.where(a <= 0.0031308, a * 12.92,
+                    1.055 * a ** (1.0 / 2.4) - 0.055).astype(np.float32)
+
+
 def specular_f0(basecolor: np.ndarray, metallic: np.ndarray) -> np.ndarray:
     """Specular reflectance at normal incidence (F0), per PBR convention.
 
-    basecolor: (H,W,3) float [0,1] sRGB-ish albedo
+    basecolor: (H,W,3) float [0,1] albedo in the SAME space the
+    result is used in -- F0 is a linear physical quantity, so pass
+    linear albedo for a linear F0 (mixing in sRGB space then
+    linearizing crushes the dielectric 0.04 to 0.003, ~13x too
+    weak; that inconsistency made a job render differently with
+    vs without its specular pass).
     metallic:  (H,W) float [0,1]
     Returns (H,W,3) float [0,1]: 0.04 grey for dielectrics, tinted by the
     base colour for metals.

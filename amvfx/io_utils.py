@@ -537,7 +537,8 @@ def probe_video_fidelity(path: str) -> dict:
             if ffmpeg:
                 cand = os.path.join(os.path.dirname(ffmpeg),
                                     "ffprobe")
-                exe = cand if os.path.isfile(cand) else None
+                exe = cand if os.path.isfile(cand) \
+                    and os.access(cand, os.X_OK) else None
         except Exception:
             exe = None
     if not exe or not os.path.isfile(str(path)):
@@ -623,10 +624,14 @@ def _run_ffmpeg(cmd, out_path) -> bool:
     cmd = [exe] + list(cmd[1:])
     try:
         r = subprocess.run(cmd, capture_output=True, text=True)
-    except FileNotFoundError:
-        _last_encode_error = ("ffmpeg could not be launched — "
-                              "choose Image sequence output (no "
-                              "ffmpeg needed) or repair the install")
+    except OSError as exc:
+        # FileNotFoundError, PermissionError (exec bit lost
+        # unzipping), OSError exec-format: all are "ffmpeg could
+        # not be launched", never a raw crash out of encode.
+        _last_encode_error = (
+            f"ffmpeg could not be launched ({exc.strerror or exc})"
+            " — choose Image sequence output (no ffmpeg needed) "
+            "or repair the install")
         return False
     if r.returncode == 0 and os.path.exists(out_path) \
             and os.path.getsize(out_path) > 0:
@@ -664,6 +669,24 @@ def video_resolution(width, height, codec):
     return [w, h]
 
 
+# Colour tagging: the output options (-color_primaries/-color_trc)
+# alone do NOT reach the file -- ffprobe showed primaries/transfer
+# "unknown" on every codec while matrix+range landed (verified
+# 2026-12-17), so AE/Resolve colour management had to guess. The
+# encoder takes colour properties from the frames, so the filter
+# chain must stamp them: scale converts RGB->YUV with the BT.709
+# matrix/limited range we claim, setparams writes primaries/
+# transfer/matrix/range onto the frames. Output options stay as
+# belt-and-braces for containers that read them. Pixels are the
+# same BT.709 limited-range values as before; only the tags land.
+_COLOUR_FILTER = (
+    "scale=out_color_matrix=bt709:out_range=tv,"
+    "setparams=color_primaries=bt709:color_trc=bt709:"
+    "colorspace=bt709:range=tv")
+_COLOUR_TAGS = ["-color_primaries", "bt709", "-color_trc", "bt709",
+                "-colorspace", "bt709", "-color_range", "tv"]
+
+
 def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
     """Encode a frame_%04d.png sequence to an H.264 MP4 via ffmpeg."""
     if not np.isfinite(fps) or fps <= 0:
@@ -671,8 +694,9 @@ def encode_mp4(png_dir: str, out_path: str, fps: float) -> bool:
     _ensure_parent(out_path)
     cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
            os.path.join(png_dir, "frame_%04d.png"),
-           "-vf", _EVEN_PAD,
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", out_path]
+           "-vf", _EVEN_PAD + "," + _COLOUR_FILTER,
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"]
+    cmd += _COLOUR_TAGS + [out_path]
     return _run_ffmpeg(cmd, out_path)
 
 
@@ -763,20 +787,23 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
            os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
            "-c:v", VIDEO_CODECS[codec]]
     if codec == "prores":
-        cmd += ["-profile:v", "3", "-pix_fmt", "yuv422p10le"]
+        cmd += ["-vf", _COLOUR_FILTER,
+                "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
     elif codec == "vp9":
         # x264 preset names map to VP9 speed: faster preset =
         # higher cpu-used + realtime deadline.
         cpu_used = {"ultrafast": 8, "superfast": 6, "veryfast": 5,
                     "faster": 4, "fast": 3, "medium": 2, "slow": 1,
                     "slower": 0, "veryslow": 0}.get(preset, 2)
-        cmd += ["-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0",
+        cmd += ["-vf", _COLOUR_FILTER,
+                "-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0",
                 "-deadline", "realtime" if cpu_used >= 5 else "good",
                 "-cpu-used", str(cpu_used)]
     else:
         # h264/h265 yuv420p needs even dimensions (see _EVEN_PAD);
         # x265 also needs >=16px per side.
-        cmd += ["-vf", _X265_PAD if codec == "h265" else _EVEN_PAD,
+        cmd += ["-vf", (_X265_PAD if codec == "h265" else _EVEN_PAD)
+                + "," + _COLOUR_FILTER,
                 "-pix_fmt", "yuv420p",
                 "-crf", str(crf), "-preset", preset]
         if container in ("mp4", "mov"):
@@ -787,7 +814,8 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     # Tag the colour space we actually write (sRGB/BT.709 primaries,
     # limited range yuv) instead of leaving hosts to guess -- an
     # untagged pass movie gets interpreted differently per host.
-    cmd += ["-color_primaries", "bt709", "-color_trc", "bt709",
-            "-colorspace", "bt709", "-color_range", "tv"]
+    # The filter chain above stamps the frames (that is what lands
+    # in the file); these output options are the second belt.
+    cmd += _COLOUR_TAGS
     cmd.append(out_path)
     return _run_ffmpeg(cmd, out_path)

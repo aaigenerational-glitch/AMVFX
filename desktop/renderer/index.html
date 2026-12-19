@@ -108,7 +108,7 @@
     <section id="section-generate" class="section">
       <h2>Generate Passes</h2>
       <div class="panel">
-        <label>Clip or image</label>
+        <label for="gen-input">Clip or image</label>
         <div class="row"><input id="gen-input" placeholder="/path/to/clip.mp4">
           <button id="gen-pick">Browse…</button></div>
 
@@ -135,15 +135,15 @@
             <button id="gen-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
-        <label>Profile</label>
+        <label for="gen-profile">Profile</label>
         <select id="gen-profile"><option value="lite">Lite (ONNX depth/alpha)</option>
           <option value="gpu">GPU quality (Marigold + 1024 alpha)</option></select>
-        <label>Device</label>
+        <label for="gen-device">Device</label>
         <select id="gen-device">
           <option value="auto">Auto (GPU when available, else CPU)</option>
           <option value="gpu">GPU (fall back to CPU with reason shown)</option>
           <option value="cpu">CPU only</option></select>
-        <label>Speed vs quality</label>
+        <label for="gen-speed-profile">Speed vs quality</label>
         <select id="gen-speed-profile">
           <option value="ultra">Ultra Fast (alpha 512, depth 196, Marigold 1 step, duplicate-frame reuse, 1280px cap, ultrafast encode)</option>
           <option value="speed">Speed (alpha 512, depth 256, Marigold 2 steps, fast encode)</option>
@@ -192,7 +192,7 @@
           clip or capping width is the fastest way to a quicker
           generate.</p>
 
-        <label>Output module (one primary output)</label>
+        <label for="gen-output-mode">Output module (one primary output)</label>
         <select id="gen-output-mode">
           <option value="sequence">Image sequence (per pass)</option>
           <option value="video">Video (per pass, video input only)</option>
@@ -256,7 +256,7 @@
     <section id="section-relight" class="section">
       <h2>Anime Relight</h2>
       <div class="panel">
-        <label>Job folder (generated passes)</label>
+        <label for="rel-job">Job folder (generated passes)</label>
         <div class="row"><input id="rel-job" placeholder="/path/to/clip_amvfx">
           <button id="rel-pick">Browse…</button>
           <button id="rel-previews-btn">Preset previews on my clip</button></div>
@@ -328,7 +328,7 @@
             <option value="video">Video only (relit.&lt;container&gt;)</option>
           </select></label>
           <button class="primary big" id="rel-render">Render relit clip</button>
-          <input id="rel-custom-name" placeholder="Save as custom preset…">
+          <input id="rel-custom-name" aria-label="Custom preset name" placeholder="Save as custom preset…">
           <button id="rel-save-custom">Save preset</button>
         </div>
         <div class="sliders">
@@ -366,12 +366,12 @@
         <p class="hint">Place an alpha-isolated character on your background
           plate — auto shadow behind/under them, rim light matched to the
           plate. Aspect is preserved; scale is character height vs plate.</p>
-        <label>Character (RGBA cut-out, or a generated job folder —
+        <label for="stage-char">Character (RGBA cut-out, or a generated job folder —
           its source/alpha/depth passes are used)</label>
         <div class="row"><input id="stage-char" placeholder="/path/to/character.png or job folder">
           <button id="stage-char-pick">Browse…</button>
           <button id="stage-char-job">Use Relight job</button></div>
-        <label>Background plate (image, or a job folder)</label>
+        <label for="stage-plate">Background plate (image, or a job folder)</label>
         <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png or job folder">
           <button id="stage-plate-pick">Browse…</button></div>
         <div class="row"><label>Job frame <input type="number"
@@ -405,7 +405,7 @@
         <p class="hint">Film-strip previews render every look on your own
           image. Click one to apply it full-size and export a shareable
           .cube LUT. Custom looks are saved forever, across updates.</p>
-        <label>Your image (or a generated job folder)</label>
+        <label for="looks-image">Your image (or a generated job folder)</label>
         <div class="row"><input id="looks-image" placeholder="/path/to/frame.png or job folder">
           <button id="looks-pick">Browse…</button>
           <button id="looks-job">Use Relight job</button>
@@ -416,12 +416,12 @@
         <div id="looks-strip" class="thumb-grid"></div>
         <h3>Make your own look</h3>
         <div class="sliders" id="look-sliders"></div>
-        <div class="row"><input id="look-name" placeholder="My look name">
+        <div class="row"><input id="look-name" aria-label="Custom look name" placeholder="My look name">
           <button id="look-save">Save custom look</button>
           <button id="look-export">Export look file</button>
           <button id="look-delete">Delete custom look</button>
           <button id="look-import">Import look file…</button>
-          <input type="file" id="look-import-file" accept=".json,application/json" hidden></div>
+          <input type="file" id="look-import-file" aria-label="Import look file" accept=".json,application/json" hidden></div>
       </div>
     </section>
 
@@ -433,7 +433,7 @@
       <div id="preset-list" class="cards"></div>
       <h3>Your custom presets</h3>
       <div class="row"><button id="preset-import">Import preset file…</button>
-        <input type="file" id="preset-import-file" accept=".json,application/json" hidden>
+        <input type="file" id="preset-import-file" aria-label="Import preset file" accept=".json,application/json" hidden>
         <span class="hint" id="preset-status"></span></div>
       <div id="custom-preset-list" class="cards"></div>
     </section>
@@ -446,7 +446,7 @@
         <button class="primary" id="models-install-lite">Install Lite models</button>
         <button id="models-install-gpu">Install GPU models + deps</button>
         <button id="models-refresh">Refresh</button>
-        <input id="models-filter" placeholder="Filter models (pass, licence, repo…)">
+        <input id="models-filter" aria-label="Filter models" placeholder="Filter models (pass, licence, repo…)">
       </div>
       <div class="progress" id="models-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
@@ -455,14 +455,14 @@
       <div id="model-list" class="cards"></div>
       <h3>Online discovery (Hugging Face)</h3>
       <div class="row">
-        <select id="discover-pass">
+        <select id="discover-pass" aria-label="Discovery pass type">
           <option value="depth">Depth</option><option value="normal">Normals</option>
           <option value="alpha">Alpha / cutout</option>
           <option value="basecolor">Base color / diffuse</option>
           <option value="roughness">Roughness / metallic / specular</option>
           <option value="ao">AO</option>
         </select>
-        <input id="discover-q" placeholder="…or search any model">
+        <input id="discover-q" aria-label="Search any model" placeholder="…or search any model">
         <button class="primary" id="discover-run">Search online</button>
       </div>
       <div id="discover-list" class="cards"></div>
@@ -540,10 +540,10 @@
         </div>
         <label>Accent presets</label>
         <div class="row" id="accent-row">
-          <button class="swatch" data-accent="#ff2e63" data-accent2="#08d9d6" title="Gel pink / cyan" style="background:linear-gradient(90deg,#ff2e63,#08d9d6)"></button>
-          <button class="swatch" data-accent="#7b2ff7" data-accent2="#ffd166" title="Violet / gold" style="background:linear-gradient(90deg,#7b2ff7,#ffd166)"></button>
-          <button class="swatch" data-accent="#00e5ff" data-accent2="#2ee66b" title="Cyan / green" style="background:linear-gradient(90deg,#00e5ff,#2ee66b)"></button>
-          <button class="swatch" data-accent="#ff7eb6" data-accent2="#7b2ff7" title="Sakura / violet" style="background:linear-gradient(90deg,#ff7eb6,#7b2ff7)"></button>
+          <button class="swatch" data-accent="#ff2e63" data-accent2="#08d9d6" title="Gel pink / cyan" aria-label="Accent Gel pink / cyan" style="background:linear-gradient(90deg,#ff2e63,#08d9d6)"></button>
+          <button class="swatch" data-accent="#7b2ff7" data-accent2="#ffd166" title="Violet / gold" aria-label="Accent Violet / gold" style="background:linear-gradient(90deg,#7b2ff7,#ffd166)"></button>
+          <button class="swatch" data-accent="#00e5ff" data-accent2="#2ee66b" title="Cyan / green" aria-label="Accent Cyan / green" style="background:linear-gradient(90deg,#00e5ff,#2ee66b)"></button>
+          <button class="swatch" data-accent="#ff7eb6" data-accent2="#7b2ff7" title="Sakura / violet" aria-label="Accent Sakura / violet" style="background:linear-gradient(90deg,#ff7eb6,#7b2ff7)"></button>
         </div>
         <label>Accent <input type="color" id="set-accent" value="#ff2e63"></label>
         <label>Second accent <input type="color" id="set-accent2" value="#08d9d6"></label>
@@ -565,7 +565,7 @@
             <option value="full">Full motion</option>
             <option value="reduced">Reduced motion</option>
           </select></label>
-        <label>Your hero media (anime edit clip / GIF, optional)</label>
+        <label for="set-hero">Your hero media (anime edit clip / GIF, optional)</label>
         <div class="row"><input id="set-hero" placeholder="/path/to/your-edit.mp4">
           <button id="set-hero-pick">Browse…</button></div>
         <p class="hint">Bring your own edit as the home hero loop
@@ -577,7 +577,7 @@
         <div class="row">
           <button id="set-export">Export settings + presets</button>
           <button id="set-import">Import…</button>
-          <input type="file" id="set-import-file" accept=".json,application/json" hidden>
+          <input type="file" id="set-import-file" aria-label="Import settings file" accept=".json,application/json" hidden>
         </div>
         <p class="hint">Export downloads one JSON with your settings and
           custom presets — import it on another machine or after a reinstall.

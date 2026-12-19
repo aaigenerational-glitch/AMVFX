@@ -314,6 +314,22 @@ def _path(name):
     return os.path.join(user_dir(), name)
 
 
+def _load_json_file(path):
+    """Parse a user JSON file from raw bytes.
+
+    json.loads(bytes) auto-detects UTF-8/16/32 (BOM or null-byte
+    pattern), so a settings.json re-saved by Windows Notepad as
+    "Unicode" (UTF-16) still loads. Text-mode json.load used the
+    locale/UTF-8 encoding, failed on UTF-16, and reported the file
+    corrupt -- while _existing_raw_settings parsed the same bytes
+    fine, so no .bak was made and the next save destroyed the
+    user's real settings. Every user-data loader goes through
+    here so "corrupt" means the same thing on read and on save.
+    """
+    with open(path, "rb") as f:
+        return json.loads(f.read())
+
+
 def _existing_raw_settings(path):
     """Raw settings dict currently on disk, or None.
 
@@ -354,8 +370,7 @@ def load_settings_with_warnings():
     silently generating with different settings than the file said.
     """
     try:
-        with open(_path("settings.json")) as f:
-            data = json.load(f)
+        data = _load_json_file(_path("settings.json"))
     except FileNotFoundError:
         return dict(DEFAULT_SETTINGS), []
     except Exception:
@@ -425,7 +440,29 @@ def import_user_data(data):
     same name are overwritten by the imported ones."""
     if not isinstance(data, dict):
         raise ValueError("import data must be an object")
-    settings = save_settings(data.get("settings") or {})
+    # Wrong-file guard: a single-preset/look export picked in the
+    # settings-import dialog carries its own marker and a relight
+    # "settings" object -- importing it here used to reset every
+    # app preference to defaults while reporting success. And a
+    # backup with no settings section (presets-only) must leave
+    # current preferences alone, not wipe them via save({}).
+    if "amvfx_preset" in data or "amvfx_look" in data:
+        raise ValueError(
+            "that is a single preset/look file, not an AMVFX "
+            "settings export -- import it from the preset/look "
+            "import button instead; nothing was changed")
+    sections = [k for k in ("settings", "custom_presets",
+                            "custom_looks") if k in data]
+    if not sections and data.get("amvfx_export") != 1:
+        raise ValueError(
+            "not an AMVFX settings export (no settings, custom "
+            "presets or custom looks in it); nothing was changed")
+    if "settings" in data and not isinstance(data["settings"], dict):
+        raise ValueError(
+            "export file settings must be an object; "
+            "nothing was changed")
+    settings = (save_settings(data["settings"])
+                if "settings" in data else load_settings())
     incoming = data.get("custom_presets")
     presets = load_custom_presets()
     if isinstance(incoming, dict):
@@ -569,8 +606,8 @@ def _write_custom_presets(presets):
 
 def load_custom_presets():
     try:
-        with open(_path("custom_presets.json")) as f:
-            return _presets_from_data(json.load(f))
+        return _presets_from_data(
+            _load_json_file(_path("custom_presets.json")))
     except Exception:
         return {}
 
@@ -758,8 +795,8 @@ def _looks_from_data(data):
 
 def load_custom_looks():
     try:
-        with open(_path("custom_looks.json")) as f:
-            return _looks_from_data(json.load(f))
+        return _looks_from_data(
+            _load_json_file(_path("custom_looks.json")))
     except Exception:
         return {}
 
@@ -972,16 +1009,27 @@ def list_extensions(app_dir=None):
             if not fn.endswith(".json"):
                 continue
             try:
-                with open(os.path.join(ext_dir, fn)) as f:
-                    manifest = json.load(f)
+                manifest = _load_json_file(os.path.join(ext_dir, fn))
             except Exception:
                 continue
-            if not isinstance(manifest, dict) or "id" not in manifest:
+            # A hand-edited manifest with a non-string id (a list,
+            # a number) used to crash enabled.get(id) with an
+            # unhashable-type TypeError and 500 the Extensions tab
+            # on every load, naming no file. Skip it like an
+            # unparseable manifest; display fields coerce to text
+            # so the renderer never receives a list/dict to print.
+            if not isinstance(manifest, dict) \
+                    or not isinstance(manifest.get("id"), str) \
+                    or not manifest["id"].strip():
                 continue
-            manifest.setdefault("name", manifest["id"])
-            manifest.setdefault("host", "Custom")
-            manifest.setdefault("description", "")
-            manifest.setdefault("version", "0.1")
+            manifest["id"] = manifest["id"].strip()
+            for key, fallback in (("name", manifest["id"]),
+                                  ("host", "Custom"),
+                                  ("description", ""),
+                                  ("version", "0.1")):
+                if not isinstance(manifest.get(key), str) \
+                        or not manifest[key].strip():
+                    manifest[key] = fallback
             manifest["builtin"] = False
             manifest["enabled"] = bool(enabled.get(manifest["id"], True))
             manifest["present"] = True

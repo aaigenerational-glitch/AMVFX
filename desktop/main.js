@@ -3,7 +3,8 @@
 // Python sidecar (amvfx.desktop_api) on 127.0.0.1, loads the renderer,
 // schedules auto-update checks, and can open as the installer GUI
 // (`AMVFX --installer`, also from Updates > Open installer).
-const { app, BrowserWindow, ipcMain, dialog, Notification, shell } =
+const { app, BrowserWindow, ipcMain, dialog, Notification, shell,
+        screen } =
   require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
@@ -169,14 +170,30 @@ async function scheduleAutoUpdate() {
       // and the update silently never applied.
       const canCountdown = !!mainWindow && !INSTALLER_MODE;
       if (Notification.isSupported()) {
-        new Notification({
+        const note = new Notification({
           title: `AMVFX ${info.latest} available`,
           body: (canCountdown
             ? `Auto-updating in ${countdown}s. `
             : "Open AMVFX (Updates tab) to install it. ") +
             `Settings, custom presets, models and venv are ` +
             `preserved.` + (modelNote ? "\n" + modelNote : ""),
-        }).show();
+        });
+        // Clicking the notification used to do nothing at all:
+        // Electron emits 'click' on the Notification object, but
+        // nobody listened, so the one obvious way to reach the
+        // update (or cancel the countdown) was a dead end. Bring
+        // the window forward and land on Updates; in installer
+        // mode the window already is the installer.
+        note.on("click", () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            focusWindow(mainWindow);
+            if (!INSTALLER_MODE)
+              mainWindow.webContents.send("show-section", "updates");
+          } else if (!INSTALLER_MODE) {
+            openInstallerWindow();
+          }
+        });
+        note.show();
       }
       if (canCountdown) {
         mainWindow.webContents.send("update-countdown",
@@ -218,9 +235,104 @@ function guardWindow(win) {
   win.webContents.on("will-attach-webview", (e) => e.preventDefault());
 }
 
+// ---- window state: remember size/position/maximized per window ----
+// Every launch reopened at 1280x820 wherever the OS put it, losing
+// the user's monitor/layout. Electron 33 has no built-in window
+// state persistence, so save getNormalBounds()+isMaximized() to
+// ~/.amvfx (preserved across updates) and restore it — but only
+// when the saved rectangle still overlaps a connected display
+// enough to grab: unplugging a monitor must not strand the window
+// off-screen. Pure helper so tests can run it under node.
+function sanitizeWindowState(state, workAreas, defaults) {
+  const d = defaults || {};
+  const fallback = { width: d.width || 1280, height: d.height || 820,
+                     maximized: false };
+  const areas = (workAreas || []).filter((a) => a &&
+    [a.x, a.y, a.width, a.height].every(Number.isFinite) &&
+    a.width > 0 && a.height > 0);
+  if (!state || typeof state !== "object" || !areas.length)
+    return fallback;
+  const num = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v))
+                                                  : null);
+  const x = num(state.x), y = num(state.y);
+  let width = num(state.width), height = num(state.height);
+  if (x === null || y === null || !width || !height) return fallback;
+  width = Math.max(d.minWidth || 320, width);
+  height = Math.max(d.minHeight || 240, height);
+  // A saved size larger than every display combined (monitor
+  // removed, corrupt state) can never be fully seen and its
+  // resize edges sit off-screen. Clamp to the union bounding box
+  // of the work areas — spanning two monitors stays allowed.
+  const unionW = Math.max(...areas.map((a) => a.x + a.width)) -
+                 Math.min(...areas.map((a) => a.x));
+  const unionH = Math.max(...areas.map((a) => a.y + a.height)) -
+                 Math.min(...areas.map((a) => a.y));
+  width = Math.min(width, unionW);
+  height = Math.min(height, unionH);
+  let best = null, bestOverlap = 0;
+  for (const a of areas) {
+    const ow = Math.min(x + width, a.x + a.width) - Math.max(x, a.x);
+    const oh = Math.min(y + height, a.y + a.height) - Math.max(y, a.y);
+    if (ow > 0 && oh > 0 && ow * oh > bestOverlap) {
+      bestOverlap = ow * oh; best = { area: a, ow, oh };
+    }
+  }
+  if (!best || best.ow < 120 || best.oh < 40) {
+    // Stranded (monitor gone / corrupt): centre the saved size,
+    // clamped to the primary work area, instead of losing it.
+    const a = areas[0];
+    width = Math.min(width, a.width); height = Math.min(height, a.height);
+    return { x: a.x + Math.round((a.width - width) / 2),
+             y: a.y + Math.round((a.height - height) / 2),
+             width, height, maximized: !!state.maximized };
+  }
+  return { x, y, width, height, maximized: !!state.maximized };
+}
+const WINDOW_STATE_FILE = path.join(os.homedir(), ".amvfx",
+                                    "window-state.json");
+function loadWindowState(key, defaults) {
+  let saved = null;
+  try {
+    saved = JSON.parse(fs.readFileSync(WINDOW_STATE_FILE, "utf8"))[key];
+  } catch (e) { /* first run / corrupt: defaults below */ }
+  let areas = [];
+  try { areas = screen.getAllDisplays().map((dsp) => dsp.workArea); }
+  catch (e) { /* screen unavailable: defaults */ }
+  return sanitizeWindowState(saved, areas, defaults);
+}
+function trackWindowState(win, key) {
+  let timer = null;
+  const save = () => {
+    try {
+      if (win.isDestroyed()) return;
+      let all = {};
+      try { all = JSON.parse(fs.readFileSync(WINDOW_STATE_FILE, "utf8")); }
+      catch (e) { /* start fresh */ }
+      if (!all || typeof all !== "object") all = {};
+      // Normal bounds, not getBounds(): maximized bounds saved as
+      // the restore size would un-maximize to a full-screen window.
+      all[key] = { ...win.getNormalBounds(),
+                   maximized: win.isMaximized() };
+      fs.mkdirSync(path.dirname(WINDOW_STATE_FILE), { recursive: true });
+      const tmp = WINDOW_STATE_FILE + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(all));
+      fs.renameSync(tmp, WINDOW_STATE_FILE);
+    } catch (e) { /* never block closing on a state write */ }
+  };
+  const queue = () => { clearTimeout(timer);
+                        timer = setTimeout(save, 500); };
+  win.on("resize", queue);
+  win.on("move", queue);
+  win.on("close", save);
+}
+
 function createWindow() {
+  const key = INSTALLER_MODE ? "installer" : "main";
+  const state = loadWindowState(key,
+    { width: 1280, height: 820, minWidth: 900, minHeight: 600 });
   mainWindow = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 900, minHeight: 600,
+    x: state.x, y: state.y, width: state.width,
+    height: state.height, minWidth: 900, minHeight: 600,
     backgroundColor: "#0b0b14",
     title: INSTALLER_MODE ? "AMVFX Installer" : "AMVFX",
     icon: path.join(__dirname, "assets",
@@ -231,6 +343,8 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false,
     },
   });
+  if (state.maximized) mainWindow.maximize();
+  trackWindowState(mainWindow, key);
   mainWindow.on("closed", () => { mainWindow = null; });
   guardWindow(mainWindow);
   mainWindow.loadFile(path.join(__dirname, "renderer",
@@ -296,17 +410,34 @@ ipcMain.handle("open-path", (_e, p) =>
   typeof p === "string" && p.trim()
     ? shell.openPath(p)
     : "no path to open");
-ipcMain.handle("open-installer", () => {
+function focusWindow(win) {
+  if (!win || win.isDestroyed()) return false;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  return true;
+}
+// The second instance's argv carries its intent: launching the
+// installer shortcut while AMVFX was already running used to
+// just focus the main window and silently drop --installer, so
+// the installer never opened. Pure helper so tests can run it
+// under node. (Electron may append its own switches; only an
+// exact --installer token counts.)
+function secondInstanceWantsInstaller(argv) {
+  return Array.isArray(argv) && argv.includes("--installer");
+}
+function openInstallerWindow() {
   // One installer window: every click used to open another, and
   // two installer windows could run update-apply over the same
   // install folder at once (each with its own busy flag).
   if (installerWindow) {
-    if (installerWindow.isMinimized()) installerWindow.restore();
-    installerWindow.focus();
+    focusWindow(installerWindow);
     return true;
   }
+  const state = loadWindowState("installer",
+    { width: 880, height: 640, minWidth: 640, minHeight: 480 });
   const win = new BrowserWindow({
-    width: 880, height: 640, backgroundColor: "#0b0b14",
+    x: state.x, y: state.y, width: state.width, height: state.height,
+    minWidth: 640, minHeight: 480, backgroundColor: "#0b0b14",
     title: "AMVFX Installer", autoHideMenuBar: true,
     icon: path.join(__dirname, "assets",
       process.platform === "win32" ? "icon.ico" : "icon.png"),
@@ -314,11 +445,14 @@ ipcMain.handle("open-installer", () => {
       contextIsolation: true, nodeIntegration: false },
   });
   installerWindow = win;
+  if (state.maximized) win.maximize();
+  trackWindowState(win, "installer");
   win.on("closed", () => { installerWindow = null; });
   guardWindow(win);
   win.loadFile(path.join(__dirname, "renderer", "installer.html"));
   return true;
-});
+}
+ipcMain.handle("open-installer", () => openInstallerWindow());
 ipcMain.handle("relaunch", () => {
   // Auto restart + reopen after updating: relaunch the app (new
   // payload) and quit this instance; user data is untouched.
@@ -333,16 +467,27 @@ ipcMain.handle("user-data-dir", () =>
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+  app.on("second-instance", (_e, argv) => {
+    if (secondInstanceWantsInstaller(argv) && !INSTALLER_MODE) {
+      openInstallerWindow();
+    } else if (mainWindow) {
+      focusWindow(mainWindow);
+    } else {
+      // macOS: all windows closed kills the engine but keeps the
+      // app (and the single-instance lock) alive; a relaunch then
+      // landed here with no window to focus and did nothing.
+      boot();
     }
   });
   // Engine-start failure must be visible with the fix: an unhandled
   // rejection here opened no window at all, so a broken venv/Python
   // looked like AMVFX simply not launching.
+  let booting = false;
   async function boot() {
+    // activate + second-instance can both fire while the engine
+    // is still starting; without this each opened its own window.
+    if (booting) return;
+    booting = true;
     try {
       await startApi();
     } catch (e) {
@@ -352,11 +497,13 @@ if (!app.requestSingleInstanceLock()) {
         "environment — your models, settings and custom presets " +
         "are preserved. If it still fails, the message above is " +
         "the engine's own error.");
+      booting = false;
       app.quit();
       return;
     }
     createWindow();
     scheduleAutoUpdate();
+    booting = false;
   }
   app.whenReady().then(() => {
     boot();

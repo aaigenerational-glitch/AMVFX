@@ -46,6 +46,17 @@ PRESERVE = [".venv", "models", ".git", "outputs"]
 # exactly as it is (the app/engine still update). Nothing else is
 # skippable - VERSION/amvfx must always move together.
 EXTENSION_ITEMS = ["AE", "Blender Export", "blender", "DaVinci"]
+# Payload a real AMVFX archive always carries. Verification used
+# to require only VERSION + an amvfx/ dir, and every other
+# UPDATE_ITEMS entry absent from the zip was deleted from the
+# install ("absent from new release: stays removed") -- so a
+# truncated or wrong-repo archive that was still a valid zip
+# gutted the working app (app.py, desktop/, AE/...) and reported
+# success. Core items must be present or the update refuses
+# before touching anything; a non-core item absent from the
+# archive keeps its installed copy instead of being deleted.
+CORE_ITEMS = ["app.py", "launch_amvfx.py", "amvfx/__init__.py",
+              "desktop", "installer", "VERSION", "requirements.txt"]
 USER_DATA_NOTE = ("settings, custom presets, extensions, models and "
                   "the venv are preserved")
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
@@ -386,10 +397,15 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
         # Verify the archive really is AMVFX before touching the
         # installed payload - a truncated/wrong zip must not delete
         # the working app.
-        if not (os.path.isfile(os.path.join(src_root, "VERSION"))
-                and os.path.isdir(os.path.join(src_root, "amvfx"))):
-            raise RuntimeError("Update archive is missing VERSION/amvfx; "
-                               "installed app left untouched.")
+        missing_core = [item for item in CORE_ITEMS
+                        if not os.path.exists(
+                            os.path.join(src_root, item))]
+        if missing_core:
+            raise RuntimeError(
+                "Update archive is incomplete (missing "
+                + ", ".join(missing_core)
+                + "); installed app left untouched. "
+                "Try the update again.")
         # Read the archive's own VERSION directly: local_version()
         # falls back to the *installed* package version, so a
         # corrupt archive VERSION reported "Updated -> v<old>" for
@@ -454,6 +470,17 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                     continue
                 src = os.path.join(src_root, item)
                 dst = os.path.join(app_dir, item)
+                if not os.path.lexists(src):
+                    # Absent from the archive: keep the installed
+                    # copy. Deleting it (the old behaviour) let a
+                    # partial archive gut the app; a genuinely
+                    # retired payload item lingering is harmless
+                    # next to a broken install, and the log names
+                    # it so the skew is never silent.
+                    if os.path.lexists(dst):
+                        log(f"Update archive has no {item}; "
+                            "keeping the installed copy.")
+                    continue
                 if os.path.lexists(dst):
                     os.replace(dst, os.path.join(backup, item))
                 swapped.append(item)
@@ -461,8 +488,6 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
                     shutil.copytree(src, dst, ignore=IGNORE)
                 elif os.path.isfile(src):
                     shutil.copy2(src, dst)
-                # item absent from new release: stays removed (the
-                # backup is dropped below on success)
         except BaseException:
             for item in swapped:
                 dst = os.path.join(app_dir, item)

@@ -142,15 +142,39 @@ function amvfxSortedFiles(dir, exts) {
     return out;
 }
 function amvfxSortedPngs(dir) { return amvfxSortedFiles(dir, ["png"]); }
-function amvfxReadManifest(jobDir) {
+function amvfxReadJsonFile(jobDir, name) {
     try {
-        var f = new File(jobDir + "/manifest.json");
+        var f = new File(jobDir + "/" + name);
         if (!f.exists) return null;
         f.encoding = "UTF-8";
         if (!f.open("r")) return null;
         var text = f.read(); f.close();
         return amvfxParse(text);
     } catch (e) { return null; }
+}
+function amvfxReadManifest(jobDir) {
+    return amvfxReadJsonFile(jobDir, "manifest.json");
+}
+/* Declared passes (manifest.passes) in panel order; [] = undeclared
+ * (legacy job), where the filesystem scan decides. */
+function amvfxDeclaredPasses(manifest) {
+    var declared = (manifest && manifest.passes) || [], out = [];
+    for (var i = 0; i < AMVFX_PASSES.length; i++)
+        for (var j = 0; j < declared.length; j++)
+            if (declared[j] === AMVFX_PASSES[i]) out.push(AMVFX_PASSES[i]);
+    return out;
+}
+function amvfxSeqExt(imageFormat) {
+    return {png: "png", jpeg: "jpg", jpg: "jpg",
+            tiff: "tif", tif: "tif"}[
+        String(imageFormat || "").toLowerCase()] || "png";
+}
+var AMVFX_LAST_MISSING = [];
+function amvfxMissingSuffix() {
+    return AMVFX_LAST_MISSING.length
+        ? " (missing declared pass(es): " +
+          AMVFX_LAST_MISSING.join(", ") + " — re-export the job)"
+        : "";
 }
 function amvfxManifestFps(manifest) {
     /* Effective playback rate of a job: exports.fps (v0.185.0+),
@@ -186,25 +210,48 @@ function amvfxImportFile(f, seq, itemName, manifest) {
 }
 function amvfxImportPassItem(jobDir, name, manifest) {
     var exports_ = (manifest && manifest.exports) || {};
-    var i, f;
-    /* Manifest-declared per-pass movie first (video mode): the exact
-     * container the Output Module wrote, never a stale .mp4. */
-    var declared = exports_.video_files || [];
-    for (i = 0; i < declared.length; i++) {
-        if (String(declared[i]).indexOf(name + ".") === 0) {
-            f = new File(jobDir + "/" + declared[i]);
-            if (f.exists)
-                return amvfxImportFile(f, false, "AMVFX_" + name, manifest);
+    var mode = String(exports_.output_mode || "").toLowerCase();
+    var i, f, dir, files;
+    /* Manifest-declared mode is EXCLUSIVE (mirrors host_layout.py):
+     * a sequence job never substitutes a stale per-pass movie or
+     * frames of another format, a video job never substitutes a
+     * stale sequence/container, and an EXR job's passes live as
+     * layers in exr/. Filesystem fallback is legacy/no-manifest
+     * only — stale output from an earlier export in another mode
+     * must not pass itself off as this job. */
+    if (manifest && mode === "exr") return null;
+    if (manifest && mode === "video") {
+        var declared = exports_.video_files || [];
+        for (i = 0; i < declared.length; i++) {
+            var fn = String(declared[i]);
+            /* Declared names only: a crafted manifest must not
+             * point the import outside the job folder. */
+            if (fn.indexOf("/") !== -1 || fn.indexOf("\\") !== -1)
+                continue;
+            if (fn.indexOf(name + ".") === 0 &&
+                    (" " + AMVFX_VID_EXTS.join(" ") + " ").indexOf(
+                        " " + fn.slice(name.length + 1).toLowerCase() + " ") !== -1) {
+                f = new File(jobDir + "/" + fn);
+                if (f.exists)
+                    return amvfxImportFile(f, false,
+                                           "AMVFX_" + name, manifest);
+            }
         }
+        return null;
     }
-    var dir = new Folder(jobDir + "/" + name);
+    if (manifest && mode === "sequence") {
+        dir = new Folder(jobDir + "/" + name);
+        if (!dir.exists) return null;
+        files = amvfxSortedFiles(dir, [amvfxSeqExt(exports_.image_format)]);
+        return files.length
+            ? amvfxImportFile(files[0], files.length > 1,
+                              "AMVFX_" + name, manifest)
+            : null;
+    }
+    /* Legacy / pre-manifest job: scan what is on disk. */
+    dir = new Folder(jobDir + "/" + name);
     if (dir.exists) {
-        /* Prefer the manifest's declared image format so stale frames
-         * of another format never mix into the sequence. */
-        var fmt = {png: "png", jpeg: "jpg", tiff: "tif"}[
-            String(exports_.image_format || "").toLowerCase()];
-        var files = fmt ? amvfxSortedFiles(dir, [fmt]) : [];
-        if (!files.length) files = amvfxSortedFiles(dir, AMVFX_SEQ_EXTS);
+        files = amvfxSortedFiles(dir, AMVFX_SEQ_EXTS);
         if (files.length)
             return amvfxImportFile(files[0], files.length > 1,
                                    "AMVFX_" + name, manifest);
@@ -228,34 +275,53 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
     if (!folder.exists)
         throw new Error("Passes folder does not exist: " + jobDir);
     var manifest = amvfxReadManifest(jobDir);
+    var exports_ = (manifest && manifest.exports) || {};
+    var mode = String(exports_.output_mode || "").toLowerCase();
+    var declared = amvfxDeclaredPasses(manifest);
+    var wanted = declared.length ? declared : AMVFX_PASSES;
     var items = [], first = null, missing = [];
-    for (var i = 0; i < AMVFX_PASSES.length; i++) {
+    AMVFX_LAST_MISSING = [];
+    for (var i = 0; i < wanted.length; i++) {
         var item = null;
-        try { item = amvfxImportPassItem(jobDir, AMVFX_PASSES[i], manifest); }
+        try { item = amvfxImportPassItem(jobDir, wanted[i], manifest); }
         catch (e) {
-            throw new Error("Importing pass '" + AMVFX_PASSES[i] +
+            throw new Error("Importing pass '" + wanted[i] +
                             "' failed: " + e.toString());
         }
         if (item) { items.push(item); if (!first) first = item; }
-        else missing.push(AMVFX_PASSES[i]);
+        else if (declared.length && mode !== "exr")
+            missing.push(wanted[i]);
     }
     /* EXR primary/companion: import the multi-layer sequence too —
      * an EXR-mode job has no per-pass folders at all. */
+    var wantExr = !manifest || mode === "exr" ||
+        exports_.exr_companion || exports_.multilayer_exr;
     var exrDir = new Folder(jobDir + "/exr");
-    if (exrDir.exists) {
+    if (wantExr && exrDir.exists) {
         var exrs = amvfxSortedFiles(exrDir, ["exr"]);
         if (exrs.length) {
             var exrItem = amvfxImportFile(exrs[0], exrs.length > 1,
                                           "AMVFX_multilayer_EXR", manifest);
             items.push(exrItem);
             if (!first) first = exrItem;
+        } else if (mode === "exr") {
+            missing = declared.length ? declared : ["exr"];
+        } else if (exports_.exr_companion || exports_.multilayer_exr) {
+            missing.push("exr");
         }
+    } else if (mode === "exr") {
+        missing = declared.length ? declared : ["exr"];
     }
+    AMVFX_LAST_MISSING = missing;
     if (!first)
         throw new Error("No pass files found in " + jobDir +
-            " (looked for source/ alpha/ depth/ … image sequences, " +
-            "per-pass movies .mp4/.mov/.webm/.mkv and exr/). " +
-            "Generate passes first.");
+            (missing.length
+                ? " (declared in the manifest but missing on disk: " +
+                  missing.join(", ") + ")"
+                : " (looked for source/ alpha/ depth/ … image " +
+                  "sequences, per-pass movies .mp4/.mov/.webm/.mkv " +
+                  "and exr/)") +
+            ". Generate passes first.");
     var fps = amvfxManifestFps(manifest) || (first.frameRate || 30);
     var duration = Math.max(first.duration || 0, 0);
     if (manifest && manifest.frames > 0)
@@ -312,7 +378,7 @@ function amvfxImportFolderJson(json) {
         try {
             var comp = amvfxBuildPassComp(arg.jobDir, "");
             app.endUndoGroup();
-            return "OK:" + comp.name;
+            return "OK:" + comp.name + amvfxMissingSuffix();
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Import passes failed"); }
 }
@@ -329,36 +395,60 @@ function amvfxImportRelightJson(json) {
             }
             amvfxRelightControls(comp, arg.settings);
             app.endUndoGroup();
-            return "OK:" + comp.name;
+            return "OK:" + comp.name + amvfxMissingSuffix();
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Build relight comp failed"); }
 }
 function amvfxImportRelitJson(json) {
     try {
         var arg = amvfxParse(json);
-        /* Relight output is exclusive too: relit/ sequence OR
-         * relit.<container> (video mode) — accept whichever was
-         * rendered, in any container the Output Module writes. */
+        /* Relight output follows relight_settings.json when it
+         * declares a mode: sequence = relit/ in the declared
+         * format only, video = relit.<declared container> only.
+         * A stale relit/ sequence must not substitute for the
+         * declared movie (or vice versa). No record = legacy scan. */
+        var record = amvfxReadJsonFile(arg.jobDir,
+                                       "relight_settings.json");
+        var rmode = String((record && record.output_mode) || "")
+            .toLowerCase();
         var dir = new Folder(arg.jobDir + "/relit");
-        var files = dir.exists
-            ? amvfxSortedFiles(dir, AMVFX_SEQ_EXTS) : [];
-        var movie = null;
-        var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
-                         "/relit.webm"];
-        for (var ri = 0; ri < relitExts.length; ri++) {
-            var cand = new File(arg.jobDir + relitExts[ri]);
-            if (cand.exists) { movie = cand; break; }
+        var files = [], movie = null, declaredName = "";
+        if (record && rmode === "sequence") {
+            declaredName = "relit/ (" +
+                amvfxSeqExt(record.image_format) + " sequence)";
+            files = dir.exists ? amvfxSortedFiles(
+                dir, [amvfxSeqExt(record.image_format)]) : [];
+        } else if (record && rmode === "video") {
+            var container = String(record.video_container || "")
+                .toLowerCase();
+            declaredName = "relit." + (container || "?");
+            if ((" " + AMVFX_VID_EXTS.join(" ") + " ").indexOf(
+                    " " + container + " ") !== -1) {
+                var cand = new File(arg.jobDir + "/relit." + container);
+                if (cand.exists) movie = cand;
+            }
+        } else {
+            files = dir.exists
+                ? amvfxSortedFiles(dir, AMVFX_SEQ_EXTS) : [];
+            var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
+                             "/relit.webm"];
+            for (var ri = 0; ri < relitExts.length; ri++) {
+                var legacy = new File(arg.jobDir + relitExts[ri]);
+                if (legacy.exists) { movie = legacy; break; }
+            }
         }
         if (!files.length && !movie)
-            return "ERROR:No relit/ sequence or relit.mp4/.mov/" +
-                   ".mkv/.webm in " + arg.jobDir +
+            return "ERROR:No " + (declaredName ||
+                   "relit/ sequence or relit.mp4/.mov/.mkv/.webm") +
+                   " in " + arg.jobDir +
                    " — render the relight first.";
         app.beginUndoGroup("AMVFX: import relit");
         try {
+            var fpsRecord = record && record.fps
+                ? {fps: record.fps} : amvfxReadManifest(arg.jobDir);
             var item = files.length
                 ? amvfxImportFile(files[0], files.length > 1,
-                                  "AMVFX_relit",
-                                  amvfxReadManifest(arg.jobDir))
+                                  "AMVFX_relit", fpsRecord)
                 : amvfxImportFile(movie, false, "AMVFX_relit", null);
             var comp = app.project.activeItem;
             if (!(comp instanceof CompItem))

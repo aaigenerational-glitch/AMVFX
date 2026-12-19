@@ -180,6 +180,34 @@ def test_catalog_licence_truth_and_commercial_classes():
     assert matany["repo"] == "xanderhuang/material_estimator"
     assert matany["wired"] is False
     assert ml.commercial_use(matany) == "restricted"
+    # Normal/depth discovery 2026-12-17: TIPSv2 L/14 DPT is
+    # Apache-2.0 depth+normals in one pass, but its heads were
+    # trained on NYU Depth V2 (indoor) only and the repo holds
+    # the heads without the backbone, so it stays unwired until
+    # benchmarked on a user clip against the incumbents.
+    tips = ml.catalog_entry("depth-normal-tipsv2")
+    assert tips["repo"] == "google/tipsv2-l14-dpt"
+    assert tips["wired"] is False
+    assert ml.commercial_use(tips) == "yes"
+    assert "NYU" in tips["notes"] and "backbone" in tips["notes"]
+    # AO/PBR discovery 2026-12-18: Marigold V2 depth/normals/
+    # albedo LoRAs and Comfy Tatami texture PBR LoRAs (the first
+    # catalogued AO predictor) are both Apache-2.0, but both are
+    # LoRA-only repos needing the Qwen-Image-Edit-2509 base, and
+    # Tatami is texture-trained with no metallic map - unwired
+    # until benchmarked, never presented as install-and-run.
+    mv2 = ml.catalog_entry("depth-normal-basecolor-marigold2")
+    assert mv2["repo"] == "huawei-bayerlab/marigold-v2-0"
+    assert mv2["wired"] is False
+    assert ml.commercial_use(mv2) == "yes"
+    assert "Qwen" in mv2["notes"] and "17 GB" in mv2["notes"]
+    tatami = ml.catalog_entry("pbr-comfy-tatami")
+    assert tatami["repo"] == "Comfy-Org/Comfy-Tatami"
+    assert tatami["wired"] is False
+    assert ml.commercial_use(tatami) == "yes"
+    assert "ao" in tatami["pass"]
+    assert "texture" in tatami["notes"]
+    assert "no metallic" in tatami["notes"]
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():
@@ -198,7 +226,28 @@ def test_commercial_use_never_reads_silence_or_research_only_as_yes():
                     # grants noncommercial research only without
                     # spelling it in the licence name.
                     "Adobe Research License",
-                    "for research purposes only"):
+                    "for research purposes only",
+                    # Normal discovery 2026-12-17 spellings:
+                    # PINE weights (Apache-2.0 code does not
+                    # cover them), TransNormal-2 (CC BY-NC plus
+                    # the FLUX non-commercial terms), HyDen
+                    # MoGe-v2 normals (FAIR licence).
+                    "CC BY-NC 4.0",
+                    "Apache License 2.0; CC BY-NC 4.0",
+                    "FLUX Non-Commercial License v2.1",
+                    "FAIR Noncommercial Research License",
+                    # NVIDIA Source Code License: research or
+                    # evaluation only, unspelled in its name -
+                    # and never confused with the commercially
+                    # usable NVIDIA Open Model License.
+                    "NVIDIA Source Code License",
+                    "nvidia-source-code-license-nc",
+                    # Qwen Research License Agreement
+                    # (Qwen-Image-2.1 class): non-commercial
+                    # research/evaluation only - never confused
+                    # with the Apache-2.0 Qwen-Image-Edit base.
+                    "Qwen Research License Agreement",
+                    "qwen-research-license"):
         assert ml.commercial_use({"license": licence}) == \
             "non-commercial", licence
     assert ml.commercial_use({"license": "apache-2.0"}) == "yes"

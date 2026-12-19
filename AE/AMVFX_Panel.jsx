@@ -64,6 +64,23 @@
         } catch (e) { return null; }
     }
 
+    function amvfxReadJsonFile(jobDir, name) {
+        try {
+            var f = new File(jobDir + "/" + name);
+            if (!f.exists) return null;
+            f.encoding = "UTF-8";
+            if (!f.open("r")) return null;
+            var text = f.read(); f.close();
+            return (typeof JSON !== "undefined" && JSON.parse)
+                ? JSON.parse(text) : eval("(" + text + ")");
+        } catch (e) { return null; }
+    }
+    function amvfxSeqExt(imageFormat) {
+        return {png: "png", jpeg: "jpg", jpg: "jpg",
+                tiff: "tif", tif: "tif"}[
+            String(imageFormat || "").toLowerCase()] || "png";
+    }
+
     function amvfxCompName(fileName) {
         var base = String(fileName || "").replace(/\.[^\.]+$/, "");
         base = base.replace(/[^\w\- ]+/g, "_").replace(/^\s+|\s+$/g, "");
@@ -305,26 +322,61 @@ function amvfxSafeJobName(stem) {
             var manifest = amvfxReadManifest(out.fsName);
             var jobFps = amvfxManifestFps(manifest);
             function importPass(name) {
-                // Output Module modes: png/jpg/tif sequence OR
-                // mp4/mov/webm/mkv per-pass movie (was PNG/.mp4 only).
-                var f = null, seq = false;
-                var dir = new Folder(out.fsName + "/" + name);
-                if (dir.exists) {
-                    var files = [];
-                    var exts = ["png", "jpg", "jpeg", "tif", "tiff", "exr"];
-                    for (var ei = 0; ei < exts.length; ei++) {
-                        var got = dir.getFiles("*." + exts[ei]) || [];
-                        for (var gi = 0; gi < got.length; gi++)
-                            if (got[gi] instanceof File) files.push(got[gi]);
+                /* Manifest-declared mode is EXCLUSIVE (mirrors the
+                 * CEP host + host_layout.py): sequence = declared
+                 * format only, video = declared file only, EXR =
+                 * layers in exr/. Stale output from an earlier
+                 * export in another mode never substitutes.
+                 * Filesystem scan is legacy/no-manifest only. */
+                var exports_ = (manifest && manifest.exports) || {};
+                var mode = String(exports_.output_mode || "")
+                    .toLowerCase();
+                var f = null, seq = false, ei, gi, got, files;
+                function seqFiles(exts) {
+                    var dir = new Folder(out.fsName + "/" + name);
+                    if (!dir.exists) return [];
+                    var found = [];
+                    for (ei = 0; ei < exts.length; ei++) {
+                        got = dir.getFiles("*." + exts[ei]) || [];
+                        for (gi = 0; gi < got.length; gi++)
+                            if (got[gi] instanceof File)
+                                found.push(got[gi]);
                     }
-                    files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
-                    if (files.length) { f = files[0]; seq = files.length > 1; }
+                    found.sort(function (a, b) {
+                        return a.name < b.name ? -1 : 1; });
+                    return found;
                 }
-                if (!f) {
+                if (manifest && mode === "exr") return null;
+                if (manifest && mode === "video") {
+                    var declared = exports_.video_files || [];
+                    for (ei = 0; ei < declared.length && !f; ei++) {
+                        var fn = String(declared[ei]);
+                        if (fn.indexOf("/") !== -1 ||
+                                fn.indexOf("\\") !== -1) continue;
+                        if (fn.indexOf(name + ".") !== 0) continue;
+                        var ext = fn.slice(name.length + 1)
+                            .toLowerCase();
+                        if (" mp4 mov webm mkv ".indexOf(
+                                " " + ext + " ") === -1) continue;
+                        var cand = new File(out.fsName + "/" + fn);
+                        if (cand.exists) f = cand;
+                    }
+                } else if (manifest && mode === "sequence") {
+                    files = seqFiles([amvfxSeqExt(
+                        exports_.image_format)]);
+                    if (files.length) {
+                        f = files[0]; seq = files.length > 1;
+                    }
+                } else {
+                    files = seqFiles(["png", "jpg", "jpeg", "tif",
+                                      "tiff", "exr"]);
+                    if (files.length) {
+                        f = files[0]; seq = files.length > 1;
+                    }
                     var vexts = ["mp4", "mov", "webm", "mkv"];
-                    for (var vi = 0; vi < vexts.length && !f; vi++) {
+                    for (ei = 0; ei < vexts.length && !f; ei++) {
                         var movie = new File(out.fsName + "/" + name +
-                                             "." + vexts[vi]);
+                                             "." + vexts[ei]);
                         if (movie.exists) f = movie;
                     }
                 }
@@ -340,14 +392,27 @@ function amvfxSafeJobName(stem) {
                 }
                 return item;
             }
+            var exports_ = (manifest && manifest.exports) || {};
+            var mode = String(exports_.output_mode || "").toLowerCase();
+            var declared = [], missing = [];
+            var declaredRaw = (manifest && manifest.passes) || [];
+            for (var di = 0; di < PASSES.length; di++)
+                for (var dj = 0; dj < declaredRaw.length; dj++)
+                    if (declaredRaw[dj] === PASSES[di])
+                        declared.push(PASSES[di]);
+            var wanted = declared.length ? declared : PASSES;
             var i, item;
-            for (i = 0; i < PASSES.length; i++) {
-                item = importPass(PASSES[i]);
+            for (i = 0; i < wanted.length; i++) {
+                item = importPass(wanted[i]);
                 if (item) { layers.push(item); if (!first) first = item; }
+                else if (declared.length && mode !== "exr")
+                    missing.push(wanted[i]);
             }
             // multi-layer EXR sequence, if present
+            var wantExr = !manifest || mode === "exr" ||
+                exports_.exr_companion || exports_.multilayer_exr;
             var exrDir = new Folder(out.fsName + "/exr");
-            if (exrDir.exists) {
+            if (wantExr && exrDir.exists) {
                 var exrs = exrDir.getFiles("*.exr") || [];
                     exrs.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
                 if (exrs.length) {
@@ -368,10 +433,21 @@ function amvfxSafeJobName(stem) {
                     // found" despite the EXR sitting right there.
                     layers.push(exrItem);
                     if (!first) first = exrItem;
+                } else if (mode === "exr") {
+                    missing = declared.length ? declared : ["exr"];
+                } else if (exports_.exr_companion ||
+                           exports_.multilayer_exr) {
+                    missing.push("exr");
                 }
+            } else if (mode === "exr") {
+                missing = declared.length ? declared : ["exr"];
             }
             if (!first) {
-                alert("No pass files found in " + out.fsName);
+                alert("No pass files found in " + out.fsName +
+                    (missing.length
+                        ? " (declared in the manifest but missing " +
+                          "on disk: " + missing.join(", ") + ")"
+                        : ""));
                 app.endUndoGroup();
                 return null;
             }
@@ -388,7 +464,12 @@ function amvfxSafeJobName(stem) {
                 comp.layers.add(layers[i]);
             status.text = "Comp built: " + comp.name + " (" +
                           layers.length + " pass layers @ " +
-                          compFps + " fps)";
+                          compFps + " fps)" +
+                          (missing.length
+                              ? " — missing declared pass(es): " +
+                                missing.join(", ") +
+                                " (re-export the job)"
+                              : "");
             comp.openInViewer();
             app.endUndoGroup();
             return comp;
@@ -645,26 +726,60 @@ function amvfxSafeJobName(stem) {
                       "then try again.");
                 return;
             }
+            /* Declared relight output is exclusive: sequence =
+             * relit/ in the declared format, video = the declared
+             * container only; a stale other-mode render never
+             * substitutes. No record = legacy scan. */
+            var record = amvfxReadJsonFile(out.fsName,
+                                           "relight_settings.json");
+            var rmode = String((record && record.output_mode) || "")
+                .toLowerCase();
             var dir = new Folder(out.fsName + "/relit");
-            var relitMovie = null;
-            var relitExts = ["/relit.mp4", "/relit.mov", "/relit.mkv",
-                             "/relit.webm"];
-            for (var ri = 0; ri < relitExts.length; ri++) {
-                var cand = new File(out.fsName + relitExts[ri]);
-                if (cand.exists) { relitMovie = cand; break; }
+            var relitMovie = null, files = [], declaredName = "";
+            if (record && rmode === "sequence") {
+                declaredName = "relit/ (" +
+                    amvfxSeqExt(record.image_format) + " sequence)";
+                if (dir.exists)
+                    files = dir.getFiles("*." +
+                        amvfxSeqExt(record.image_format)) || [];
+            } else if (record && rmode === "video") {
+                var container = String(record.video_container || "")
+                    .toLowerCase();
+                declaredName = "relit." + (container || "?");
+                if (" mp4 mov webm mkv ".indexOf(
+                        " " + container + " ") !== -1) {
+                    var cand = new File(out.fsName + "/relit." +
+                                        container);
+                    if (cand.exists) relitMovie = cand;
+                }
+            } else {
+                var relitExts = ["/relit.mp4", "/relit.mov",
+                                 "/relit.mkv", "/relit.webm"];
+                for (var ri = 0; ri < relitExts.length; ri++) {
+                    var legacy = new File(out.fsName + relitExts[ri]);
+                    if (legacy.exists) { relitMovie = legacy; break; }
+                }
+                if (dir.exists) {
+                    var seqPats = ["*.png", "*.jpg", "*.jpeg",
+                                   "*.tif", "*.tiff"];
+                    for (var pi = 0; pi < seqPats.length; pi++)
+                        files = files.concat(
+                            dir.getFiles(seqPats[pi]) || []);
+                }
             }
-            if (!dir.exists && !relitMovie) {
-                status.text = "Relight failed - check output."; return;
+            var onlyFiles = [];
+            for (var fi = 0; fi < files.length; fi++)
+                if (files[fi] instanceof File) onlyFiles.push(files[fi]);
+            files = onlyFiles;
+            files.sort(function (a, b) {
+                return a.name < b.name ? -1 : 1; });
+            if (!files.length && !relitMovie) {
+                status.text = "Relight failed - no " +
+                    (declaredName || "relit output") +
+                    " was written.";
+                return;
             }
             app.beginUndoGroup("AMVFX: import relit");
-            var files = [];
-            if (dir.exists) {
-                var seqPats = ["*.png", "*.jpg", "*.jpeg", "*.tif",
-                               "*.tiff"];
-                for (var pi = 0; pi < seqPats.length; pi++)
-                    files = files.concat(dir.getFiles(seqPats[pi]) || []);
-            }
-                    files.sort(function (a, b) { return a.name < b.name ? -1 : 1; });
             var io = new ImportOptions(files.length ? files[0] : relitMovie);
             if (files.length > 1) io.sequence = true;
             var item = app.project.importFile(io);
@@ -677,8 +792,10 @@ function amvfxSafeJobName(stem) {
                 addRelightControls(comp);
             }
             app.endUndoGroup();
-            status.text = "Relit imported (" + files.length +
-                " frame(s), settings in relight_settings.json)";
+            status.text = "Relit imported (" +
+                (files.length ? files.length + " frame(s)"
+                              : relitMovie.name) +
+                ", settings in relight_settings.json)";
         };
 
         pal.layout.resize();

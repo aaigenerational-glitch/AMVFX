@@ -1,5 +1,221 @@
 # AMVFX Changelog
 
+## v0.216.0 — evening AE import/icon truth
+
+- After Effects import (CEP panel and ScriptUI panel) now honours
+  the job manifest exclusively: a sequence job imports only the
+  declared image format, a video job only the declared per-pass
+  movie, and an EXR job only the multi-layer EXR — stale frames,
+  movies or an old `exr/` folder from an earlier export in another
+  mode no longer substitute for this job. Only declared passes are
+  imported, and any declared pass missing on disk is named in the
+  result instead of a silent partial comp. Legacy jobs without a
+  manifest still import by filesystem scan.
+- Relit import follows `relight_settings.json`: the declared
+  sequence format or movie container is the only output imported,
+  a stale other-mode render is never substituted, and a missing
+  declared output is named in the error. The ScriptUI status also
+  names the relit movie instead of "0 frame(s)".
+- The CEP panel page now carries the AMVFX icon as its favicon and
+  a theme-color matching the desktop app.
+
+## v0.215.0 — afternoon shell/player/installer truth
+
+- Launching the installer shortcut while AMVFX was already
+  running now actually opens the installer: the single-instance
+  handler dropped the second launch's `--installer` argument and
+  just focused the main window. A plain relaunch with all windows
+  closed (macOS) also brings the app back instead of doing
+  nothing, and boot is single-flight so overlapping relaunches
+  cannot open two windows.
+- Clicking the auto-update notification brings AMVFX forward and
+  lands on the Updates tab (where the countdown can be cancelled)
+  instead of doing nothing.
+- A saved window size larger than every connected display
+  combined is clamped to the displays' union, so its resize
+  edges cannot sit permanently off-screen; spanning two monitors
+  still works.
+- Preview player state now comes from the media element itself:
+  an external pause (media keys, OS interruption) no longer
+  leaves the button showing "playing" over a stopped clip, the
+  play button announces Play/Pause state, and Mute in a frame
+  sequence explains sequences have no audio instead of silently
+  muting the next video clip. A relight preview image that fails
+  to load hides and says how to re-render it.
+- The installer GUI disables Restart while a check/install is
+  running, so it cannot relaunch the app mid-update; the
+  progress bar announces percent to assistive tech.
+
+## v0.214.0 — anchor colour/Blender-env/Resolve/installer/CLI/label truth
+
+- Exported pass/relit movies now actually carry their BT.709
+  colour tags. The encoder was passed `-color_primaries` /
+  `-color_trc` as output options, but those never reached the
+  file (ffprobe: primaries/transfer "unknown" on H.264/H.265/
+  ProRes/VP9; only matrix+range landed), so After Effects /
+  Resolve colour management had to guess; the legacy MP4 path
+  had no tags at all. The filter chain now stamps the frames
+  (`scale` BT.709 matrix/limited range + `setparams`
+  primaries/transfer/matrix/range) for every codec/container,
+  verified by ffprobe reads in tests, not just argv. Pixels are
+  unchanged BT.709 limited-range values.
+- Blender detection honours Blender's own environment overrides:
+  `BLENDER_USER_RESOURCES` (replaces the user directory),
+  `BLENDER_USER_SCRIPTS` and `BLENDER_USER_EXTENSIONS` (finer
+  overrides win). A portable/studio/dev Blender relocated this
+  way previously read as "no Blender detected" and the add-on
+  never synced to the folder Blender actually reads. Since the
+  version is not in those paths, both the legacy
+  `scripts/addons` copy and the Extensions-layout copy are
+  installed/kept current; whichever layout the running Blender
+  reads is the one that appears.
+- The DaVinci Resolve importer called `pool.GetSubFolderList(root)`,
+  a method MediaPool does not have (it is a no-argument Folder
+  method in Blackmagic's API doc) — importing into a real Resolve
+  project crashed before importing anything; the test stubs had
+  encoded the same wrong API. Fixed to `root.GetSubFolderList()`
+  with documented-API stubs.
+- The installer refuses a non-AMVFX target folder that already
+  contains payload-named folders (`desktop/`, `docs/`,
+  `examples/`, …): installing there used to delete the user's
+  own same-named folders. It names the conflicts and changes
+  nothing; empty/new folders and existing installs still work.
+- `amvfx relight` progress goes to stderr (stdout is the JSON
+  record alone, so `| jq` parses — generate already did this),
+  and runtime/IO failures are one clean `error:` line with exit
+  1 instead of a traceback.
+- Every desktop and AE CEP panel control now has a programmatic
+  label: visual `<label>` text was not associated with its
+  control (no `for=`), so clicking a label did not focus the
+  field and assistive tech got no name; placeholder-only and
+  hidden file inputs, plus the CEP frame steppers, gained
+  `aria-label`s. Test-enforced for both surfaces.
+
+## v0.213.0 — model discovery: Marigold V2 + Comfy Tatami (first real AO candidate)
+
+- Models library gains two Apache-2.0 candidates, both unwired
+  until benchmarked on your own clip/texture: **Marigold V2**
+  (depth + normals + albedo LoRAs — a permissive successor to
+  the wired Marigold v1.1 RAIL models, but LoRA-only, needs the
+  20B Qwen-Image-Edit-2509 base fetched separately and ~17 GB
+  VRAM at 1024px) and **Comfy Tatami** (five texture-to-PBR
+  LoRAs including ambient occlusion — the first catalogued
+  model that predicts a real AO map; flat-texture input, no
+  metallic map, also needs the Qwen base + Marigold V2 files).
+  Neither is install-and-run yet, and their entries say so.
+- Licence classifier: the Qwen Research License Agreement
+  (Qwen-Image-2.1 class, non-commercial research only) now
+  classifies non-commercial instead of "unknown" — kept
+  distinct from the Apache-2.0 Qwen-Image-Edit base above.
+- MODELS.md records the rest of the sweep: SuperMat (no weights
+  licence stated + SD2.1 base — not listed), ShadeNet
+  (Apache-tagged but Flickr8k/Marigold-label provenance unclear
+  — lead only), Albedo LBM and PIXLRelight/UniRelight
+  (non-commercial — not used).
+
+## v0.212.0 — evening hero/Blender/packaging truth: crisp hero, found Blender, clean zips
+
+- The Home hero particle canvas is now device-pixel-ratio aware:
+  its bitmap was CSS-sized, so on 150%/200% scaled displays (most
+  Windows laptops, every Retina Mac) the browser upscaled it and
+  the particles rendered as soft blobs. It now renders at display
+  density (capped at 2x), re-sizes when the window moves to a
+  differently-scaled monitor, and no longer forces a style recalc
+  every frame to read the accent colours.
+- Linux Blender detection honours `$XDG_CONFIG_HOME` (Blender's
+  manual: the user folder moves with it) — a relocated config home
+  previously read as "no Blender detected" and the add-on never
+  synced. The Blender version is now read from the folder directly
+  above `scripts/addons`; a dotted username or parent folder
+  (e.g. `john.2026`) used to parse as the Blender version and send
+  a legacy install to the extensions layout that Blender never
+  looks in.
+- The CEP and Blender zip builders exclude interrupted-write
+  `*.tmp`/OS junk, write atomically (a half-written zip no longer
+  looks installable), and the CEP build now fails loudly if the
+  panel icons its manifest references have not been generated,
+  instead of shipping a generic-icon panel.
+- Desktop accent swatches have accessible names, not just tooltips.
+
+## v0.211.0 — desktop window/player/installer truth: your layout sticks, playback keeps time
+
+- The desktop and installer windows now remember their size,
+  position and maximized state across launches (saved in
+  `~/.amvfx`, preserved across updates). If the monitor they were
+  on is gone, the window recentres instead of opening off-screen.
+- Sequence playback in the preview player is deadline-based:
+  it used to count timer ticks, so frame-loading latency stacked
+  up and 24 fps (especially 2x/4x) played slower than labelled,
+  drifting further the longer it ran. It now shows the frame due
+  by wall clock, skipping stale frames to catch up; scrubbing
+  while playing re-anchors instead of snapping back.
+- Holding Space/M/L/F no longer flip-flops play/mute/loop/
+  fullscreen via key auto-repeat — toggles fire once per press
+  (holding an arrow still scrubs frames).
+- The installer shows elapsed time while it works instead of
+  sitting at a milestone percent under the previous run's
+  status line; a successful update check now sets the status
+  line too.
+
+## v0.210.0 — import/update/stage/relight truth: no more silent wipes, gutted updates, dark fringes
+
+- Settings import no longer resets your preferences when the
+  file has no settings section (a presets-only backup) or is
+  the wrong file entirely — picking a single-preset export in
+  the settings-import dialog used to wipe every preference to
+  defaults while reporting success. Wrong files are now refused
+  with the fix named, nothing changed.
+- A settings.json re-saved by Windows Notepad as "Unicode"
+  (UTF-16) now loads normally. Before, it read as corrupt,
+  defaults loaded, and the next save destroyed the real file
+  without the promised .bak backup. Custom presets/looks and
+  extension manifests get the same encoding-tolerant load, and
+  a hand-edited extension manifest with a bad id is skipped
+  instead of breaking the Extensions tab.
+- Update safety: an incomplete update archive (truncated or
+  wrong download that is still a valid zip) is now refused
+  before touching the install. Before, only VERSION + amvfx/
+  were checked and every other payload folder missing from the
+  archive was deleted from your install — app.py, desktop/,
+  AE/ and all — while reporting "Updated". Payload items absent
+  from a valid archive now keep their installed copy, named in
+  the update log.
+- Character Stage: placed characters no longer get a dark
+  fringe. Resizing treated colour and alpha separately, so the
+  black stored under transparent pixels bled into the edge;
+  placement (and CLI --stretch) now resizes premultiplied.
+  Depth re-placement stays un-premultiplied, as depth is data.
+- Specular pass consistency: F0 is now mixed in linear space
+  and stored sRGB-encoded, so a job renders the same with or
+  without its specular pass. Before, the stored dielectric F0
+  (0.04) linearized to 0.003 on read — specular highlights
+  ~13x too weak on jobs with the pass, and metal tint too
+  strong on jobs deriving it. New jobs are correct both ways;
+  old jobs keep their previous explicit-pass look.
+- A non-executable ffmpeg (exec bit lost unzipping on
+  Linux/macOS) is no longer accepted and then crashing encode
+  with a raw PermissionError; it is skipped during resolution
+  and any launch failure reports the honest "could not be
+  launched" error with the fix.
+
+## v0.209.0 — model discovery: TIPSv2 depth+normals catalogued, licence truth
+
+- Models library gains TIPSv2 L/14 DPT (Google, Apache-2.0):
+  depth and surface normals in one forward pass, listed for
+  evaluation but not wired into Generate. Its depth/normal
+  heads were trained on indoor NYU Depth V2 only, so it has to
+  beat the current depth + normals on a real clip before it
+  earns a place in the pipeline; the library entry also warns
+  that the download is the prediction heads only and the
+  backbone is fetched separately on first run.
+- Licence check: the NVIDIA Source Code License (research or
+  evaluation only, despite the neutral name) now classifies
+  as non-commercial in discovery instead of "unknown" — and
+  stays distinct from the commercially usable NVIDIA Open
+  Model License. The non-commercial spellings behind PINE,
+  TransNormal-2 and HyDen normals are pinned by tests too;
+  all three are recorded in MODELS.md as not used.
+
 ## v0.208.0 — readable accent labels, CEP keyboard focus, Resolve version stamp, real touch icon
 
 - Primary buttons and the active nav item put white text on the

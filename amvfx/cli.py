@@ -144,9 +144,16 @@ def relight_main(argv):
             image_format=args.image_format,
             video_container=args.video_container,
             video_codec=args.video_codec, video_crf=args.video_crf,
-            progress=lambda m, *_: print(f"[amvfx] {m}", flush=True))
+            # Progress to stderr: stdout is the JSON record alone,
+            # so `amvfx relight JOB | jq` parses (generate parity).
+            progress=lambda m, *_: print(
+                f"[amvfx] {m}", file=sys.stderr, flush=True))
     except ValueError as exc:
         ap.error(str(exc))
+    except (RuntimeError, OSError) as exc:
+        print(f"error: {' '.join(str(exc).split())}",
+              file=sys.stderr)
+        return 1
     print(json.dumps(record, indent=2))
     return 0
 
@@ -282,8 +289,17 @@ def _stage_one_arrays(args, char, alpha, plate, depth):
     resized = char.shape[:2] != shape
     placement = None
     if args.stretch:
-        char = _resize_to(char, shape)
-        alpha = _resize_to(alpha, shape)
+        # Premultiplied resize (see place_character): straight
+        # RGB+alpha resize bleeds the RGB under transparent
+        # pixels into the edge -- a dark fringe.
+        import numpy as np
+        placed_a = _resize_to(alpha, shape)
+        placed_rgb = _resize_to(char * alpha[..., None], shape)
+        safe_a = np.where(placed_a > 1e-6, placed_a, 1.0)
+        char = np.clip(np.where(
+            placed_a[..., None] > 1e-6,
+            placed_rgb / safe_a[..., None], 0.0), 0.0, 1.0)
+        alpha = placed_a
         if depth is not None:
             depth = _resize_to(depth, shape)
     else:
@@ -305,7 +321,8 @@ def _stage_one_arrays(args, char, alpha, plate, depth):
                 depth[:, :, None].repeat(3, axis=2), src_alpha,
                 shape, scale=placement["scale"],
                 center_x=placement["center_x"],
-                bottom_y=placement["bottom_y"])["rgb"][:, :, 0]
+                bottom_y=placement["bottom_y"],
+                premultiply=False)["rgb"][:, :, 0]
     result = character_stage.composite(
         char, alpha, plate, depth=depth,
         shadow_opacity=args.shadow_opacity,

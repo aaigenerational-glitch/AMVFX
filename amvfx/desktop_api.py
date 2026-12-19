@@ -1449,7 +1449,8 @@ def stage_preview(body):
             depth[:, :, None].repeat(3, axis=2), alpha, plate.shape[:2],
             scale=placed["placement"]["scale"],
             center_x=placed["placement"]["center_x"],
-            bottom_y=placed["placement"]["bottom_y"])
+            bottom_y=placed["placement"]["bottom_y"],
+            premultiply=False)
         assert canvas["placement"]["box"] == box
         placed_depth = canvas["rgb"][:, :, 0]
     result = character_stage.composite(

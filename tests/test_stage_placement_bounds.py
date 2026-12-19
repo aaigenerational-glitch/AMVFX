@@ -33,8 +33,17 @@ def test_tall_character_bounded_and_pixels_match_full_resize():
     placed = cs.place_character(char, alpha, (50, 80), scale=2.0,
                                 center_x=0.5, bottom_y=1.0)
     x0, y0, out_w, out_h = placed["placement"]["box"]
-    full_rgb = cs._resize_bilinear(char, out_h, out_w)
+    # Reference is a full PREMULTIPLIED resize (v0.210.0: straight
+    # RGB+alpha resize bled transparent-pixel RGB into edges);
+    # the bounded visible-window resize must match it pixel for
+    # pixel, which is the invariant this test guards.
     full_a = cs._resize_bilinear(alpha, out_h, out_w)
+    full_premult = cs._resize_bilinear(
+        char * alpha[..., None], out_h, out_w)
+    safe_a = np.where(full_a > 1e-6, full_a, 1.0)
+    full_rgb = np.clip(np.where(
+        full_a[..., None] > 1e-6,
+        full_premult / safe_a[..., None], 0.0), 0.0, 1.0)
     vx, vy, vw, vh = placed["placement"]["visible_box"]
     assert np.allclose(
         placed["rgb"][vy:vy + vh, vx:vx + vw],

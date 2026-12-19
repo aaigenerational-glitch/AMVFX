@@ -29,7 +29,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.208.0"
+__version__ = "0.216.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
@@ -397,7 +397,7 @@ def main(job_dir=None):
     pool = project.GetMediaPool()
     root = pool.GetRootFolder()
     folder = None
-    for existing in pool.GetSubFolderList(root) or []:
+    for existing in root.GetSubFolderList() or []:
         if existing.GetName() == bin_name:
             folder = existing
             break

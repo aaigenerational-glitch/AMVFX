@@ -120,7 +120,9 @@ def test_apply_update_syncs_hosts_and_opt_out_skips():
                     "AE/cep-extension/CSXS/manifest.xml",
                     "Blender Export/amvfx_blender_export/__init__.py",
                     "DaVinci/AMVFX_Resolve.py",
-                    "amvfx/__init__.py"):
+                    "amvfx/__init__.py", "launch_amvfx.py",
+                    "requirements.txt", "desktop/main.js",
+                    "installer/install.py"):
             _write(os.path.join(src, rel), "new\n")
         _write(os.path.join(src, "VERSION"), "9.9.9\n")
         _write(os.path.join(src, "AE", "AMVFX_Panel.jsx"),

@@ -329,7 +329,8 @@ def _resize_visible(a, full_h, full_w, dest_y, dest_x, out_h, out_w):
 
 
 def place_character(character_rgb, alpha, plate_shape, scale=None,
-                    center_x=0.5, bottom_y=1.0, depth_value=None):
+                    center_x=0.5, bottom_y=1.0, depth_value=None,
+                    premultiply=True):
     """Place a character onto a plate-sized canvas WITHOUT stretching:
     aspect is preserved, the character's height is ``scale`` × plate
     height (default: depth-aware via placement_for_depth when a depth
@@ -406,10 +407,28 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
         # Resize only what lands on the plate (see _resize_visible):
         # the full placed size can be gigapixels for extreme-aspect
         # characters even though the plate is small.
-        canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = _resize_visible(
-            char, out_h, out_w, sy0, sx0, h, w)
-        canvas_a[dy0:dy0 + h, dx0:dx0 + w] = _resize_visible(
-            a, out_h, out_w, sy0, sx0, h, w)
+        placed_a = _resize_visible(a, out_h, out_w, sy0, sx0, h, w)
+        if premultiply:
+            # Resize premultiplied, then un-premultiply: resizing
+            # straight RGB and alpha separately lets the RGB stored
+            # under transparent pixels (usually black in a cutout
+            # PNG) bleed into semi-transparent edge pixels -- a
+            # dark fringe around the placed character. Callers
+            # re-placing a DEPTH map through here pass
+            # premultiply=False: depth is data, and premultiplying
+            # would darken its edges toward the background value.
+            placed_rgb = _resize_visible(
+                char * a[..., None], out_h, out_w, sy0, sx0, h, w)
+            safe_a = np.where(placed_a > 1e-6, placed_a, 1.0)
+            placed_rgb = np.where(
+                placed_a[..., None] > 1e-6,
+                placed_rgb / safe_a[..., None], 0.0)
+            canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = np.clip(
+                placed_rgb, 0.0, 1.0)
+        else:
+            canvas_rgb[dy0:dy0 + h, dx0:dx0 + w] = _resize_visible(
+                char, out_h, out_w, sy0, sx0, h, w)
+        canvas_a[dy0:dy0 + h, dx0:dx0 + w] = placed_a
         visible_box = [dx0, dy0, w, h]
         visible_fraction = (w * h) / float(out_w * out_h)
     else:

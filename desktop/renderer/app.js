@@ -268,6 +268,18 @@ function particleAdvance(p, dt, width, height) {
   if (p.x > width + 4) p.x = -4;
   return p;
 }
+// Backing-store size for the hero canvas: CSS size x devicePixelRatio
+// (capped at 2 -- beyond that the particle blur is invisible and the
+// bitmap quadruples for nothing). Without this the canvas bitmap was
+// CSS-sized, so on a 150%/200% scaled display (most Windows laptops,
+// every Retina Mac) the browser upscaled it and the hero particles
+// rendered as soft blobs instead of the crisp dots drawn. Pure +
+// node-tested; drawing stays in CSS pixels via setTransform.
+function heroCanvasSize(cssW, cssH, dpr) {
+  const scale = Math.min(Math.max(Number(dpr) || 1, 1), 2);
+  return { width: Math.round(cssW * scale),
+           height: Math.round(cssH * scale), scale };
+}
 const reducedMotionQuery =
   matchMedia("(prefers-reduced-motion: reduce)");
 function motionReduced(s) {
@@ -1604,6 +1616,14 @@ $("countdown-cancel").addEventListener("click", () => {
 if (window.amvfx && window.amvfx.onUpdateCountdown) {
   window.amvfx.onUpdateCountdown((d) => startCountdown(d.seconds, d.latest));
 }
+// Update-notification click (main process) lands here: show the
+// section the notification was about instead of wherever the
+// user happened to leave the app. Only known sections navigate.
+if (window.amvfx && window.amvfx.onShowSection) {
+  window.amvfx.onShowSection((section) => {
+    if (document.getElementById("section-" + section)) goto(section);
+  });
+}
 
 // ---- customize ----
 function customizeSave(patch) {
@@ -1697,7 +1717,16 @@ $("set-import-file").addEventListener("change", async (e) => {
   const canvas = $("hero-canvas");
   const ctx = canvas.getContext("2d");
   let parts = [], last = 0, wasDrawing = false, accentRgb = null;
+  let accentKey = null, cssW = 0, cssH = 0;
   function refreshAccents() {
+    // applySettings writes the accents inline on <body>, so the
+    // inline pair is a cheap change key: getComputedStyle every
+    // frame forced a style recalc 60x/second for two colour strings
+    // that change only when the user picks a theme/accent.
+    const key = document.body.style.getPropertyValue("--accent") +
+      "|" + document.body.style.getPropertyValue("--accent2");
+    if (key === accentKey && accentRgb) return;
+    accentKey = key;
     const cs = getComputedStyle(document.body);
     accentRgb = [
       hexToRgbTriplet(cs.getPropertyValue("--accent"), "255,46,99"),
@@ -1705,15 +1734,29 @@ $("set-import-file").addEventListener("change", async (e) => {
   }
   function resize() {
     if (!canvas.offsetWidth || !canvas.offsetHeight) return;
-    canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight;
+    cssW = canvas.offsetWidth; cssH = canvas.offsetHeight;
+    const size = heroCanvasSize(cssW, cssH, window.devicePixelRatio);
+    canvas.width = size.width; canvas.height = size.height;
+    // Draw in CSS pixels; the transform maps to device pixels.
+    // (Setting canvas.width resets the transform, so set it after.)
+    ctx.setTransform(size.scale, 0, 0, size.scale, 0, 0);
     parts = Array.from({ length: 70 }, () => ({
-      x: Math.random() * canvas.width, y: Math.random() * canvas.height,
+      x: Math.random() * cssW, y: Math.random() * cssH,
       r: Math.random() * 2.4 + .6,
       s: (Math.random() * .9 + .25) * 60, // px/second (was px/frame)
       accent: Math.random() < .5 ? 0 : 1 }));
     refreshAccents();
   }
   resize(); addEventListener("resize", resize);
+  // Dragging the window to a monitor with different scaling changes
+  // devicePixelRatio without necessarily firing resize at a new CSS
+  // size; the resolution media query fires on the ratio change.
+  (function watchDpr() {
+    const mq = matchMedia(
+      `(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    mq.addEventListener("change", () => { resize(); watchDpr(); },
+                        { once: true });
+  })();
   (function frame(now) {
     requestAnimationFrame(frame);
     const homeActive = $("section-home").classList.contains("active");
@@ -1721,21 +1764,22 @@ $("set-import-file").addEventListener("change", async (e) => {
         document.body.classList.contains("no-anim")) {
       // Clear once so reduced-motion does not freeze particles mid-air.
       if (wasDrawing) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, cssW, cssH);
         wasDrawing = false;
       }
       last = 0;
       return;
     }
-    if (canvas.width !== canvas.offsetWidth && canvas.offsetWidth)
+    if ((cssW !== canvas.offsetWidth ||
+         cssH !== canvas.offsetHeight) && canvas.offsetWidth)
       resize();
     if (!parts.length) resize();
     const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
     last = now;
     refreshAccents(); // follow theme/accent changes live
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, cssW, cssH);
     for (const p of parts) {
-      particleAdvance(p, dt, canvas.width, canvas.height);
+      particleAdvance(p, dt, cssW, cssH);
       if (p.wrapped) { p.x = Math.random() * canvas.width; p.wrapped = false; }
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7);
       ctx.fillStyle = `rgba(${accentRgb[p.accent]},.75)`; ctx.fill();
@@ -1806,6 +1850,26 @@ function mediaErrorMessage(code) {
       "it again, or convert it to MP4 (H.264).";
   }
 }
+// Sequence playback is deadline-based, not interval-counted: the
+// old setInterval(1000/(fps*speed)) added each frame's fileUrl +
+// decode latency on top of the interval, so a 24fps sequence (and
+// especially 2x/4x, where the interval is 10-20ms) played visibly
+// slower than the speed on the button and drifted further behind
+// the longer it ran. Anchor at (frame, wall time) and compute the
+// frame due now, skipping stale frames to catch up. Pure helper
+// so tests can run it under node. Returns -1 when a non-looping
+// sequence has run past its last frame.
+function sequenceDueFrame(anchorFrame, elapsedMs, fps, speed, count, loop) {
+  const n = Math.floor(Number(count));
+  if (!isFinite(n) || n < 1) return -1;
+  const rate = Number(fps), spd = Number(speed);
+  const frameMs = 1000 / ((isFinite(rate) && rate > 0 ? rate : 24) *
+                          (isFinite(spd) && spd > 0 ? spd : 1));
+  const steps = Math.max(0, Math.floor((Number(elapsedMs) || 0) / frameMs));
+  const total = Math.max(0, Math.floor(Number(anchorFrame) || 0)) + steps;
+  if (total < n) return total;
+  return loop ? total % n : -1;
+}
 class Player {
   constructor(prefix, onFrame) {
     this.pre = prefix; this.onFrame = onFrame || (() => {});
@@ -1850,6 +1914,10 @@ class Player {
           videoSeekTime(frac, this.video.duration, this.fps);
       } else if (this.mode === "sequence" && this.frames.length) {
         this.showFrame(Math.floor(frac * (this.frames.length - 1)));
+        // Deadline playback anchors at play start: scrubbing
+        // without re-anchoring snapped back to the pre-scrub due
+        // frame on the next tick.
+        if (this.playing) this.playSeq();
       }
     });
     this.seek.addEventListener("change", () => {
@@ -1859,6 +1927,21 @@ class Player {
         this.showFrame(this.frame);
     });
     this.video.addEventListener("timeupdate", () => this.syncVideo());
+    // Playback state comes from the element, not only from our
+    // own buttons: a pause the player did not initiate (media
+    // keys, OS interruption, ended-then-loop race) left the
+    // button showing ⏸ over a stopped clip, and Space then
+    // "paused" an already-paused clip instead of resuming.
+    // MDN: play/pause fire when the paused state actually flips.
+    this.video.addEventListener("play", () => {
+      if (this.mode === "video") this.setPlaying(true);
+    });
+    this.video.addEventListener("pause", () => {
+      if (this.mode === "video") this.setPlaying(false);
+    });
+    // volumechange covers muted flips from anywhere, so the
+    // mute button can never disagree with the element.
+    this.video.addEventListener("volumechange", () => this.syncMute());
     this.video.addEventListener("loadedmetadata", () => this.syncVideo());
     this.video.addEventListener("ended", () => {
       if ($(p + "-loop").checked) {
@@ -1885,6 +1968,19 @@ class Player {
         "could not load — the file may be missing or corrupt; " +
         "re-generate the job or pick another folder.";
     });
+    // A relight overlay that fails to load painted a broken-image
+    // glyph over the clip while the status still claimed a live
+    // preview. Hide it and name the fix; the next successful
+    // live-relight frame re-shows it.
+    this.overlay.addEventListener("error", () => {
+      if (!this.overlay.getAttribute("src")) return;
+      this.overlay.hidden = true;
+      const status = $(this.pre + "-status");
+      if (status) status.textContent =
+        "Live relight preview image could not load — the preview " +
+        "file may have been moved or deleted; move a light slider " +
+        "to render it again.";
+    });
     this.video.addEventListener("click", () => this.toggle());
     this.video.addEventListener("error", () => {
       // Ignore errors from clear()/loadVideo() unloading the old
@@ -1908,11 +2004,27 @@ class Player {
   }
   setPlaying(on) {
     this.playing = on;
-    $(this.pre + "-play").textContent = on ? "⏸" : "▶";
+    const btn = $(this.pre + "-play");
+    btn.textContent = on ? "⏸" : "▶";
+    // The glyph alone left assistive tech with the static
+    // "Play or pause" label and no state; name the action the
+    // button will take next, like mute/fullscreen already do.
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.setAttribute("aria-label", on ? "Pause" : "Play");
+    btn.title = on ? "Pause (Space)" : "Play (Space)";
+  }
+  syncMute() {
+    const btn = $(this.pre + "-mute");
+    btn.textContent = this.video.muted ? "🔇" : "🔊";
+    btn.setAttribute("aria-pressed",
+                     this.video.muted ? "true" : "false");
+    btn.title = this.video.muted ? "Unmute (M)" : "Mute (M)";
+    btn.setAttribute("aria-label",
+                     this.video.muted ? "Unmute" : "Mute");
   }
   async loadVideo(path, fps) {
     const token = ++this.loadToken;
-    clearInterval(this.timer); this.setPlaying(false);
+    clearTimeout(this.timer); this.setPlaying(false);
     this.mode = "video"; this.frames = [];
     // Reset synchronously: the old clip kept playing (only the
     // button said paused) and its frame/seek/readout stayed live
@@ -1945,7 +2057,7 @@ class Player {
     // A failed/empty job load must not keep the previous clip (or its
     // relit overlay) on screen while the path points elsewhere.
     ++this.loadToken;
-    clearInterval(this.timer); this.setPlaying(false);
+    clearTimeout(this.timer); this.setPlaying(false);
     this.scrubbing = false;
     this.mode = "none"; this.frames = []; this.frame = 0;
     this.fpsKnown = false;
@@ -1959,7 +2071,7 @@ class Player {
   async loadSequence(frames, fps) {
     if (!frames || !frames.length) { this.clear(); return; }
     ++this.loadToken;
-    clearInterval(this.timer); this.setPlaying(false);
+    clearTimeout(this.timer); this.setPlaying(false);
     this.scrubbing = false; // a drag on the old clip is over
     this.mode = "sequence"; this.frames = frames || [];
     const saneFps = Number(fps);
@@ -2010,18 +2122,37 @@ class Player {
     if (frame !== this.frame) { this.frame = frame; this.onFrame(frame); }
   }
   playSeq() {
-    clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      let next = this.frame + 1;
-      if (next >= this.frames.length) {
-        if ($(this.pre + "-loop").checked) next = 0;
-        else { this.pause(); return; }
+    clearTimeout(this.timer);
+    // Re-anchor on every (re)start, incl. speed changes, so the
+    // deadline math above measures from the frame on screen now.
+    const anchorFrame = this.frame, anchorTime = performance.now();
+    const tick = () => {
+      if (!this.playing || this.mode !== "sequence") return;
+      const due = sequenceDueFrame(anchorFrame,
+        performance.now() - anchorTime, this.fps, this.speed,
+        this.frames.length, $(this.pre + "-loop").checked);
+      if (due < 0) {
+        // Ran past the end (incl. a hidden/throttled window):
+        // land on the last frame, then stop — never freeze
+        // mid-clip claiming to play.
+        if (this.frame !== this.frames.length - 1)
+          this.showFrame(this.frames.length - 1);
+        this.pause();
+        return;
       }
-      this.showFrame(next);
-    }, 1000 / (this.fps * this.speed));
+      if (due !== this.frame) this.showFrame(due);
+      // Wake for the next frame boundary, not a fixed interval
+      // after this tick's work, so latency cannot accumulate.
+      const frameMs = 1000 / (this.fps * this.speed);
+      const elapsed = performance.now() - anchorTime;
+      const wait = Math.max(1,
+        (Math.floor(elapsed / frameMs) + 1) * frameMs - elapsed);
+      this.timer = setTimeout(tick, wait);
+    };
+    this.timer = setTimeout(tick, 1000 / (this.fps * this.speed));
   }
   pause() {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     if (this.mode === "video") this.video.pause();
     this.setPlaying(false);
   }
@@ -2042,11 +2173,20 @@ class Player {
     this.setPlaying(true);
   }
   toggleMute() {
+    // Mute flipped the hidden <video> even in sequence/none mode,
+    // where there is no audio: nothing audible changed, but the
+    // next video clip opened silently muted with no memory of
+    // why. Say so instead of arming a surprise.
+    if (this.mode !== "video") {
+      const status = $(this.pre + "-status");
+      if (status) status.textContent = this.mode === "sequence"
+        ? "Frame sequences have no audio to mute — mute applies " +
+          "when a video clip is loaded."
+        : "Load a video clip first — there is no audio to mute yet.";
+      return;
+    }
     this.video.muted = !this.video.muted;
-    const btn = $(this.pre + "-mute");
-    btn.textContent = this.video.muted ? "🔇" : "🔊";
-    btn.setAttribute("aria-pressed", this.video.muted ? "true" : "false");
-    btn.title = this.video.muted ? "Unmute (M)" : "Mute (M)";
+    this.syncMute();
   }
   toggleLoop() {
     const box = $(this.pre + "-loop");
@@ -2492,7 +2632,13 @@ genPlayer.video.addEventListener("error", () => {
 document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
   if (/INPUT|TEXTAREA|SELECT/.test(tag) || e.metaKey || e.ctrlKey ||
-      e.altKey) return;
+      e.altKey || (e.target && e.target.isContentEditable)) return;
+  // Holding a toggle key auto-repeats keydown (KeyboardEvent.repeat):
+  // Space/M/L/F flip-flopped play/mute/loop/fullscreen for as long
+  // as the key was down, landing on a random state. Arrows keep
+  // repeating — that is frame scrubbing — toggles fire once.
+  if (e.repeat && (e.code === "Space" || e.key === "Home" ||
+      e.key === "End" || /^[mlf]$/i.test(e.key))) return;
   // Space on a focused button/link activates it natively; toggling
   // playback here too would double-fire (e.g. Play cancels itself).
   if (e.code === "Space" && (tag === "BUTTON" || tag === "A")) return;

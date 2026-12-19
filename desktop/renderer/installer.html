@@ -68,7 +68,8 @@ const $ = (id) => document.getElementById(id);
 const log = (m) => { $("log").textContent += "\n" + m;
   $("log").scrollTop = $("log").scrollHeight; };
 const progress = (pct) => { $("progress").style.width = pct + "%";
-  $("progress-bar").setAttribute("aria-valuenow", String(pct)); };
+  $("progress-bar").setAttribute("aria-valuenow", String(pct));
+  $("progress-bar").setAttribute("aria-valuetext", pct + " percent"); };
 // One installer action at a time: a double-click used to start two
 // update applies over the same install folder, and a failed check
 // (offline / GitHub down) fell through to "Already on the latest
@@ -83,9 +84,38 @@ let installerReady = false;
 // saved "off" to on. Until settings load, the tick stays disabled
 // and Install leaves the saved preference untouched.
 let settingsLoaded = false;
+// The progress bar only moves at fixed milestones (20/45/100), so
+// a multi-minute download sat at 45% under the PREVIOUS run's
+// status line ("Done…") with no sign of life. While busy, the
+// status line shows elapsed time instead; the outcome replaces it.
+function fmtElapsed(seconds) {
+  const t = Math.max(0, Math.floor(Number(seconds) || 0));
+  return t < 60 ? t + "s"
+    : Math.floor(t / 60) + "m " + String(t % 60).padStart(2, "0") + "s";
+}
+let busyTimer = null, busySince = 0;
 function setInstallerBusy(busy) {
   installerBusy = busy;
-  for (const id of ["install", "check", "opt-extensions", "opt-auto"])
+  clearInterval(busyTimer); busyTimer = null;
+  // Outcome handlers set the status before the finally un-busies;
+  // only a leftover "Working…" ticker is cleared, never an outcome.
+  if (!busy && $("status").textContent.startsWith("Working…"))
+    $("status").textContent = "";
+  if (busy && installerReady) {
+    busySince = Date.now();
+    const paint = () => { $("status").textContent =
+      "Working… " + fmtElapsed((Date.now() - busySince) / 1000) +
+      " elapsed — downloads can take a few minutes; your models, " +
+      "settings and presets are preserved."; };
+    paint();
+    busyTimer = setInterval(paint, 1000);
+  }
+  // Restart joins the busy set: after an update it stayed live
+  // during a follow-up check/install, and clicking it relaunched
+  // the app mid-apply, killing the very update it offered to
+  // restart into.
+  for (const id of ["install", "check", "restart",
+                    "opt-extensions", "opt-auto"])
     $(id).disabled = busy;
   if (!settingsLoaded) $("opt-auto").disabled = true;
 }
@@ -192,6 +222,10 @@ $("check").addEventListener("click", async () => {
       return;
     }
     progress(100);
+    $("status").textContent = info.update_available
+      ? `Update available: v${info.latest} — Install / Update now ` +
+        "to apply it."
+      : `Already up to date (v${info.current}).`;
     log(info.update_available
       ? `Update available: v${info.current} → v${info.latest}`
       : `Already up to date (v${info.current}).`);

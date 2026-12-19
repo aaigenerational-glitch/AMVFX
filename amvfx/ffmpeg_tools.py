@@ -27,19 +27,29 @@ import sys
 _ENCODER_CACHE = {}
 
 
+def _usable_exe(path):
+    """Existing AND executable: the exec bit is routinely lost
+    unzipping on Linux/macOS, and a non-executable candidate used
+    to be accepted here then crash encode with a raw
+    PermissionError. On Windows os.access X_OK is existence-only,
+    which is the best available check there."""
+    return bool(path) and os.path.isfile(path) \
+        and os.access(path, os.X_OK)
+
+
 def _imageio_ffmpeg_exe():
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
         return None
-    return exe if exe and os.path.isfile(exe) else None
+    return exe if _usable_exe(exe) else None
 
 
 def find_ffmpeg(app_dir=None):
     """Path to a usable ffmpeg, or None. Never installs anything."""
     override = os.environ.get("AMVFX_FFMPEG")
-    if override and os.path.isfile(override):
+    if _usable_exe(override):
         return override
     found = shutil.which("ffmpeg")
     if found:
@@ -50,7 +60,7 @@ def find_ffmpeg(app_dir=None):
     if app_dir:
         for name in ("ffmpeg.exe", "ffmpeg"):
             cand = os.path.join(app_dir, "tools", name)
-            if os.path.isfile(cand):
+            if _usable_exe(cand):
                 return cand
     return None
 
