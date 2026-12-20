@@ -338,6 +338,76 @@ CATALOG = [
               "benchmarked on a user clip against BiRefNet "
               "HR-matting. Official HF card + paper "
               "verified 2026-12-19."},
+    {"id": "depth-distill-any-depth", "pass": "depth",
+     "name": "Distill-Any-Depth Small (ONNX)",
+     "repo": "Neogenics1987/distill-any-depth-small-onnx",
+     "profile": "lite", "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Cross-context distillation of Depth Anything V2 + "
+              "GenPercept (CVPR 2026 Findings): the paper reports "
+              "sharper boundaries and less pseudo-label noise than "
+              "the wired DA2 Small at the same size class, and "
+              "this community ONNX export (~101 MB) matches the "
+              "lite pipeline's shape. Caveats: the export is not "
+              "from the authors (official weights are "
+              "xingyang1/Distill-Any-Depth, Apache-2.0), so wiring "
+              "needs the export checked against the official "
+              "checkpoint plus a user-clip benchmark against DA2 "
+              "Small; per-frame, no temporal consistency. Repo + "
+              "licence verified 2026-12-20."},
+    {"id": "depth-loft", "pass": "depth",
+     "name": "LoFT (video depth + camera pose)",
+     "repo": "HorizonRobotics/LoFT", "profile": "gpu",
+     "license": "Apache-2.0; DINOv3 License (bundled encoder)",
+     "wired": False, "media": "video",
+     "notes": "Looped foundation transformer for ordered video "
+              "(Dec 2026): temporally consistent per-frame depth "
+              "+ confidence, camera pose/FOV and a point cloud "
+              "from one 514M checkpoint (~2.1 GB), the "
+              "permissive-leaning rival to the unwired Video "
+              "Depth Anything / DA3 any-view models. Caveats: "
+              "built on DINOv3 features, so the bundled encoder "
+              "keeps it restricted, not plain Apache-2.0; no "
+              "normal head; preprocessing caps frames near "
+              "512x512-equivalent area, below AMVFX pass "
+              "resolution; needs the loft package and a user-clip "
+              "benchmark before wiring. Official HF card + repo "
+              "verified 2026-12-20."},
+    {"id": "alpha-sam31", "pass": "alpha",
+     "name": "SAM 3.1 (concept-promptable video mask)",
+     "repo": "facebook/sam3.1", "profile": "gpu",
+     "license": "SAM License (Meta)", "wired": False,
+     "media": "video+image",
+     "notes": "Successor to the catalogued SAM 2.1: text/exemplar "
+              "concept prompts find every matching instance and "
+              "Object Multiplex tracks up to 16 objects per pass "
+              "through video - the strongest temporally "
+              "consistent alpha candidate. Caveats: unlike SAM "
+              "2.1's Apache-2.0, weights are under Meta's SAM "
+              "License (commercial use allowed with use bans and "
+              "same-terms redistribution - restricted) and the "
+              "repo is gated, so Install fails with the "
+              "accept-licence message until the licence is "
+              "accepted on Hugging Face and the user signs in; "
+              "output is a hard mask, not a soft matte, so "
+              "wiring still means a prompt UI plus trimap "
+              "refinement. Official HF card verified 2026-12-20."},
+    {"id": "depth-normal-vigeo11", "pass": "depth+normal",
+     "name": "ViGeo 1.1 (video depth+normals)",
+     "repo": "pkqbajng/ViGeo1.1", "profile": "gpu",
+     "license": "CC-BY-NC-4.0 (non-commercial)", "wired": False,
+     "media": "video+image",
+     "notes": "Feed-forward video geometry (2026): temporally "
+              "consistent depth, surface normals, point maps and "
+              "camera pose in one model, beating the wired "
+              "NormalCrafter on the paper's HAMMER/Sintel normal "
+              "benchmarks. Listed so the licence is seen before "
+              "anyone reaches for it: weights are CC-BY-NC-4.0 "
+              "(non-commercial) and the single checkpoint is "
+              "~5.0 GB, so it can never be a commercial default; "
+              "the v1 card also flagged a known loss-implementation "
+              "issue (pose/distant-region artefacts). Official HF "
+              "card + paper verified 2026-12-20."},
 ]
 
 PROFILE_MODELS = {
@@ -453,7 +523,14 @@ def commercial_use(entry):
                 # a $10M annual-revenue cap, paid licence above
                 # it - same shape as the Stability cap above.
                 "ltx-community", "ltx-2.x-community",
-                "ltx-2-community")):
+                "ltx-2-community",
+                # SAM License (Meta SAM 3 / 3.1 weights): unlike
+                # SAM 2's Apache-2.0, commercial use is allowed
+                # only with use bans (military/weapons/ITAR),
+                # same-terms redistribution and gated download -
+                # it classified "unknown", hiding that it is
+                # usable-with-conditions.
+                "sam-license")):
         # RAIL use restrictions, no-derivatives, copyleft,
         # share-alike, house licences with conditions: usable
         # commercially only under conditions worth flagging.

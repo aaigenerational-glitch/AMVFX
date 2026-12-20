@@ -226,6 +226,44 @@ def test_catalog_licence_truth_and_commercial_classes():
     assert pixel["wired"] is False
     assert ml.commercial_use(pixel) == "yes"
     assert "trimap" in pixel["notes"]
+    # Discovery 2026-12-20: Distill-Any-Depth Small ONNX is the
+    # Apache-2.0 lite-depth rival to the wired DA2 Small, but the
+    # export is community-made, so the official-weights caveat
+    # must stay in the notes; LoFT is Apache-tagged video depth
+    # whose bundled DINOv3 encoder keeps it restricted; SAM 3.1
+    # left SAM 2.1's Apache-2.0 for Meta's gated SAM License
+    # (restricted, never "yes"/"unknown"); ViGeo 1.1 beats
+    # NormalCrafter on paper but is CC-BY-NC, so it can never
+    # classify commercial-safe. None is wired without a user-clip
+    # benchmark.
+    distill = ml.catalog_entry("depth-distill-any-depth")
+    assert distill["repo"] == \
+        "Neogenics1987/distill-any-depth-small-onnx"
+    assert distill["wired"] is False
+    assert distill["profile"] == "lite"
+    assert ml.commercial_use(distill) == "yes"
+    assert "xingyang1/Distill-Any-Depth" in distill["notes"]
+    loft = ml.catalog_entry("depth-loft")
+    assert loft["repo"] == "HorizonRobotics/LoFT"
+    assert loft["wired"] is False
+    assert ml.commercial_use(loft) == "restricted"
+    assert "DINOv3" in loft["notes"]
+    sam31 = ml.catalog_entry("alpha-sam31")
+    assert sam31["repo"] == "facebook/sam3.1"
+    assert sam31["wired"] is False
+    assert ml.commercial_use(sam31) == "restricted"
+    assert "gated" in sam31["notes"]
+    vigeo = ml.catalog_entry("depth-normal-vigeo11")
+    assert vigeo["repo"] == "pkqbajng/ViGeo1.1"
+    assert vigeo["wired"] is False
+    assert ml.commercial_use(vigeo) == "non-commercial"
+    assert "NormalCrafter" in vigeo["notes"]
+    # The SAM License name alone (discovery cards) must classify
+    # restricted, not unknown.
+    assert ml.commercial_use(
+        {"license": "SAM License"}) == "restricted"
+    assert ml.commercial_use(
+        {"license": "LicenseRef-SAM-License"}) == "restricted"
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():

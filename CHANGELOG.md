@@ -1,5 +1,21 @@
 # AMVFX Changelog
 
+## v0.240.1 — model discovery: Distill-Any-Depth, LoFT, SAM 3.1, ViGeo 1.1
+
+- Four verified catalog candidates (none wired without a
+  user-clip benchmark): Distill-Any-Depth Small ONNX
+  (Apache-2.0, lite-depth rival to DA2 Small; community export,
+  official weights noted), LoFT video depth + camera pose
+  (Apache-2.0 tag, bundled DINOv3 encoder keeps it restricted),
+  SAM 3.1 concept-promptable video masks (Meta SAM License,
+  gated repo - Install names the accept-licence step), and
+  ViGeo 1.1 video depth+normals (CC-BY-NC-4.0, listed so the
+  non-commercial terms are seen before anyone reaches for it).
+- The commercial-use classifier now reads the SAM License as
+  restricted (commercial with use bans + same-terms
+  redistribution) instead of unknown.
+- Model licence manifest regenerated.
+
 ## v0.240.0 — forced-colors state, live reduced motion, icon restore
 
 - Windows High Contrast / forced-colors support on desktop

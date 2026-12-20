@@ -9,12 +9,12 @@
     "unknown": "no licence stated -- silence is not permission"
   },
   "summary": {
-    "models": 31,
+    "models": 35,
     "wired": 6,
     "by_commercial_class": {
-      "non-commercial": 5,
-      "restricted": 6,
-      "yes": 20
+      "non-commercial": 6,
+      "restricted": 8,
+      "yes": 21
     }
   },
   "wired_gate": {
@@ -363,6 +363,50 @@
       "profile": "gpu",
       "license": "Apache-2.0",
       "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-distill-any-depth",
+      "name": "Distill-Any-Depth Small (ONNX)",
+      "pass": "depth",
+      "repo": "Neogenics1987/distill-any-depth-small-onnx",
+      "profile": "lite",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-loft",
+      "name": "LoFT (video depth + camera pose)",
+      "pass": "depth",
+      "repo": "HorizonRobotics/LoFT",
+      "profile": "gpu",
+      "license": "Apache-2.0; DINOv3 License (bundled encoder)",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-sam31",
+      "name": "SAM 3.1 (concept-promptable video mask)",
+      "pass": "alpha",
+      "repo": "facebook/sam3.1",
+      "profile": "gpu",
+      "license": "SAM License (Meta)",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-normal-vigeo11",
+      "name": "ViGeo 1.1 (video depth+normals)",
+      "pass": "depth+normal",
+      "repo": "pkqbajng/ViGeo1.1",
+      "profile": "gpu",
+      "license": "CC-BY-NC-4.0 (non-commercial)",
+      "commercial_class": "non-commercial",
       "wired": false,
       "wired_state": "discoverable (not wired)"
     }

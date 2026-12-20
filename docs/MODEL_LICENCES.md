@@ -12,7 +12,7 @@ use restrictions); `non-commercial` = weights must not be used
 commercially; `unknown` = no licence stated (silence is not permission).
 The licence named is the *weights* licence, not the code licence.
 
-Models: 31 (6 wired). Wired gate: OK
+Models: 35 (6 wired). Wired gate: OK
 
 | Model | Pass | Repo | Profile | Licence (weights) | Commercial class | Wired |
 |---|---|---|---|---|---|---|
@@ -47,6 +47,10 @@ Models: 31 (6 wired). Wired gate: OK
 | Comfy Tatami (texture PBR LoRAs, incl. AO) (`pbr-comfy-tatami`) | basecolor+normal+roughness+ao | `Comfy-Org/Comfy-Tatami` | gpu | Apache-2.0 | yes | discoverable (not wired) |
 | BEN3 (multi-hypothesis background removal) (`alpha-ben3`) | alpha | `PramaLLC/BEN3` | gpu | MIT; DINOv3 License (bundled encoder) | restricted | discoverable (not wired) |
 | PixelMatte (trimap matting, pixel-space DiT) (`alpha-pixelmatte`) | alpha | `WhiteYC/PixelMatte` | gpu | Apache-2.0 | yes | discoverable (not wired) |
+| Distill-Any-Depth Small (ONNX) (`depth-distill-any-depth`) | depth | `Neogenics1987/distill-any-depth-small-onnx` | lite | Apache-2.0 | yes | discoverable (not wired) |
+| LoFT (video depth + camera pose) (`depth-loft`) | depth | `HorizonRobotics/LoFT` | gpu | Apache-2.0; DINOv3 License (bundled encoder) | restricted | discoverable (not wired) |
+| SAM 3.1 (concept-promptable video mask) (`alpha-sam31`) | alpha | `facebook/sam3.1` | gpu | SAM License (Meta) | restricted | discoverable (not wired) |
+| ViGeo 1.1 (video depth+normals) (`depth-normal-vigeo11`) | depth+normal | `pkqbajng/ViGeo1.1` | gpu | CC-BY-NC-4.0 (non-commercial) | non-commercial | discoverable (not wired) |
 
 ## Wired restricted models (acknowledged)
 
