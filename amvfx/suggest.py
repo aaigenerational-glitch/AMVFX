@@ -16,6 +16,16 @@ reads short consecutive windows spread across the clip and only
 ever diffs neighbours inside a window. Signatures are downscaled
 before storage: 32 full-res float frames of a 4K clip would pin
 gigabytes in a preflight that promises to be light.
+
+Trim truth (v0.238.0, audit #5 remainder): sampling stays inside
+the job's trim range (start_frame/end_frame/max_frames) -- a hold
+ratio measured on frames the job will never process describes a
+different job. Every seek is checked (the set() result AND the
+reported position); a window whose seek did not land exactly is
+skipped, never read from wherever the backend ended up. Windows
+never overlap, so a short clip cannot double-count the same
+consecutive pair through two windows (the old near-end window
+clamped back over the previous one).
 """
 import math
 
@@ -27,7 +37,7 @@ _HOLD_THRESHOLD = _speed.PROFILES["balanced"]["hold_threshold"]
 _SIGNATURE_WIDTH = 160
 
 
-def _stats_from_pairs(pairs, sampled):
+def _stats_from_pairs(pairs, sampled, keep_blinks=True):
     """Hold ratio + mean motion from consecutive (a, b) pairs."""
     if not pairs:
         return {"sampled": sampled, "hold_ratio": 0.0,
@@ -41,7 +51,8 @@ def _stats_from_pairs(pairs, sampled):
             continue
         counted += 1
         motion += stats[0]
-        if _speed.is_held(a, b, _HOLD_THRESHOLD):
+        if _speed.is_held(a, b, _HOLD_THRESHOLD,
+                          keep_blinks=keep_blinks):
             holds += 1
     if not counted:
         return {"sampled": sampled, "hold_ratio": 0.0,
@@ -51,18 +62,19 @@ def _stats_from_pairs(pairs, sampled):
             "mean_motion": round(motion / counted, 4)}
 
 
-def analyse_frames(frames):
+def analyse_frames(frames, keep_blinks=True):
     """Hold ratio + mean motion from sampled float frames (0-1).
 
     ``frames`` must be consecutive neighbours for the ratio to mean
     anything; suggest_for_clip guarantees that per window."""
     frames = list(frames or [])
     return _stats_from_pairs(list(zip(frames, frames[1:])),
-                             len(frames))
+                             len(frames),
+                             keep_blinks=keep_blinks)
 
 
 def suggest(frames_estimate=1, width=0, height=0, hold_ratio=0.0,
-            gpu=False):
+            gpu=False, keep_blinks=True):
     """Recommended speed profile + reason, from clip facts."""
     try:
         frames = max(1, int(frames_estimate or 1))
@@ -99,7 +111,13 @@ def suggest(frames_estimate=1, width=0, height=0, hold_ratio=0.0,
         profile = "balanced"
         reason = "short clip -- Balanced, or Quality if you want " \
                  "alpha 1024"
+    # The recommendation always carries keep_blinks explicitly:
+    # measured holds already honour it, and Apply must not leave
+    # a previously-unticked guard off while claiming the
+    # suggested profile's reuse. Only a real False opts out;
+    # anything else sanitises to the safe default.
     return {"speed_profile": profile, "reason": reason,
+            "keep_blinks": keep_blinks is not False,
             "hold_ratio": hold,
             "effective_frames": round(effective)}
 
@@ -120,16 +138,82 @@ def _signature(frame):
     return frame[:, :, ::-1].astype(np.float32) / 255.0
 
 
+def _trim_value(name, value):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < 0:
+        raise ValueError(
+            f"{name} must be a non-negative integer frame index "
+            f"(0 = unset), got {value!r}")
+    return value
+
+
+def sample_windows(range_start, range_end, sample=32):
+    """Non-overlapping consecutive windows inside [start, end).
+
+    Pure and testable. Returns [(start, length), ...] with total
+    length <= sample, every window inside the range, windows in
+    order and disjoint -- so no consecutive pair is ever counted
+    twice. A range no longer than the sample is one window (the
+    whole trimmed clip); longer ranges get up to four windows
+    spread start/thirds/near-end, starts pushed forward rather
+    than clamped back over the previous window."""
+    range_start = _trim_value("range_start", range_start)
+    range_end = _trim_value("range_end", range_end)
+    try:
+        sample = max(2, int(sample or 32))
+    except (TypeError, ValueError, OverflowError):
+        sample = 32
+    length = range_end - range_start
+    if length <= 0:
+        return []
+    if length <= sample:
+        return [(range_start, length)]
+    windows = 4
+    per_window = max(2, sample // windows)
+    # Ideal starts spread across the range; the last window ends
+    # at range_end. Enforce disjointness by pushing a start to the
+    # previous window's end, and drop/shrink a window that no
+    # longer fits instead of overlapping.
+    last_start = range_end - per_window
+    out = []
+    prev_end = range_start
+    for i in range(windows):
+        ideal = range_start + round(
+            (last_start - range_start) * i / (windows - 1))
+        start = max(ideal, prev_end)
+        if start >= range_end:
+            break
+        take = min(per_window, range_end - start,
+                   sample - sum(n for _s, n in out))
+        if take < 2:
+            break
+        out.append((start, take))
+        prev_end = start + take
+    return out
+
+
 def suggest_for_clip(path, frames_estimate=1, width=0, height=0,
-                     gpu=False, sample=32):
-    """Sample consecutive windows across the clip and suggest.
+                     gpu=False, sample=32, keep_blinks=True,
+                     start_frame=0, end_frame=0, max_frames=0):
+    """Sample consecutive windows inside the trim range and suggest.
 
     Reads up to ``sample`` frames total as a few short consecutive
-    windows (start / thirds / near the end). Seeking is
-    backend-dependent (OpenCV docs: behaviour varies by backend),
-    but a window's internal neighbours are consecutive wherever the
-    seek actually landed, so the hold ratio stays honest."""
+    windows spread across [start_frame, end_frame) (end 0 = clip
+    end; max_frames caps the range length, exactly as Generate
+    trims). Seeking is backend-dependent, so each seek is checked:
+    cap.set() must succeed and the reported position must be the
+    window start, otherwise that window is skipped (counted in
+    ``seek_failures``) rather than sampled from the wrong frames.
+    Windows never overlap, so no pair is double-counted on short
+    clips. The result names the sampled range and windows."""
     import cv2
+    start_frame = _trim_value("start_frame", start_frame)
+    end_frame = _trim_value("end_frame", end_frame)
+    max_frames = _trim_value("max_frames", max_frames)
+    if end_frame and end_frame <= start_frame:
+        raise ValueError(
+            f"end_frame ({end_frame}) must be greater than "
+            f"start_frame ({start_frame}), or 0 for the clip end")
     try:
         sample = max(2, int(sample or 32))
     except (TypeError, ValueError, OverflowError):
@@ -137,43 +221,89 @@ def suggest_for_clip(path, frames_estimate=1, width=0, height=0,
     cap = cv2.VideoCapture(str(path))
     pairs = []
     sampled = 0
+    windows_read = []
+    seek_failures = 0
+    range_start = start_frame
+    range_end = None
     try:
         if not cap.isOpened():
             return None
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if total > sample:
-            windows = 4
-            per_window = max(2, sample // windows)
-            starts = [int(total * frac)
-                      for frac in (0.0, 0.33, 0.66, 0.9)]
-            starts = [min(s, max(0, total - per_window))
-                      for s in starts]
+        if total > 0:
+            if start_frame >= total:
+                return None
+            range_end = total
+            if end_frame:
+                range_end = min(range_end, end_frame)
+            if max_frames:
+                range_end = min(range_end, start_frame + max_frames)
+            if range_end - range_start < 2:
+                return None
+            windows = sample_windows(range_start, range_end, sample)
         else:
-            per_window = sample
-            starts = [0]
-        for start in starts:
+            # Container reports no frame count: the trim end cannot
+            # be spread over, so read one consecutive window at the
+            # trim start (seek checked below) and stop at the
+            # trim/max cap while reading.
+            cap_len = sample
+            if end_frame:
+                cap_len = min(cap_len, end_frame - start_frame)
+            if max_frames:
+                cap_len = min(cap_len, max_frames)
+            if cap_len < 2:
+                return None
+            windows = [(range_start, cap_len)]
+            range_end = range_start + cap_len
+        for start, take in windows:
             if sampled >= sample:
                 break
-            if start:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+            take = min(take, sample - sampled)
+            if take < 2:
+                break
+            # Seek success checked, position verified: reading
+            # from wherever a failed seek landed would sample
+            # outside the trim (or re-read a previous window).
+            try:
+                pos = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
+            except Exception:
+                pos = None
+            if pos != start:
+                ok_seek = cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+                try:
+                    landed = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
+                except Exception:
+                    landed = None
+                if not ok_seek or landed != start:
+                    seek_failures += 1
+                    continue
             prev = None
-            for _ in range(per_window):
-                if sampled >= sample:
-                    break
+            read = 0
+            for _ in range(take):
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
                 sig = _signature(frame)
                 sampled += 1
+                read += 1
                 if prev is not None:
                     pairs.append((prev, sig))
                 prev = sig
+            if read:
+                windows_read.append([start, read])
     finally:
         cap.release()
     if sampled < 2 or not pairs:
         return None
-    stats = _stats_from_pairs(pairs, sampled)
+    stats = _stats_from_pairs(pairs, sampled,
+                              keep_blinks=keep_blinks)
     out = suggest(frames_estimate, width, height,
-                  stats["hold_ratio"], gpu)
+                  stats["hold_ratio"], gpu,
+                  keep_blinks=keep_blinks)
     out.update(stats)
+    out.update({
+        "sample_range": [range_start, range_end],
+        "sample_windows": windows_read,
+        "seek_failures": seek_failures,
+        "pairs": len(pairs),
+    })
     return out

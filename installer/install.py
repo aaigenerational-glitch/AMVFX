@@ -207,10 +207,51 @@ def self_update_payload(log_fn=log):
 
 
 def _looks_like_install(target):
-    """True when target already holds an AMVFX install (app payload)."""
-    return os.path.isdir(target) and (
-        os.path.isfile(os.path.join(target, "app.py")) or
-        os.path.isdir(os.path.join(target, "amvfx")))
+    """True when target already holds an AMVFX install (app payload).
+
+    Strong marker only: a lone app.py (the most generic filename
+    in Python) or amvfx/ dir used to bypass the non-install
+    conflict refusal, so an unrelated project folder with an
+    app.py had its docs/examples/desktop deleted by an install
+    pointed at it. A real install always carries a version-like
+    VERSION plus the amvfx package and app.py together.
+    """
+    if not os.path.isdir(target):
+        return False
+    if not (os.path.isfile(os.path.join(target, "app.py"))
+            and os.path.isfile(os.path.join(
+                target, "amvfx", "__init__.py"))):
+        return False
+    try:
+        with open(os.path.join(target, "VERSION"),
+                  encoding="utf-8", errors="replace") as f:
+            return _looks_like_version(f.read().strip())
+    except OSError:
+        return False
+
+
+# Payload items that must exist with the right type before the
+# installer touches the target (mirror of amvfx.updater CORE_ITEMS):
+# a partial payload (truncated self-update archive, broken frozen
+# bundle) used to delete the installed copies of whatever it was
+# missing and report success.
+CORE_PAYLOAD = [("app.py", "file"), ("launch_amvfx.py", "file"),
+                (os.path.join("amvfx", "__init__.py"), "file"),
+                ("desktop", "dir"), ("installer", "dir"),
+                ("VERSION", "file"), ("requirements.txt", "file")]
+
+
+def _payload_problems():
+    problems = []
+    for item, kind in CORE_PAYLOAD:
+        path = os.path.join(PAYLOAD, item)
+        ok = (os.path.isfile(path) if kind == "file"
+              else os.path.isdir(path))
+        if not ok:
+            problems.append(f"{item} (expected {kind})")
+    if not problems and payload_version() == "0.0.0":
+        problems.append("VERSION (unreadable version)")
+    return problems
 
 
 def default_target():
@@ -313,26 +354,38 @@ def detect_ae_panel_dirs():
     return []
 
 
+def _ae_year(path):
+    for part in str(path).replace("\\", "/").split("/"):
+        for prefix in ("Adobe After Effects ", "After Effects "):
+            if part.startswith(prefix):
+                year = part[len(prefix):].strip()
+                if year.isdigit():
+                    return year
+    return None
+
+
 def detect_ae_user_panel_dirs(app_dirs=None):
     """Per-user ScriptUI Panels: Documents/Adobe/After Effects
-    <year>/Scripts/ScriptUI Panels (no admin needed)."""
+    <year>/Scripts/ScriptUI Panels (no admin needed). Union of
+    existing folders and folders derived from app installs: the
+    old found-only return never created the per-user folder for
+    a newer AE year, so its Program Files copy kept failing
+    Errno 13 (John, 2026-12-19)."""
     override = os.environ.get("AMVFX_AE_USER_PANEL_DIRS")
     if override:
         return [p for p in override.split(os.pathsep) if p]
     docs = os.path.join(os.path.expanduser("~"), "Documents", "Adobe")
-    found = sorted(glob.glob(os.path.join(
-        docs, "After Effects *", "Scripts", "ScriptUI Panels")))
-    if found:
-        return found
-    out = []
+    out = {}
+    for found in sorted(glob.glob(os.path.join(
+            docs, "After Effects *", "Scripts", "ScriptUI Panels"))):
+        out[_ae_year(found) or found] = found
     for d in app_dirs or []:
-        for part in d.replace("\\", "/").split("/"):
-            if part.startswith("Adobe After Effects "):
-                out.append(os.path.join(
-                    docs,
-                    "After Effects " + part.rsplit(" ", 1)[-1],
-                    "Scripts", "ScriptUI Panels"))
-    return sorted(set(out))
+        year = _ae_year(d)
+        if year and year not in out:
+            out[year] = os.path.join(
+                docs, "After Effects " + year, "Scripts",
+                "ScriptUI Panels")
+    return [out[k] for k in sorted(out)]
 
 
 def detect_cep_dir():
@@ -366,6 +419,24 @@ def install_app(target, dry):
             "AMVFX installer: the install folder is the installer "
             f"payload folder itself ({PAYLOAD}) -- choose a "
             "different folder; nothing was changed.")
+    # An ancestor of the payload is just as destructive (the swap
+    # rmtree'd the payload's own parent folder, source included),
+    # and a folder inside the payload copies the payload into
+    # itself. Refuse both directions.
+    _t = os.path.realpath(target)
+    _p = os.path.realpath(PAYLOAD)
+    if _p.startswith(_t + os.sep) or _t.startswith(_p + os.sep):
+        raise SystemExit(
+            "AMVFX installer: the install folder "
+            f"({target}) contains or sits inside the installer "
+            f"payload folder ({PAYLOAD}) -- choose a different "
+            "folder; nothing was changed.")
+    problems = _payload_problems()
+    if problems:
+        raise SystemExit(
+            "AMVFX installer: the installer payload is incomplete "
+            "(missing/wrong type: " + ", ".join(problems) + ") -- "
+            "re-download the installer; nothing was changed.")
     if os.path.isdir(target) and not _looks_like_install(target):
         # Payload names are generic (desktop/, docs/, examples/,
         # tests/...): installing into a non-AMVFX folder that
@@ -387,28 +458,55 @@ def install_app(target, dry):
     if dry:
         return
     os.makedirs(target, exist_ok=True)
-    for item in PAYLOAD_ITEMS:
-        src = os.path.join(PAYLOAD, item)
-        dst = os.path.join(target, item)
-        if os.path.isdir(src):
+    # Swap via a backup dir (updater parity): each old item is
+    # moved aside, not deleted, and only dropped once every new
+    # item is in place -- a copy failure mid-install used to
+    # leave a mixed-version install with the old items already
+    # rmtree'd. Backup lives inside target so os.replace stays
+    # on one filesystem.
+    backup = os.path.join(target, ".amvfx-install-backup")
+    shutil.rmtree(backup, ignore_errors=True)
+    if os.path.lexists(backup):
+        raise SystemExit(
+            "AMVFX installer: could not clear the previous "
+            f"install backup at {backup} (a file there may be "
+            "locked) -- close AMVFX/host apps, delete that "
+            "folder, and retry; nothing was changed.")
+    os.makedirs(backup)
+    swapped = []
+    try:
+        for item in PAYLOAD_ITEMS:
+            src = os.path.join(PAYLOAD, item)
+            dst = os.path.join(target, item)
+            if not os.path.lexists(src) and not os.path.lexists(dst):
+                continue
+            if os.path.lexists(dst):
+                os.replace(dst, os.path.join(backup, item))
+            swapped.append(item)
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, ignore=IGNORE)
+            elif os.path.isfile(src):
+                shutil.copy2(src, dst)
+            else:
+                # Item dropped from this release (core payload
+                # verified above, so absence is a retirement,
+                # not a partial payload): remove the stale copy
+                # instead of leaving an old module shadowing
+                # the new app.
+                log(f"Removed {item} (no longer in this release)")
+    except BaseException:
+        for item in swapped:
+            dst = os.path.join(target, item)
+            saved = os.path.join(backup, item)
             if os.path.isdir(dst) and not os.path.islink(dst):
-                shutil.rmtree(dst)
+                shutil.rmtree(dst, ignore_errors=True)
             elif os.path.lexists(dst):
                 os.remove(dst)
-            shutil.copytree(src, dst, ignore=IGNORE)
-        elif os.path.isfile(src):
-            if os.path.isdir(dst) and not os.path.islink(dst):
-                shutil.rmtree(dst)
-            shutil.copy2(src, dst)
-        elif os.path.lexists(dst):
-            # Item dropped from this release: the updater removes
-            # it, the installer used to leave the stale copy behind
-            # forever (an old module shadowing the new app).
-            if os.path.isdir(dst) and not os.path.islink(dst):
-                shutil.rmtree(dst)
-            else:
-                os.remove(dst)
-            log(f"Removed {item} (no longer in this release)")
+            if os.path.lexists(saved):
+                os.replace(saved, dst)
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
     # App icon binaries are generated from desktop/assets/icon.svg
     # (they cannot ride the text-only update channel).
     try:
@@ -595,7 +693,11 @@ def install_ae_panel(target, dry):
             # Errno 13: Program Files needs admin. AE also loads
             # the per-user Documents copy — install that instead
             # of failing (John, 2026-12-13).
-            user_dirs = detect_ae_user_panel_dirs(dirs)
+            year = _ae_year(d)
+            user_dirs = [ud for ud in
+                         detect_ae_user_panel_dirs(dirs)
+                         if _ae_year(ud) == year] or \
+                detect_ae_user_panel_dirs(dirs)
             done = False
             for ud in user_dirs:
                 try:

@@ -120,7 +120,7 @@ def test_presets_roundtrip_and_overrides():
     assert s.light("key").intensity == 2.5 and s.cel_steps == 4
     with pytest.raises(ValueError):
         relight.apply_overrides(s, ["nope=1"])
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError):
         relight.preset_settings("nope")
 
 

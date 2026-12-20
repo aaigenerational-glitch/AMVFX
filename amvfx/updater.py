@@ -327,6 +327,7 @@ _GENERATED_ICONS = (
     os.path.join("desktop", "assets", "icon.ico"),
     os.path.join("desktop", "renderer", "favicon.ico"),
     os.path.join("desktop", "renderer", "favicon.png"),
+    os.path.join("desktop", "renderer", "apple-touch-icon.png"),
     os.path.join("AE", "cep-extension", "images", "IconLight.png"),
     os.path.join("AE", "cep-extension", "images", "IconLight@2X.png"),
     os.path.join("AE", "cep-extension", "images", "IconDark.png"),
@@ -397,9 +398,16 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
         # Verify the archive really is AMVFX before touching the
         # installed payload - a truncated/wrong zip must not delete
         # the working app.
+        # Type matters, not just existence: a zip with app.py/ as
+        # a directory and desktop as a file passed the exists
+        # check and swapped the installed app.py file for a dir
+        # and desktop/ for a file, reporting success.
         missing_core = [item for item in CORE_ITEMS
-                        if not os.path.exists(
-                            os.path.join(src_root, item))]
+                        if not (os.path.isdir(os.path.join(
+                                    src_root, item))
+                                if item in ("desktop", "installer")
+                                else os.path.isfile(os.path.join(
+                                    src_root, item)))]
         if missing_core:
             raise RuntimeError(
                 "Update archive is incomplete (missing "

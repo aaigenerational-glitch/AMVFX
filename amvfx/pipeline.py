@@ -18,8 +18,9 @@ import threading
 
 import numpy as np
 
-from . import (__version__ as APP_VERSION, devices, geometry,
-               io_utils, naming, output_module, speed as speed_mod)
+from . import (__version__ as APP_VERSION, contact_sheet, devices,
+               geometry, io_utils, naming, output_module,
+               speed as speed_mod)
 
 class CancelledError(RuntimeError):
     """A generate/run was cancelled cooperatively (per-frame check).
@@ -28,6 +29,242 @@ class CancelledError(RuntimeError):
     mistake a cancelled job for a finished one; no manifest is written
     for a cancelled run.
     """
+
+
+# Depth polarity: internal depth is ALWAYS disparity-style
+# 1 = near (normal/AO/relight derive from it). The exported depth
+# pass may flip to near-black for hosts that expect 0 = near;
+# that flip touches the exported pass only, never internal depth.
+DEPTH_POLARITIES = ("near-white", "near-black")
+DEPTH_CONVENTIONS = {
+    "near-white": "white-near (1=near)",
+    "near-black": "black-near (0=near, 1=far)",
+}
+
+
+def validate_depth_polarity(value):
+    """Normalised depth polarity; None/absent = near-white default."""
+    if value is None:
+        return "near-white"
+    if isinstance(value, str) and value.strip().lower() in DEPTH_POLARITIES:
+        return value.strip().lower()
+    raise ValueError(
+        f"depth_polarity must be one of {DEPTH_POLARITIES}, "
+        f"got {value!r}")
+
+
+def depth_convention(polarity):
+    return DEPTH_CONVENTIONS[validate_depth_polarity(polarity)]
+
+
+def apply_depth_polarity(depth, polarity):
+    """Exported depth pass for ``polarity`` from internal 1=near depth.
+
+    near-white returns the internal array unchanged; near-black
+    returns 1-depth (a new array -- internal depth is never
+    mutated, so normal/AO derived from it cannot flip)."""
+    if validate_depth_polarity(polarity) == "near-white":
+        return depth
+    return (1.0 - np.clip(np.asarray(depth, dtype=np.float32),
+                          0.0, 1.0)).astype(np.float32)
+
+
+def internal_depth(depth, polarity):
+    """Internal 1=near depth from an exported pass of ``polarity``.
+
+    The inverse of apply_depth_polarity (the flip is its own
+    inverse): relight/stage read a near-black job's depth back to
+    1=near instead of silently relighting inside-out."""
+    return apply_depth_polarity(depth, polarity)
+
+
+# Alpha source: where the alpha pass comes from.
+#   auto   -- input when a still carries a non-opaque embedded
+#             alpha (a real matte; a fully opaque RGBA channel is
+#             not a matte, so auto falls through), else the legacy
+#             alpha_backend (chroma stays chroma, else model)
+#   input  -- passthrough of the still's embedded alpha, no model
+#   model  -- BiRefNet matte (alpha_backend="birefnet")
+#   chroma -- classic green/blue key (alpha_backend="chroma")
+# A non-auto alpha_source wins over alpha_backend (the CLI refuses
+# an explicitly conflicting pair instead of picking silently).
+ALPHA_SOURCES = ("auto", "input", "model", "chroma")
+ALPHA_SOURCE_EFFECTIVE = ("input", "model", "chroma")
+_ALPHA_BACKEND_FOR = {"input": "input", "model": "birefnet",
+                      "chroma": "chroma"}
+
+
+def validate_alpha_source(value):
+    """Normalised alpha source; None/absent = auto default."""
+    if value is None:
+        return "auto"
+    if isinstance(value, str) \
+            and value.strip().lower() in ALPHA_SOURCES:
+        return value.strip().lower()
+    raise ValueError(
+        f"alpha_source must be one of {ALPHA_SOURCES}, "
+        f"got {value!r}")
+
+
+def resolve_alpha_source(alpha_source="auto",
+                         alpha_backend="birefnet",
+                         has_alpha_channel=None,
+                         alpha_nonopaque=None, is_video=False):
+    """Effective alpha source: "input" | "model" | "chroma".
+
+    ``has_alpha_channel``/``alpha_nonopaque`` describe the input
+    still (None = unknown, e.g. a fingerprint computed before the
+    file is probed: auto then resolves to the backend, and the
+    caller that knows the file passes the effective value in).
+    Explicit input on video, or on a still with no alpha channel,
+    is refused with the fix named -- silently substituting a model
+    matte for the passthrough the user asked for would be a lie,
+    and video decode drops embedded alpha entirely."""
+    requested = validate_alpha_source(alpha_source)
+    if requested == "input":
+        if is_video:
+            raise ValueError(
+                "alpha_source=input passes a still's embedded "
+                "alpha through, but video decode drops embedded "
+                "alpha -- choose alpha_source=auto/model/chroma "
+                "for video, or export an RGBA still / image "
+                "sequence and generate from that")
+        if has_alpha_channel is False:
+            raise ValueError(
+                "alpha_source=input needs a still with an "
+                "embedded alpha channel, but this input has "
+                "none -- choose alpha_source=auto/model/chroma, "
+                "or supply an RGBA still (PNG/TIFF/WebP with "
+                "alpha)")
+        return "input"
+    if requested in ("model", "chroma"):
+        return requested
+    # auto: a chroma backend was an explicit legacy choice; it
+    # wins over an embedded matte the user never asked to use.
+    if alpha_backend == "chroma":
+        return "chroma"
+    if not is_video and has_alpha_channel and alpha_nonopaque:
+        return "input"
+    return "model"
+
+
+def resolve_alpha_source_for_input(input_path, alpha_source="auto",
+                                   alpha_backend="birefnet"):
+    """(effective, info) for a file input, probing a still's alpha.
+
+    Raises the resolve_alpha_source refusals for input+video and
+    input+alpha-less still. A missing/undecodable input does NOT
+    raise here: preflight owns that error (with its fix), so the
+    effective value is the tentative backend resolution and info
+    carries probe_error."""
+    requested = validate_alpha_source(alpha_source)
+    is_video = output_module.is_video_input(input_path)
+    info = {"requested": requested, "is_video": bool(is_video),
+            "has_alpha_channel": None, "alpha_nonopaque": None}
+    if is_video or not os.path.isfile(str(input_path)):
+        info["effective"] = resolve_alpha_source(
+            requested, alpha_backend, is_video=is_video
+            and os.path.isfile(str(input_path)))
+        return info["effective"], info
+    try:
+        probe = io_utils.probe_image(str(input_path))
+    except Exception as exc:
+        info["probe_error"] = str(exc)
+        info["effective"] = resolve_alpha_source(
+            requested, alpha_backend)
+        return info["effective"], info
+    info["has_alpha_channel"] = bool(probe.get("has_alpha"))
+    info["alpha_nonopaque"] = bool(probe.get("alpha_nonopaque"))
+    info["effective"] = resolve_alpha_source(
+        requested, alpha_backend,
+        has_alpha_channel=info["has_alpha_channel"],
+        alpha_nonopaque=info["alpha_nonopaque"])
+    return info["effective"], info
+
+
+def neutral_fill_transparent(frame, alpha):
+    """Composite a frame over neutral mid-grey by its alpha.
+
+    Transparent pixels in an RGBA still often carry garbage RGB
+    (black, white, leftover paint); feeding that to depth/alpha/
+    intrinsics models invents geometry in the see-through area.
+    Opaque pixels are untouched; the source pass keeps the
+    original RGB -- this fill is for model stages only."""
+    a = np.clip(np.asarray(alpha, dtype=np.float32), 0.0, 1.0)
+    return (np.asarray(frame, dtype=np.float32) * a[:, :, None]
+            + 0.5 * (1.0 - a[:, :, None])).astype(np.float32)
+
+
+def _normalise_input_alpha(input_alpha, frames):
+    """Per-frame embedded alpha list, or None when not supplied.
+
+    Accepts one HxW (or HxWx1) array for a still, or a list with
+    one array per frame. Shape/finiteness are validated here so a
+    mismatched matte fails before any model stage, not at export."""
+    if input_alpha is None:
+        return None
+    if isinstance(input_alpha, np.ndarray) \
+            and input_alpha.ndim in (2, 3):
+        alphas = [input_alpha]
+    else:
+        try:
+            alphas = list(input_alpha)
+        except TypeError:
+            raise ValueError(
+                "input_alpha must be an HxW array or a list of "
+                f"them, got {input_alpha!r}") from None
+    if len(alphas) != len(frames):
+        raise ValueError(
+            f"input_alpha has {len(alphas)} frame(s) for "
+            f"{len(frames)} input frame(s) -- supply one embedded "
+            "alpha per frame, or none")
+    out = []
+    for i, alpha in enumerate(alphas):
+        arr = np.asarray(alpha)
+        if arr.ndim == 3 and arr.shape[2] == 1:
+            arr = arr[:, :, 0]
+        if arr.shape != frames[i].shape[:2]:
+            raise ValueError(
+                f"input_alpha frame {i} shape {arr.shape} does "
+                f"not match frame shape {frames[i].shape[:2]}")
+        if arr.dtype.kind == "u":
+            arr = arr.astype(np.float32) \
+                / float(np.iinfo(arr.dtype).max)
+        elif arr.dtype.kind == "f":
+            if not np.isfinite(arr).all():
+                raise ValueError(
+                    f"input_alpha frame {i} contains NaN/inf")
+            arr = np.clip(arr, 0.0, 1.0).astype(np.float32)
+        else:
+            raise ValueError(
+                f"input_alpha frame {i} has dtype {arr.dtype} -- "
+                "alpha must be float in [0, 1] or uint8/uint16")
+        out.append(np.ascontiguousarray(arr, dtype=np.float32))
+    return out
+
+
+def make_hold_report(count, frames, threshold, per_stage_skipped=None,
+                     keep_blinks=True):
+    """Structured held-frame report for provenance + manifest.
+
+    The reuse used to live only in provenance strings the manifest
+    dropped, so a finished job could not say how many frames were
+    holds, at what threshold, or which stages skipped work."""
+    count = int(count or 0)
+    frames = int(frames or 0)
+    return {
+        "count": count,
+        "frames": frames,
+        "ratio": round(count / frames, 6) if frames else 0.0,
+        "threshold": float(threshold or 0.0),
+        # Whether the character-region (keep-blinks) guard decided
+        # these holds, so a manifest never implies blink-safe
+        # reuse for a job that ran the legacy full-frame guard.
+        "keep_blinks": keep_blinks is not False,
+        "per_stage_skipped": {
+            str(k): int(v)
+            for k, v in (per_stage_skipped or {}).items()},
+    }
 
 
 def _check_cancel(cancel_event, where=""):
@@ -48,7 +285,14 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                         key_smoothness, max_frames, max_width, start_frame,
                         end_frame, output_mode, exr_companion, image_format,
                         video_container, video_codec, video_crf,
-                        export_fps, device, speed_settings=None):
+                        export_fps, device, speed_settings=None,
+                        depth_polarity="near-white",
+                        alpha_source="auto",
+                        alpha_source_effective=None,
+                        settings_in_output_name=False,
+                        settings_suffix="",
+                        temporal_deflicker=0.0,
+                        onnx_provider="auto", onnx_fp16=False):
     """Everything that decides a job's output, for resume matching.
 
     The manifest used to record only the input's basename, so two
@@ -81,8 +325,24 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
     codec = str(video_codec).lower() if video_codec else None
     is_video = output_module.is_video_input(input_path)
     has_alpha = "alpha" in chosen_set
-    chroma = has_alpha and alpha_backend == "chroma"
-    birefnet = has_alpha and alpha_backend != "chroma"
+    # Effective alpha source decides the alpha bytes: input
+    # passthrough vs model vs chroma are different jobs even at
+    # identical sizes, so it is fingerprinted (requested auto and
+    # explicit input resolving to the same effective source are
+    # the same job). Callers that probed the file pass the
+    # effective value; without it auto resolves to the backend.
+    if alpha_source_effective is not None:
+        if alpha_source_effective not in ALPHA_SOURCE_EFFECTIVE:
+            raise ValueError(
+                "alpha_source_effective must be one of "
+                f"{ALPHA_SOURCE_EFFECTIVE}, "
+                f"got {alpha_source_effective!r}")
+        alpha_effective = alpha_source_effective
+    else:
+        alpha_effective = resolve_alpha_source(
+            alpha_source, alpha_backend, is_video=is_video)
+    chroma = has_alpha and alpha_effective == "chroma"
+    birefnet = has_alpha and alpha_effective == "model"
     has_normal = "normal" in chosen_set
     # Marigold runs only on gpu, for intrinsics or normals. A
     # NormalCrafter job still generates Marigold/lite normals first
@@ -96,6 +356,16 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
     depth_stage = bool(chosen_set & {"depth", "ao"}) or (
         has_normal and profile != "gpu")
     model_stage = depth_stage or birefnet or marigold
+    # Temporal deflicker smooths the depth stage (depth/ao and
+    # lite normals derived from it) and Marigold normals. It
+    # decides nothing on a still, without those passes, or when
+    # NormalCrafter replaces the normal pass afterwards, so it
+    # canonicalises to None there instead of busting resume.
+    deflicker_strength = validate_temporal_deflicker(
+        temporal_deflicker)
+    deflicker_matters = is_video and (
+        depth_stage or (has_normal and profile == "gpu"
+                        and normal_backend != "normalcrafter"))
     video = mode == "video"
     # CRF/preset decide nothing for ProRes (fixed profile) and
     # nothing at all outside video mode.
@@ -108,6 +378,20 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                            if marigold else None),
         "encode_preset": (speed_in.get("encode_preset")
                           if crf_matters else None),
+        # Held-frame reuse tolerance decides output on video
+        # (quality 0.0 exact-only vs balanced 0.0005): omitting
+        # it let a balanced job resume a quality job (or the
+        # reverse) as "identical" when sizes happened to match.
+        "hold_threshold": (speed_in.get("hold_threshold")
+                           if model_stage and is_video else None),
+        # Keep-blinks decides which frames reuse a pass at any
+        # nonzero threshold; at Quality's exact-only 0.0 it can
+        # change nothing, so it canonicalises away there (and on
+        # stills / model-free jobs, like hold_threshold).
+        "keep_blinks": (bool(speed_in.get("keep_blinks", True))
+                        if model_stage and is_video
+                        and speed_in.get("hold_threshold")
+                        else None),
         # The profile name itself decides nothing once the
         # effective per-pass sizes above are recorded.
         "speed_profile": None,
@@ -125,7 +409,9 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
             "marigold_steps": marigold_steps if marigold else None,
             "normal_format": normal_format if has_normal else None,
             "normal_backend": normal_backend if has_normal else None,
-            "alpha_backend": alpha_backend if has_alpha else None,
+            "alpha_backend": (_ALPHA_BACKEND_FOR[alpha_effective]
+                              if has_alpha else None),
+            "alpha_source": alpha_effective if has_alpha else None,
             "key_color": key_color if chroma else None,
             "key_similarity": key_similarity if chroma else None,
             "key_smoothness": key_smoothness if chroma else None,
@@ -141,7 +427,31 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
             "video_codec": codec if video else None,
             "video_crf": video_crf if crf_matters else None,
             "export_fps": export_fps,
+            # Exported-depth flip decides the depth pass bytes;
+            # without a depth pass it decides nothing (canonical
+            # None, like the other pass-scoped settings).
+            "depth_polarity": (validate_depth_polarity(depth_polarity)
+                               if "depth" in chosen_set else None),
             "device": device if model_stage else None,
+            # ONNX provider preference + FP16 decide the alpha/depth
+            # bytes (different provider/precision, different matte);
+            # canonical None when no ONNX stage runs.
+            "onnx_provider": (
+                devices.validate_provider_preference(onnx_provider)
+                if depth_stage or birefnet else None),
+            "onnx_fp16": (devices.validate_fp16(onnx_fp16)
+                          if depth_stage or birefnet else None),
+            # Opt-in settings-in-output-name: the suffix is part
+            # of the job's identity (a suffixed folder must never
+            # resume an unsuffixed job or a different variant),
+            # recorded even when the alpha/depth stages it names
+            # canonicalise away above for pass subsets.
+            "settings_in_output_name":
+                bool(settings_in_output_name),
+            "settings_suffix": (str(settings_suffix)
+                                if settings_in_output_name else ""),
+            "temporal_deflicker": (deflicker_strength
+                                   if deflicker_matters else None),
             "speed": speed}
 
 
@@ -182,6 +492,34 @@ def _sequence_frame_dims(path):
     if img is None or img.size == 0:
         return None
     return int(img.shape[1]), int(img.shape[0])
+
+
+def _movie_probe(path):
+    """(width, height, frame_count) of a pass movie, or None.
+
+    Resume used to accept any non-zero movie file: a header-
+    corrupted source.mp4 resumed as "verified complete". Opening
+    with OpenCV and reading the first frame proves decodability;
+    count is the container's claim (0 = unknown, not a failure).
+    """
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(path))
+        try:
+            if not cap.isOpened():
+                return None
+            ok, frame = cap.read()
+            if not ok or frame is None or frame.size == 0:
+                return None
+            try:
+                count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            except Exception:
+                count = 0
+            return (int(frame.shape[1]), int(frame.shape[0]), count)
+        finally:
+            cap.release()
+    except Exception:
+        return None
 
 
 def check_resume(out_dir, fingerprint):
@@ -349,6 +687,28 @@ def check_resume(out_dir, fingerprint):
         return None, (f"previous job is incomplete (missing {shown}"
                       f"{more}; {len(missing_files)} missing of "
                       f"{len(expected)} files)")
+    if mode == "video":
+        want_res = exports.get("video_resolution")
+        for rel in expected:
+            probe = _movie_probe(os.path.join(out_dir, rel))
+            if probe is None:
+                return None, (f"previous job movie {rel} is "
+                              "corrupt/undecodable — regenerating "
+                              "instead of resuming a broken movie")
+            pw, ph, pcount = probe
+            if (isinstance(want_res, (list, tuple))
+                    and len(want_res) == 2
+                    and all(_is_int(v) and v > 0 for v in want_res)
+                    and (pw, ph) != (int(want_res[0]),
+                                     int(want_res[1]))):
+                return None, (f"previous job movie {rel} is "
+                              f"{pw}x{ph}, not the manifest's "
+                              f"{want_res[0]}x{want_res[1]} — "
+                              "regenerating")
+            if pcount > 0 and pcount != frames:
+                return None, (f"previous job movie {rel} holds "
+                              f"{pcount} frames, not the "
+                              f"manifest's {frames} — regenerating")
     # Decode-check the first/last sequence frame of each pass
     # against the manifest resolution: existence + non-zero size
     # (the old check) resumed jobs whose frames were corrupt
@@ -515,7 +875,9 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
                      normal_format="opengl", alpha_backend="birefnet",
                      key_color="green", key_similarity=0.25,
                      key_smoothness=0.15, device="auto",
-                     alpha_quality=False):
+                     alpha_quality=False, depth_polarity="near-white",
+                     alpha_source="auto", onnx_provider="auto",
+                     onnx_fp16=False):
     """Validate a generate/run request before any model or file work.
 
     Returns the normalised pass list. Historically an empty list meant
@@ -525,6 +887,8 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
     expensive model passes run.
     """
     devices.validate_device(device)
+    devices.validate_provider_preference(onnx_provider)
+    devices.validate_fp16(onnx_fp16)
     if profile not in PROFILES:
         raise ValueError(f"profile must be one of {PROFILES}, "
                          f"got {profile!r}")
@@ -565,6 +929,8 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
     if alpha_backend not in ("birefnet", "chroma"):
         raise ValueError("alpha_backend must be 'birefnet' or 'chroma', "
                          f"got {alpha_backend!r}")
+    validate_depth_polarity(depth_polarity)
+    validate_alpha_source(alpha_source)
     if key_color not in ("green", "blue"):
         raise ValueError(f"key_color must be 'green' or 'blue', "
                          f"got {key_color!r}")
@@ -577,13 +943,56 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
 
 
 # Mean absolute source-frame difference above which a frame is a
-# scene cut for alpha smoothing. A hard cut changes most pixels
-# strongly; ordinary motion/camera moves stay well under this.
-ALPHA_SCENE_CUT_THRESHOLD = 0.30
+# scene cut. A hard cut changes most pixels strongly; ordinary
+# motion/camera moves stay well under this. It is deliberately
+# orders of magnitude above the held-frame thresholds (<= 0.002):
+# a hold is "same drawing", a cut is "different shot" -- the two
+# detectors must never agree on a frame.
+SCENE_CUT_THRESHOLD = 0.30
+ALPHA_SCENE_CUT_THRESHOLD = SCENE_CUT_THRESHOLD
+
+
+def detect_scene_cuts(frames, threshold=SCENE_CUT_THRESHOLD):
+    """Frame indices where a hard cut lands (first frame of the
+    new shot), by mean absolute difference from the previous
+    frame. Holds (near-identical frames) and ordinary motion stay
+    far below ``threshold``; only a shot change crosses it."""
+    cuts = []
+    prev = None
+    for i, frame in enumerate(frames or []):
+        arr = np.asarray(frame, dtype=np.float32)
+        if prev is not None and arr.shape == prev.shape:
+            diff = float(np.mean(np.abs(arr - prev)))
+            if diff > float(threshold):
+                cuts.append(i)
+        prev = arr
+    return cuts
+
+
+def make_scene_cut_report(cuts, frames,
+                          threshold=SCENE_CUT_THRESHOLD,
+                          hold_threshold=0.0):
+    """Structured scene-cut report for provenance + manifest.
+
+    ``alpha_temporal_applied`` / ``alpha_temporal_reset_frames``
+    start false/empty and are filled in by generate() only when
+    alpha temporal smoothing actually ran -- a source-only or
+    passthrough-alpha job records its cuts without claiming a
+    smoothing reset that never happened."""
+    cuts = [int(c) for c in (cuts or [])]
+    return {
+        "cuts": cuts,
+        "count": len(cuts),
+        "frames": int(frames or 0),
+        "threshold": float(threshold),
+        "hold_threshold": float(hold_threshold or 0.0),
+        "alpha_temporal_applied": False,
+        "alpha_temporal_reset_frames": [],
+    }
 
 
 def _smooth_alpha(alphas, weight_prev: float = 0.35, frames=None,
-                  info=None):
+                  info=None, scene_cuts=None):
     """Light exponential temporal smoothing for video mattes.
 
     Resets at scene cuts: blending the previous shot's matte into
@@ -592,17 +1001,25 @@ def _smooth_alpha(alphas, weight_prev: float = 0.35, frames=None,
     source ``frames`` (when given; otherwise between the alphas
     themselves at a stricter threshold, since a subject entering
     frame also moves the matte). Cut frame indices are recorded
-    in ``info["scene_cuts"]`` for provenance."""
+    in ``info["scene_cuts"]`` for provenance. ``scene_cuts`` (the
+    job-level detect_scene_cuts list) wins when given, so the
+    reset frames are exactly the cuts the manifest records --
+    smoothing never resets at an unrecorded frame, or blends
+    across a recorded one."""
     out = []
     prev = None
     prev_frame = None
     cuts = []
+    known_cuts = (set(int(c) for c in scene_cuts)
+                  if scene_cuts is not None else None)
     for i, a in enumerate(alphas):
         frame = frames[i] if frames is not None and i < len(frames) \
             else None
         is_cut = False
         if prev is not None and prev.shape == a.shape:
-            if frame is not None and prev_frame is not None \
+            if known_cuts is not None:
+                is_cut = i in known_cuts
+            elif frame is not None and prev_frame is not None \
                     and frame.shape == prev_frame.shape:
                 diff = float(np.mean(np.abs(
                     np.asarray(frame, dtype=np.float32)
@@ -641,6 +1058,104 @@ def _temporal_note(n, smooth_info):
     return note + ")"
 
 
+# Temporal deflicker (opt-in): depth/normal models re-estimate
+# every frame independently, so a static shot's depth/normal can
+# pulse frame to frame even when the drawing does not move.
+# Strength is the EMA weight on the previous OUTPUT frame;
+# 0 = off (the default -- output is byte-identical to before),
+# capped at 0.9 so a frame can never freeze the shot at frame 0.
+TEMPORAL_DEFLICKER_MAX = 0.9
+
+
+def validate_temporal_deflicker(value):
+    """Normalised deflicker strength; None/absent = 0 (off).
+
+    Strict like the other numeric settings: a bool or a string
+    ("0.5", "false") must never silently switch smoothing on,
+    and NaN/inf would poison every blended frame."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not _is_finite_number(value) \
+            or not 0.0 <= float(value) <= TEMPORAL_DEFLICKER_MAX:
+        raise ValueError(
+            "temporal_deflicker must be a number in "
+            f"[0, {TEMPORAL_DEFLICKER_MAX}] (0 = off, the "
+            f"default), got {value!r}")
+    return float(value)
+
+
+def _renormalise_normal(normal):
+    """Unit-length normals from an EMA-blended encoded normal.
+
+    Blending two unit vectors shrinks the result; without
+    renormalising, a deflickered normal pass would shade weaker
+    than the model produced. Zero vectors (opposing normals
+    cancelling) keep the blended value -- there is no honest
+    direction to restore."""
+    vec = np.asarray(normal, dtype=np.float32) * 2.0 - 1.0
+    length = np.sqrt(np.sum(vec * vec, axis=2, keepdims=True))
+    safe = np.where(length > 1e-6, length, 1.0)
+    unit = np.where(length > 1e-6, vec / safe, vec)
+    return np.clip(unit * 0.5 + 0.5, 0.0, 1.0).astype(np.float32)
+
+
+def _temporal_deflicker(arrays, strength, scene_cuts=(),
+                        hold_mask=(), renormalise_normal=False):
+    """EMA temporal smoothing for a depth/normal sequence.
+
+    Resets at scene cuts: the cut frame is its own raw estimate,
+    never blended with the previous shot (that would ghost the
+    old shot's geometry into the new one). Held frames copy the
+    previous OUTPUT exactly and leave the EMA state untouched:
+    a hold is the same drawing, so its pass must stay identical
+    to the anchor's output instead of drifting toward the raw
+    estimate frame by frame. Strength 0 returns copies, so the
+    caller can use the result unconditionally."""
+    strength = validate_temporal_deflicker(strength)
+    cuts = set(int(c) for c in (scene_cuts or []))
+    out = []
+    prev = None
+    for i, arr in enumerate(arrays or []):
+        arr = np.asarray(arr, dtype=np.float32)
+        if prev is None or strength == 0.0 or i in cuts \
+                or arr.shape != prev.shape:
+            cur = arr.copy()
+        elif i < len(hold_mask or []) and hold_mask[i]:
+            cur = prev.copy()
+        else:
+            cur = ((1.0 - strength) * arr
+                   + strength * prev).astype(np.float32)
+            if renormalise_normal and cur.ndim == 3 \
+                    and cur.shape[2] == 3:
+                cur = _renormalise_normal(cur)
+        out.append(cur)
+        # A held frame must not move the state: prev already
+        # equals cur there, so this is a no-op for holds and the
+        # reset/blend update everywhere else.
+        prev = cur
+    return out
+
+
+def _deflicker_report(strength, smoothed, scene_cuts, hold_mask,
+                      frames):
+    """Structured deflicker report for provenance + manifest.
+
+    ``applied`` is only true when a pass was actually smoothed
+    over more than one frame -- a still, a source-only job, or
+    strength 0 records the setting without claiming an effect."""
+    strength = validate_temporal_deflicker(strength)
+    smoothed = list(smoothed or [])
+    return {
+        "strength": strength,
+        "applied": bool(strength > 0 and smoothed
+                        and int(frames or 0) > 1),
+        "smoothed": smoothed,
+        "reset_frames": [int(c) for c in (scene_cuts or [])],
+        "hold_frames": [i for i, held in enumerate(hold_mask or [])
+                        if held],
+    }
+
+
 def generate(frames, profile: str = "lite", passes=None,
             alpha_quality=None, marigold_steps: int = 0,
             speed_profile: str = "balanced", alpha_size: int = 0,
@@ -648,13 +1163,34 @@ def generate(frames, profile: str = "lite", passes=None,
             normal_format: str = "opengl", progress=None,
             alpha_backend: str = "birefnet", key_color: str = "green",
             key_similarity: float = 0.25, key_smoothness: float = 0.15,
-            device: str = "auto", cancel_event=None):
+            device: str = "auto", cancel_event=None,
+            depth_polarity: str = "near-white",
+            alpha_source: str = "auto", input_alpha=None,
+            keep_blinks: bool = True,
+            temporal_deflicker: float = 0.0,
+            onnx_provider: str = "auto",
+            onnx_fp16: bool = False):
     """Generate passes for a list of RGB float frames.
 
+    alpha_source: "auto" (embedded alpha passthrough when
+        ``input_alpha`` is a non-opaque matte, else the backend),
+        "input" (passthrough, no alpha model), "model" (BiRefNet)
+        or "chroma" (classic key). A non-auto source wins over
+        alpha_backend. Transparent pixels are neutral-filled
+        before every model stage; the source pass keeps the
+        original RGB.
     alpha_backend: "birefnet" (AI matte, default) or "chroma" (classic
         green/blue-screen key from amvfx.keying — no model; the source
         pass of a chroma job is the despilled frame, noted in provenance).
     key_color / key_similarity / key_smoothness only apply to "chroma".
+    temporal_deflicker: opt-in EMA strength in [0, 0.9] (0 = off)
+        smoothing depth (and the lite normal/AO derived from it)
+        and Marigold normals across frames, resetting at scene
+        cuts and holding held frames exact.
+    onnx_provider / onnx_fp16: ONNX provider preference
+        (auto/cuda/directml/coreml/cpu) and opt-in FP16 where the
+        provider supports it; progress + provenance name the actual
+        provider, precision and any fallback.
 
     Returns (per_frame_passes, provenance) where per_frame_passes is a list
     of dicts pass_name -> float array.
@@ -663,16 +1199,42 @@ def generate(frames, profile: str = "lite", passes=None,
                             alpha_quality=alpha_quality,
                             alpha_size=alpha_size,
                             depth_size=depth_size,
-                            marigold_steps=marigold_steps)
+                            marigold_steps=marigold_steps,
+                            keep_blinks=keep_blinks)
     alpha_quality = eff["alpha_quality"]
     marigold_steps = eff["marigold_steps"]
+    depth_polarity = validate_depth_polarity(depth_polarity)
+    alpha_source = validate_alpha_source(alpha_source)
+    temporal_deflicker = validate_temporal_deflicker(
+        temporal_deflicker)
     passes = validate_request(profile, passes, marigold_steps,
                               normal_format, alpha_backend, key_color,
                               key_similarity, key_smoothness, device,
-                              alpha_quality=alpha_quality)
+                              alpha_quality=alpha_quality,
+                              depth_polarity=depth_polarity,
+                              alpha_source=alpha_source,
+                              onnx_provider=onnx_provider,
+                              onnx_fp16=onnx_fp16)
     device = devices.validate_device(device)
+    onnx_provider = devices.validate_provider_preference(
+        onnx_provider)
+    onnx_fp16 = devices.validate_fp16(onnx_fp16)
     normal_format = str(normal_format).lower()
     frames = normalise_frames(frames)
+    input_alphas = _normalise_input_alpha(input_alpha, frames)
+    alpha_nonopaque = bool(input_alphas) and any(
+        float(a.min()) < 0.999 for a in input_alphas)
+    alpha_effective = resolve_alpha_source(
+        alpha_source, alpha_backend,
+        has_alpha_channel=input_alphas is not None,
+        alpha_nonopaque=alpha_nonopaque)
+    # Model stages see the neutral-filled frame; the source pass
+    # (assembly below) keeps the original RGB.
+    model_frames = [
+        neutral_fill_transparent(frame, input_alphas[i])
+        if input_alphas is not None
+        and float(input_alphas[i].min()) < 0.999 else frame
+        for i, frame in enumerate(frames)]
     _check_cancel(cancel_event, "start")
     provenance = {}
     n = len(frames)
@@ -700,7 +1262,7 @@ def generate(frames, profile: str = "lite", passes=None,
     _stages = []
     if needs_depth:
         _stages.append("depth")
-    if "alpha" in passes:
+    if "alpha" in passes and alpha_effective != "input":
         _stages.append("alpha")
     if profile == "gpu" and any(p in passes for p in
                                  ("basecolor", "roughness", "metallic",
@@ -725,18 +1287,44 @@ def generate(frames, profile: str = "lite", passes=None,
     # channel-averaged signature froze small unsampled motion (a
     # mouth between grid points) and equal-mean colour swaps.
     _anchor = None
-    for _i, _frame in enumerate(frames):
+    for _i, _frame in enumerate(model_frames):
         if _anchor is not None and speed_mod.is_held(
-                _anchor, _frame, _hold_threshold):
+                _anchor, _frame, _hold_threshold,
+                keep_blinks=eff["keep_blinks"]):
             hold_mask[_i] = True
         else:
             _anchor = _frame
     hold_count = sum(hold_mask)
+    # Structured report from the start (count 0 included): the
+    # manifest carries it verbatim, per_stage_skipped fills in as
+    # each stage reuses held frames.
+    provenance["hold_report"] = make_hold_report(
+        hold_count, n, _hold_threshold,
+        keep_blinks=eff["keep_blinks"])
+    # Scene cuts, detected once per job whatever passes were
+    # chosen (they used to exist only inside alpha temporal
+    # smoothing, so a depth/source job recorded none and hosts
+    # could not split shots). Same model_frames + threshold the
+    # alpha smoothing resets on; the report records whether that
+    # reset actually applied.
+    scene_cuts = detect_scene_cuts(model_frames)
+    provenance["scene_cuts"] = scene_cuts
+    provenance["scene_cut_report"] = make_scene_cut_report(
+        scene_cuts, n, hold_threshold=_hold_threshold)
+    if scene_cuts:
+        say(f"Scene cuts: {len(scene_cuts)} hard cut(s) at "
+            f"frame(s) {', '.join(str(c) for c in scene_cuts[:12])}"
+            + (f" and {len(scene_cuts) - 12} more"
+               if len(scene_cuts) > 12 else "")
+            + " (alpha smoothing resets there)", 0.05)
     if hold_count:
         provenance["hold_frames"] = (
             f"{hold_count}/{n} held frames reuse the previous "
             f"frame's pass (threshold {_hold_threshold:g}"
-            + (", exact only" if _hold_threshold == 0 else "")
+            + (", exact only" if _hold_threshold == 0
+               else ", keep-blinks region guard"
+               if eff["keep_blinks"]
+               else ", keep-blinks off (full-frame only)")
             + ")")
 
     def run_stage(name, label, fn):
@@ -746,7 +1334,7 @@ def generate(frames, profile: str = "lite", passes=None,
         out = []
         prev_out = None
         skipped = 0
-        for i, frame in enumerate(frames):
+        for i, frame in enumerate(model_frames):
             # Held frame: reuse the previous frame's pass instead
             # of re-running the model (mask computed once above).
             if hold_mask[i] and prev_out is not None:
@@ -788,6 +1376,8 @@ def generate(frames, profile: str = "lite", passes=None,
             finally:
                 stop_hb.set()
         if skipped:
+            provenance["hold_report"]["per_stage_skipped"][name] = \
+                skipped
             provenance.setdefault("hold_frame_reuse", {})[name] = \
                 f"{skipped}/{n} held frames reused the previous " \
                 "frame's pass"
@@ -803,28 +1393,87 @@ def generate(frames, profile: str = "lite", passes=None,
             0.05 + 0.9 * (idx + 1) / total_stages)
         return out
 
-    device_info = {"requested": device}
+    device_info = {"requested": device,
+                   "provider_preference": onnx_provider,
+                   "precision_requested":
+                       "fp16" if onnx_fp16 else "fp32"}
+    # Only pass the new backend kwargs when they differ from the
+    # defaults, so third-party/stub backends with the pre-v0.238.0
+    # constructor shape keep working on the default path.
+    _onnx_kwargs = {}
+    if onnx_provider != "auto" or onnx_fp16:
+        _onnx_kwargs = {"provider_preference": onnx_provider,
+                        "fp16": onnx_fp16}
+
+    def _onnx_note(model_info):
+        """Progress warning naming provider/precision fallbacks."""
+        notes = []
+        if model_info.get("fallback_reason"):
+            notes.append(model_info["fallback_reason"])
+        if model_info.get("precision_fallback_reason"):
+            notes.append(model_info["precision_fallback_reason"])
+        return "; ".join(notes)
+
+    def _onnx_label(model_info):
+        return (f"ONNX {model_info.get('provider', '?')}, "
+                f"{model_info.get('precision', 'fp32')}")
+    deflicker_smoothed = []
 
     # ---- AI passes, frame by frame -------------------------------------
     from .backends import DepthAnythingOnnx, BiRefNetOnnx
     raw_depths = None
     if needs_depth:
         depth_model = DepthAnythingOnnx(device=device,
-                                       size=eff["depth_size"])
+                                       size=eff["depth_size"],
+                                       **_onnx_kwargs)
         device_info["onnx_depth"] = depth_model.device_info
+        _note = _onnx_note(depth_model.device_info)
+        if _note:
+            say(f"Warning: depth {_note}")
         raw_depths = run_stage(
             "depth",
-            f"Depth: Depth Anything V2 Small (ONNX "
-            f"{depth_model.device_info['provider']})",
+            f"Depth: Depth Anything V2 Small {eff['depth_size']} "
+            f"({_onnx_label(depth_model.device_info)}, "
+            f"{depth_convention(depth_polarity)})",
             depth_model.raw_depth)
+        if temporal_deflicker > 0 and n > 1:
+            # Smooth the RAW depth before clip-wide normalisation
+            # (and before normal/AO derive from it), resetting at
+            # the recorded scene cuts and holding held frames
+            # exact -- see _temporal_deflicker.
+            raw_depths = _temporal_deflicker(
+                raw_depths, temporal_deflicker,
+                scene_cuts=scene_cuts, hold_mask=hold_mask)
+            deflicker_smoothed.append("depth")
         provenance["depth"] = ("model: depth-anything/Depth-Anything-V2-Small (Apache-2.0), normalized clip-wide, "
-                               f"ONNX {depth_model.device_info['provider']}")
+                               f"depth size {eff['depth_size']}, "
+                               f"{_onnx_label(depth_model.device_info)}, "
+                               f"exported {depth_convention(depth_polarity)}"
+                               + (" (flipped from internal 1=near; "
+                                  "normal/AO/relight unaffected)"
+                                  if depth_polarity == "near-black"
+                                  else "")
+                               + (f"; temporal deflicker "
+                                  f"{temporal_deflicker:g} (resets "
+                                  "at scene cuts, holds exact)"
+                                  if "depth" in deflicker_smoothed
+                                  else ""))
         del depth_model
 
     alphas = None
     despilled = None
     if "alpha" in passes:
-        if alpha_backend == "chroma":
+        if alpha_effective == "input":
+            # Passthrough: exact embedded matte, no model, no
+            # temporal smoothing (a still has one frame; a
+            # programmatic sequence keeps each frame's own matte).
+            alphas = [a.copy() for a in input_alphas]
+            provenance["alpha"] = (
+                "input: embedded alpha channel passthrough "
+                "(no model, no temporal smoothing; transparent "
+                "pixels neutral-filled before depth/other model "
+                "stages, source pass keeps original RGB)")
+        elif alpha_effective == "chroma":
             from . import keying
             keyed = run_stage(
                 "alpha",
@@ -842,14 +1491,22 @@ def generate(frames, profile: str = "lite", passes=None,
             for _i in range(n):
                 if hold_mask[_i]:
                     despilled[_i] = keying.chroma_key(
-                        frames[_i], key=key_color,
+                        model_frames[_i], key=key_color,
                         similarity=key_similarity,
                         smoothness=key_smoothness)[1]
             smooth_info = {}
             if n > 1:
-                alphas = _smooth_alpha(alphas, frames=frames,
-                                       info=smooth_info)
+                alphas = _smooth_alpha(alphas, frames=model_frames,
+                                       info=smooth_info,
+                                       scene_cuts=scene_cuts)
                 provenance["alpha_temporal"] = smooth_info
+                # Verify/record: smoothing reset at exactly the
+                # recorded cuts (same list, passed in above).
+                provenance["scene_cut_report"][
+                    "alpha_temporal_applied"] = True
+                provenance["scene_cut_report"][
+                    "alpha_temporal_reset_frames"] = list(
+                        smooth_info.get("scene_cuts") or [])
             provenance["alpha"] = (
                 f"chroma key (classic RGB-distance key, no model): "
                 f"key={key_color}, similarity={key_similarity}, "
@@ -857,30 +1514,43 @@ def generate(frames, profile: str = "lite", passes=None,
                 + _temporal_note(n, smooth_info))
             provenance["source"] = ("input frame, despilled "
                                     "(chroma key spill removal)")
-        elif alpha_backend == "birefnet":
+        elif alpha_effective == "model":
             alpha_model = BiRefNetOnnx(quality=alpha_quality,
                                        device=device,
-                                       size=eff["alpha_size"])
+                                       size=eff["alpha_size"],
+                                       **_onnx_kwargs)
             device_info["onnx_alpha"] = alpha_model.device_info
+            _note = _onnx_note(alpha_model.device_info)
+            if _note:
+                say(f"Warning: alpha {_note}")
             alphas = run_stage(
                 "alpha",
                 f"Alpha: BiRefNet {'1024 quality' if alpha_quality else '512'} "
-                f"(ONNX {alpha_model.device_info['provider']})",
+                f"({_onnx_label(alpha_model.device_info)})",
                 alpha_model.alpha)
             smooth_info = {}
             if n > 1:
-                alphas = _smooth_alpha(alphas, frames=frames,
-                                       info=smooth_info)
+                alphas = _smooth_alpha(alphas, frames=model_frames,
+                                       info=smooth_info,
+                                       scene_cuts=scene_cuts)
                 provenance["alpha_temporal"] = smooth_info
+                # Verify/record: smoothing reset at exactly the
+                # recorded cuts (same list, passed in above).
+                provenance["scene_cut_report"][
+                    "alpha_temporal_applied"] = True
+                provenance["scene_cut_report"][
+                    "alpha_temporal_reset_frames"] = list(
+                        smooth_info.get("scene_cuts") or [])
             provenance["alpha"] = (
                 "model: ZhengPeng7/BiRefNet (MIT), "
                 + ("1024 quality" if alpha_quality else "512")
-                + f", ONNX {alpha_model.device_info['provider']}"
+                + f", {_onnx_label(alpha_model.device_info)}"
                 + _temporal_note(n, smooth_info))
             del alpha_model
-        else:
-            raise ValueError(f"unknown alpha backend: {alpha_backend!r} "
-                             "(use 'birefnet' or 'chroma')")
+        else:  # unreachable: resolve_alpha_source bounds the value
+            raise ValueError(
+                f"unknown alpha source: {alpha_effective!r} "
+                f"(use one of {ALPHA_SOURCES})")
 
     marigold = None
     intrinsics = normals_model = None
@@ -910,11 +1580,21 @@ def generate(frames, profile: str = "lite", passes=None,
                 f"Normals: Marigold Normals (torch {marigold.device})",
                 lambda f: marigold.normals(f, steps=marigold_steps))
             marigold.free_normals()
+            if temporal_deflicker > 0 and n > 1:
+                normals_model = _temporal_deflicker(
+                    normals_model, temporal_deflicker,
+                    scene_cuts=scene_cuts, hold_mask=hold_mask,
+                    renormalise_normal=True)
+                deflicker_smoothed.append("normal")
             seed = getattr(marigold, "seed", None)
             provenance["marigold_seed"] = seed
             provenance["normal"] = (
                 "model: prs-eth/marigold-normals-v1-1 (RAIL++-M)"
-                + (f", seed {seed}" if seed is not None else ""))
+                + (f", seed {seed}" if seed is not None else "")
+                + (f"; temporal deflicker "
+                   f"{temporal_deflicker:g} (resets at scene "
+                   "cuts, holds exact, renormalised)"
+                   if "normal" in deflicker_smoothed else ""))
 
     # ---- Assemble per-frame pass dicts ---------------------------------
     lo = hi = None
@@ -934,7 +1614,10 @@ def generate(frames, profile: str = "lite", passes=None,
         if raw_depths is not None:
             depth_n = geometry.normalize_depth(raw_depths[i], lo, hi)
             if "depth" in passes:
-                d["depth"] = depth_n
+                # Polarity flips the EXPORTED pass only; depth_n
+                # stays 1=near for the normal/AO derivation below.
+                d["depth"] = apply_depth_polarity(
+                    depth_n, depth_polarity)
         if intrinsics is not None:
             if "basecolor" in passes:
                 d["basecolor"] = intrinsics[i]["albedo"]
@@ -961,18 +1644,37 @@ def generate(frames, profile: str = "lite", passes=None,
                 d["normal"] = normals_model[i]
             elif depth_n is not None:
                 d["normal"] = geometry.depth_to_normal(depth_n)
-                provenance["normal"] = "derived: screen-space gradient of the depth pass"
+                provenance["normal"] = (
+                    "derived: screen-space gradient of the depth pass"
+                    + (" (temporally deflickered depth)"
+                       if "depth" in deflicker_smoothed else ""))
             if "normal" in d and normal_format != "opengl":
                 d["normal"] = geometry.convert_normal_format(d["normal"], normal_format)
                 provenance["normal"] += f"; converted to {normal_format} convention"
         if "ao" in passes and depth_n is not None:
             d["ao"] = geometry.ao_from_depth(depth_n)
-            provenance["ao"] = "derived: local depth-occlusion approximation"
+            provenance["ao"] = (
+                "derived: local depth-occlusion approximation"
+                + (" (temporally deflickered depth)"
+                   if "depth" in deflicker_smoothed else ""))
         results.append(d)
     provenance.setdefault("source", "input frame")
     provenance["app_version"] = APP_VERSION
     provenance["devices"] = device_info
     provenance["speed"] = eff
+    provenance["depth_polarity"] = depth_polarity
+    provenance["depth_convention"] = depth_convention(depth_polarity)
+    provenance["alpha_source"] = alpha_source
+    provenance["alpha_source_effective"] = alpha_effective
+    provenance["temporal_deflicker"] = _deflicker_report(
+        temporal_deflicker, deflicker_smoothed, scene_cuts,
+        hold_mask, n)
+    if alpha_nonopaque and alpha_effective != "input":
+        provenance["input_alpha"] = (
+            "embedded alpha present but not used as the alpha "
+            f"pass (alpha_source={alpha_source} resolved to "
+            f"{alpha_effective}); transparent pixels were "
+            "neutral-filled before model stages")
     return results, provenance
 
 
@@ -1077,7 +1779,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         video_codec: str = "h264", video_crf: int = 18,
         export_fps: float = 0, device: str = "auto",
         cancel_event=None, preflight_report=None,
-        collision_policy="overwrite", resume=True):
+        collision_policy="overwrite", resume=True,
+        depth_polarity: str = "near-white",
+        alpha_source: str = "auto", keep_blinks: bool = True,
+        settings_in_output_name: bool = False,
+        temporal_deflicker: float = 0.0,
+        onnx_provider: str = "auto",
+        onnx_fp16: bool = False):
     """Full job: load input, generate passes, export Beeble-style outputs.
 
     start_frame / end_frame trim a video by frame index (end exclusive);
@@ -1093,12 +1801,17 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Fail fast: validate everything checkable before decoding frames or
     # running models (a bad NormalCrafter request used to surface only
     # after the full generate had already burned minutes).
+    requested_alpha_quality = alpha_quality
+    requested_marigold_steps = marigold_steps
+    temporal_deflicker = validate_temporal_deflicker(
+        temporal_deflicker)
     eff = speed_mod.resolve(speed_profile,
                             alpha_quality=alpha_quality,
                             alpha_size=alpha_size,
                             depth_size=depth_size,
                             marigold_steps=marigold_steps,
-                            encode_preset=encode_preset)
+                            encode_preset=encode_preset,
+                            keep_blinks=keep_blinks)
     alpha_quality = eff["alpha_quality"]
     marigold_steps = eff["marigold_steps"]
     if eff.get("max_width_cap") and not max_width:
@@ -1108,10 +1821,26 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         if progress:
             progress(f"Ultra Fast: processing width capped at "
                      f"{max_width}px (set max width to override)")
+    depth_polarity = validate_depth_polarity(depth_polarity)
+    alpha_source = validate_alpha_source(alpha_source)
     chosen = validate_request(profile, passes, marigold_steps,
                               normal_format, alpha_backend, key_color,
                               key_similarity, key_smoothness, device,
-                              alpha_quality=alpha_quality)
+                              alpha_quality=alpha_quality,
+                              depth_polarity=depth_polarity,
+                              alpha_source=alpha_source,
+                              onnx_provider=onnx_provider,
+                              onnx_fp16=onnx_fp16)
+    onnx_provider = devices.validate_provider_preference(
+        onnx_provider)
+    onnx_fp16 = devices.validate_fp16(onnx_fp16)
+    # Resolve the alpha source against the actual input BEFORE
+    # fingerprint/resume/model work: auto on an RGBA still is a
+    # passthrough job (different alpha bytes, no alpha model),
+    # and explicit input on video / an alpha-less still refuses
+    # here in seconds with the fix named.
+    alpha_effective, alpha_info = resolve_alpha_source_for_input(
+        input_path, alpha_source, alpha_backend)
     device = devices.validate_device(device)
     normal_format = str(normal_format).lower()
     # Output Module first: exclusive mode + container/codec matrix
@@ -1136,6 +1865,23 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             "optional and only warns)")
     collision_policy = output_module.validate_collision_policy(
         collision_policy)
+    # Opt-in settings-in-output-name (default off): the job folder
+    # carries the effective settings, <stem>_amvfx_balanced_a512_d384,
+    # via naming.safe_component (long/illegal stems truncate/hash
+    # before the suffix). Applied before naming validation and the
+    # collision policy, so fail/version/resume all see the folder
+    # that will actually be written; idempotent for callers
+    # (desktop) that already suffixed before resolving collisions.
+    if not isinstance(settings_in_output_name, bool):
+        raise ValueError(
+            "settings_in_output_name must be true or false, "
+            f"got {settings_in_output_name!r}")
+    settings_suffix = (naming.settings_suffix(eff)
+                       if settings_in_output_name else "")
+    requested_out_dir = out_dir
+    if settings_suffix:
+        out_dir = naming.apply_settings_suffix(out_dir,
+                                               settings_suffix)
     # Output naming validated before decode/model work: an explicit
     # folder Windows cannot create (CON, trailing dot/space, illegal
     # chars, >255 component, empty/root) used to pass preflight and
@@ -1145,7 +1891,6 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     if name_errors:
         raise ValueError("invalid output folder: "
                          + "; ".join(name_errors))
-    requested_out_dir = out_dir
     out_dir = output_module.resolve_output_dir(
         out_dir, collision_policy, ALL_PASSES)
     # Input inside the (resolved) output folder: overwrite cleaning
@@ -1206,7 +1951,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         output_mode=om["mode"], exr_companion=om["exr_companion"],
         image_format=image_format, video_container=video_container,
         video_codec=video_codec, video_crf=video_crf,
-        export_fps=export_fps, device=device, speed_settings=eff)
+        export_fps=export_fps, device=device, speed_settings=eff,
+        depth_polarity=depth_polarity, alpha_source=alpha_source,
+        alpha_source_effective=alpha_effective,
+        settings_in_output_name=settings_in_output_name,
+        settings_suffix=settings_suffix,
+        temporal_deflicker=temporal_deflicker,
+        onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
     # Resume/cache: an identical, verified-complete job in the folder
     # is reused instead of re-burning the model generate. Only the
     # overwrite policy can resume (version/fail chose a different
@@ -1289,7 +2040,18 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             export_exr=om["mode"] == "exr" or om["exr_companion"],
             start_frame=start_frame, end_frame=end_frame,
             max_frames=max_frames, max_width=max_width,
-            output=om, normal_backend=normal_backend)
+            output=om, normal_backend=normal_backend,
+            # Speed fields too: preflight used to default to
+            # balanced/512 here, so its effective settings and
+            # estimate described a different job than this run.
+            speed_profile=speed_profile, alpha_size=alpha_size,
+            depth_size=depth_size,
+            marigold_steps=requested_marigold_steps,
+            alpha_quality=requested_alpha_quality,
+            encode_preset=encode_preset,
+            alpha_source=alpha_source, keep_blinks=keep_blinks,
+            settings_in_output_name=settings_in_output_name,
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
     if not preflight_report.get("ok", True):
         raise RuntimeError("preflight failed: "
                            + "; ".join(preflight_report.get("errors")
@@ -1301,6 +2063,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         except TypeError:
             progress(_preflight.summary_line(preflight_report))
     decode_info = {}
+    input_alpha_frame = None  # still matte; never in decode_info
+    # (the manifest JSON-dumps decode_info verbatim)
 
     def _decode_progress(msg, fraction=None):
         if not progress:
@@ -1323,12 +2087,21 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         except io_utils.DecodeCancelled as exc:
             raise CancelledError(str(exc)) from exc
     else:
-        frames, fps = [io_utils.load_image(input_path, max_width)], 24.0
+        # Stills decode WITH their embedded alpha (load_image_rgba):
+        # alpha_source auto/input passes it through as the alpha
+        # pass, and transparent pixels are neutral-filled before
+        # model stages either way. The matte is only handed to
+        # generate when the file actually has an alpha channel --
+        # a plain RGB still must not look like an opaque matte.
         try:
             decode_info["image_probe"] = io_utils.probe_image(
                 input_path)
         except RuntimeError:
-            pass  # load_image already succeeded; probe is advisory
+            pass  # load below raises the real decode error
+        _rgb, _alpha = io_utils.load_image_rgba(input_path, max_width)
+        frames, fps = [_rgb], 24.0
+        if (decode_info.get("image_probe") or {}).get("has_alpha"):
+            input_alpha_frame = _alpha
     if not frames:
         raise RuntimeError("No frames decoded from input")
     decode_warnings = []
@@ -1349,13 +2122,18 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 decode_warnings.append(warning)
     else:
         probe = decode_info.get("image_probe") or {}
-        if probe.get("alpha_nonopaque"):
+        if probe.get("alpha_nonopaque") \
+                and alpha_effective != "input":
             warning = ("input image has a non-opaque embedded "
-                       "alpha channel — decode drops it; the "
-                       "source pass is opaque and the alpha pass "
-                       "comes from the selected alpha backend, "
-                       "not the file")
-            if warning not in _preflight_warnings:
+                       "alpha channel, but "
+                       f"alpha_source={alpha_source} resolves to "
+                       f"{alpha_effective}, so the alpha pass "
+                       "does not come from the file (transparent "
+                       "pixels are neutral-filled before models) "
+                       "— set alpha_source=input (or auto) to "
+                       "pass the embedded matte through")
+            if not any("embedded" in w and "alpha" in w
+                       for w in _preflight_warnings):
                 decode_warnings.append(warning)
         if probe.get("exif_orientation") not in (None, 1):
             warning = (f"EXIF orientation "
@@ -1409,6 +2187,14 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                                      key_smoothness=key_smoothness,
                                      device=device,
                                      cancel_event=cancel_event,
+                                     depth_polarity=depth_polarity,
+                                     alpha_source=alpha_source,
+                                     input_alpha=input_alpha_frame,
+                                     keep_blinks=keep_blinks,
+                                     temporal_deflicker=
+                                     temporal_deflicker,
+                                     onnx_provider=onnx_provider,
+                                     onnx_fp16=onnx_fp16,
                                      progress=progress)
     # Optional: replace normals with NormalCrafter's temporally
     # consistent video normals (GPU machines only; upstream repo
@@ -1423,6 +2209,17 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             backend=NormalCrafterBackend(),
             normal_format=normal_format, progress=progress,
             fallback_provenance=provenance.get("normal", ""))
+        # NormalCrafter replaced the normals after generate: the
+        # deflicker report must not claim it smoothed the final
+        # normal pass (depth smoothing, if any, still stands).
+        report = provenance.get("temporal_deflicker") or {}
+        if "normal" in (report.get("smoothed") or []):
+            report["smoothed"] = [
+                p for p in report["smoothed"] if p != "normal"]
+            report["applied"] = bool(
+                report.get("strength") and report["smoothed"]
+                and len(frames) > 1)
+            report["normal_replaced_by"] = "normalcrafter"
     os.makedirs(out_dir, exist_ok=True)
     # Atomic publish (v0.139.0): exports build in a staging folder
     # inside the job folder and replace the previous job only after
@@ -1433,6 +2230,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     previous_job = os.path.isfile(os.path.join(out_dir, "manifest.json"))
     removed_stale = []
     stale_warnings = []
+    contact_report = None
+    contact_warnings = []
     try:
         produced = [p for p in per_frame[0].keys()]
         for warning in om["warnings"]:
@@ -1572,6 +2371,45 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 "export incomplete, missing/empty: "
                 + ", ".join(incomplete[:8])
                 + " — previous job in the folder was left untouched")
+        # Pass-monitor contact sheet, built at publish from the
+        # actual per-frame pass arrays (all requested passes x up
+        # to 3 keyframes, labelled; missing/empty passes named in
+        # the report) and staged with the job so it publishes
+        # atomically with the passes it monitors. Non-fatal: the
+        # passes above are complete and verified, so a sheet
+        # failure is a warning + report error, never a failed job
+        # (and the previous job's stale sheet is cleaned at
+        # publish like every other managed file).
+        _check_cancel(cancel_event, "building contact sheet")
+        contact_report = contact_sheet.build_contact_sheet(
+            per_frame, chosen,
+            os.path.join(staging,
+                         contact_sheet.CONTACT_SHEET_FILENAME),
+            scene_cuts=provenance.get("scene_cuts"))
+        if contact_report.get("error"):
+            warning = ("contact sheet could not be written "
+                       f"({contact_report['error']}) — the passes "
+                       "are complete; check the job folder is "
+                       "writable and regenerate to retry the "
+                       "pass monitor")
+            contact_warnings.append(warning)
+            if progress:
+                progress(f"Warning: {warning}")
+        elif progress:
+            noted = []
+            if contact_report.get("missing_passes"):
+                noted.append("missing: " + ", ".join(
+                    contact_report["missing_passes"]))
+            if contact_report.get("empty_passes"):
+                noted.append("empty (all-zero): " + ", ".join(
+                    contact_report["empty_passes"]))
+            export_progress(
+                "Contact sheet: contact_sheet.png ("
+                + ", ".join(chosen) + " x frame(s) "
+                + ", ".join(str(k) for k in
+                            contact_report["keyframes"])
+                + (("; " + "; ".join(noted)) if noted else "")
+                + ")")
         _check_cancel(cancel_event, "publishing export")
         # Publish: only now does the previous job go (overwrite
         # policy cleans managed outputs; unrelated files stay).
@@ -1598,6 +2436,20 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         shutil.rmtree(staging, ignore_errors=True)
         raise
     shutil.rmtree(staging, ignore_errors=True)
+    if contact_report is None:  # unreachable: built before publish
+        contact_report = contact_sheet.analyse(per_frame, chosen)
+        contact_report.update({"file": None, "path": None,
+                               "width": None, "height": None,
+                               "scene_cuts": list(
+                                   provenance.get("scene_cuts")
+                                   or []),
+                               "error": "contact sheet was not "
+                                        "built"})
+    if contact_report.get("file"):
+        # Built in staging; the manifest/result path is the
+        # published location hosts and UIs actually open.
+        contact_report["path"] = os.path.join(
+            out_dir, contact_sheet.CONTACT_SHEET_FILENAME)
     manifest = {
         "app": "AMVFX",
         "app_version": APP_VERSION,
@@ -1610,10 +2462,13 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "fps": effective_fps,
         "source_fps": float(fps),
         "input_decode": decode_info,
-        "warnings": decode_warnings + stale_warnings,
+        "warnings": decode_warnings + stale_warnings
+        + contact_warnings,
         "resolution": [int(frames[0].shape[1]), int(frames[0].shape[0])],
         "profile": profile,
         "device": device,
+        "onnx_provider": onnx_provider,
+        "onnx_fp16": onnx_fp16,
         "devices": provenance.get("devices", {"requested": device}),
         "alpha_quality": bool(alpha_quality),
         "speed": eff,
@@ -1623,27 +2478,61 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                       "info": {k: v for k, v in
                                (preflight_report.get("info") or {}).items()
                                if k != "devices"}},
-        "alpha_backend": alpha_backend,
+        "alpha_backend": _ALPHA_BACKEND_FOR[alpha_effective],
+        "alpha_source": alpha_source,
+        "alpha_source_effective": alpha_effective,
+        # Held-frame truth + depth convention, top-level: both used
+        # to be dropped (hold reuse lived in provenance strings the
+        # manifest filtered out; depth 1=near was stated nowhere,
+        # so a host could read the pass inside-out).
+        "hold_report": provenance.get("hold_report") or make_hold_report(
+            0, len(frames), eff.get("hold_threshold"),
+            keep_blinks=eff.get("keep_blinks", True)),
+        # Hard scene cuts (first frame of each new shot) +
+        # whether alpha temporal smoothing reset there, and the
+        # pass-monitor contact sheet report (file/path, sampled
+        # keyframes, missing/empty passes named, or the non-fatal
+        # error) -- top-level so desktop/CEP/hosts never dig
+        # through provenance strings for them.
+        "scene_cuts": list(provenance.get("scene_cuts") or []),
+        "scene_cut_report": provenance.get(
+            "scene_cut_report") or make_scene_cut_report(
+                [], len(frames),
+                hold_threshold=eff.get("hold_threshold")),
+        "contact_sheet": contact_report,
+        "temporal_deflicker": provenance.get(
+            "temporal_deflicker") or _deflicker_report(
+                temporal_deflicker, [], [], [], len(frames)),
+        "settings_in_output_name": settings_in_output_name,
+        "settings_suffix": settings_suffix,
+        "depth_polarity": depth_polarity,
+        "depth_convention": depth_convention(depth_polarity),
         "normal_format": normal_format,
         "normal_space": "object (plate frame; see amvfx/geometry.py note)",
         "passes": produced,
         "provenance": {**{k: provenance.get(k, "")
                            for k in produced},
-                       **({"alpha_temporal":
-                           provenance["alpha_temporal"]}
-                          if "alpha_temporal" in provenance
-                          else {})},
+                       **{k: provenance[k] for k in
+                          ("alpha_temporal", "alpha_source",
+                           "alpha_source_effective", "input_alpha",
+                           "temporal_deflicker")
+                          if k in provenance}},
         "output_dir": out_dir,
         "exports": {"output_mode": om["mode"],
                     "collision_policy": collision_policy,
                     "requested_output_dir": requested_out_dir,
+                    "settings_in_output_name":
+                        settings_in_output_name,
+                    "settings_suffix": settings_suffix,
                     "job_folder": naming.folder_name(out_dir),
                     "stale_files_removed": len(removed_stale),
                     "stale_file_warnings": stale_warnings,
                     "output_published": True,
                     "previous_job_replaced": bool(previous_job and collision_policy == "overwrite"),
                     "exr_companion": om["exr_companion"],
-                    "files": output_module.describe(om, produced),
+                    "files": output_module.describe(om, produced)
+                    + ([contact_sheet.CONTACT_SHEET_FILENAME]
+                       if contact_report.get("file") else []),
                     "warnings": om["warnings"],
                     "png_sequences": om["mode"] == "sequence",
                     "image_format": image_format,

@@ -80,7 +80,8 @@ CATALOG = [
     {"id": "alpha-ben2", "pass": "alpha", "name": "BEN2 Base (hair matting)",
      "repo": "PramaLLC/BEN2", "profile": "gpu",
      "license": "MIT (base model)", "wired": False, "media": "video+image",
-     "notes": "Confidence-guided matting, strong hair edges. BEN3 skipped: DINOv3-derived weights add third-party terms. Verified 2026-12-10."},
+     "notes": "Confidence-guided matting, strong hair edges. "
+              "Verified 2026-12-10."},
     {"id": "normalcrafter", "pass": "normal", "name": "NormalCrafter",
      "repo": "Yanrui95/NormalCrafter", "profile": "gpu",
      "license": "MIT (repo)", "wired": True, "media": "video",
@@ -294,6 +295,49 @@ CATALOG = [
               "runnable. A texture-mode candidate, unwired until "
               "benchmarked on a user texture. Official HF card "
               "verified 2026-12-18."},
+    {"id": "alpha-ben3", "pass": "alpha",
+     "name": "BEN3 (multi-hypothesis background removal)",
+     "repo": "PramaLLC/BEN3", "profile": "gpu",
+     "license": "MIT; DINOv3 License (bundled encoder)",
+     "wired": False, "media": "video+image",
+     "notes": "Successor to BEN2: DINOv3 ViT-B/16 encoder + "
+              "DPT decoder generating candidate masks with a "
+              "learned quality head, image + video in one "
+              "465 MB checkpoint. Caveats before wiring: the "
+              "open release is the multi-hypothesis generator "
+              "only - the proprietary fusion/refinement stage "
+              "behind the vendor's headline benchmark numbers "
+              "is not included, so those numbers do not "
+              "describe this checkpoint; and the bundled "
+              "DINOv3 encoder carries Meta's DINOv3 License "
+              "(commercial use allowed, but use bans and "
+              "same-terms redistribution - restricted, not "
+              "plain MIT). Needs a user-clip benchmark of the "
+              "open checkpoint against BiRefNet/BEN2 before "
+              "wiring. Official HF card + PramaLLC/BEN3 repo "
+              "verified 2026-12-19."},
+    {"id": "alpha-pixelmatte", "pass": "alpha",
+     "name": "PixelMatte (trimap matting, pixel-space DiT)",
+     "repo": "WhiteYC/PixelMatte", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "High-fidelity trimap matting in one forward "
+              "pass, no VAE: image + trimap (0 background / "
+              "255 foreground / in-between unknown) to a "
+              "soft alpha, the refinement stage a coarse "
+              "BiRefNet/SAM 2 mask lacks - and unlike "
+              "ViTMatte, Apache-2.0 weights with no "
+              "non-commercial training-data caveat found. "
+              "Caveats: two large checkpoints in subfolders "
+              "(HiDream-8B at 2048px short side, PRX-7B at "
+              "1024px, bf16), so Install fetches both and "
+              "wiring must pick one; needs the pixelmatte "
+              "package from the authors' repo plus a trimap "
+              "synthesised from the coarse alpha; per-frame, "
+              "no temporal consistency. Unwired until "
+              "benchmarked on a user clip against BiRefNet "
+              "HR-matting. Official HF card + paper "
+              "verified 2026-12-19."},
 ]
 
 PROFILE_MODELS = {
@@ -394,7 +438,22 @@ def commercial_use(entry):
                 # weights): free commercially only under a revenue
                 # cap, enterprise licence above it.
                 "stability-ai-community",
-                "stability-community")):
+                "stability-community",
+                # DINOv3 License (Meta encoder inside BEN3 /
+                # BiRefNet-V2 checkpoints): commercial use is
+                # allowed, but with use bans (military/nuclear/
+                # espionage/weapons), same-terms redistribution
+                # and research acknowledgement - a checkpoint
+                # tagged plain "MIT" that bundles the encoder
+                # used to read "yes" (or "unknown" for the
+                # licence name alone).
+                "dinov3",
+                # LTX-2.x Community License (Lightricks video
+                # weights/LoRAs): free commercially only under
+                # a $10M annual-revenue cap, paid licence above
+                # it - same shape as the Stability cap above.
+                "ltx-community", "ltx-2.x-community",
+                "ltx-2-community")):
         # RAIL use restrictions, no-derivatives, copyleft,
         # share-alike, house licences with conditions: usable
         # commercially only under conditions worth flagging.
@@ -509,8 +568,8 @@ _WEIGHT_EXTS = (".onnx", ".onnx_data", ".safetensors", ".bin",
                 ".msgpack")
 
 
-def _repo_folder(repo):
-    return os.path.join(hf_cache_dir(),
+def _repo_folder(repo, cache_dir=None):
+    return os.path.join(cache_dir or hf_cache_dir(),
                         "models--" + repo.replace("/", "--"))
 
 
@@ -635,7 +694,7 @@ def _missing_from_snapshots(present_by_rev, expected):
     return best
 
 
-def model_state(repo):
+def model_state(repo, cache_dir=None):
     """Truthful install state for one repo in the HF cache.
 
     ``installed`` requires real weight files: a snapshot holding only
@@ -643,6 +702,8 @@ def model_state(repo):
     a zero-byte weight, or a snapshot link whose blob was deleted is
     ``partial`` - generating on it would fail, so it must never read
     as installed. ``missing`` means nothing usable is on disk.
+    ``cache_dir`` overrides the HF cache location (workspace report /
+    benchmark / tests); default is the cache huggingface_hub uses.
     """
     try:
         repo = validate_repo_id(repo)
@@ -654,7 +715,7 @@ def model_state(repo):
                 "stale_incomplete_bytes": 0,
                 "completeness_verified": False, "expected_files": 0,
                 "missing_files": [], "linked_target": ""}
-    folder = _repo_folder(repo)
+    folder = _repo_folder(repo, cache_dir)
     entry_kind, linked_target = _folder_entry(folder)
     snapshots = os.path.join(folder, "snapshots")
     active_inc, stale_inc = _incomplete_blobs(folder)
@@ -797,16 +858,16 @@ def _missing_expected(repo, expected):
     return _missing_from_snapshots(present_by_rev, expected)
 
 
-def is_installed(repo):
-    return model_state(repo)["installed"]
+def is_installed(repo, cache_dir=None):
+    return model_state(repo, cache_dir=cache_dir)["installed"]
 
 
-def library():
+def library(cache_dir=None):
     out = []
     for entry in CATALOG:
         item = dict(entry)
         item["commercial"] = commercial_use(entry)
-        item.update(model_state(entry["repo"]))
+        item.update(model_state(entry["repo"], cache_dir=cache_dir))
         out.append(item)
     return out
 
@@ -987,6 +1048,34 @@ def prune_stale_incomplete(model_id_or_repo, progress=None):
             "failed_files": failed, "freed_bytes": freed}
 
 
+def _card_licence(card):
+    """Licence string from an HF cardData dict, or None.
+
+    House licences are declared as ``license: other`` plus a
+    ``license_name`` (dinov3-license, ltx-2.x-community-license):
+    reading only ``license`` threw the real name away, so those
+    repos classified "unknown" even though their terms are known
+    and classifiable. A real licence beside a name keeps both -
+    all of them apply.
+    """
+    if not isinstance(card, dict):
+        return None
+    licence = card.get("license")
+    if isinstance(licence, (list, tuple)):
+        licence = "; ".join(str(x) for x in licence if x) or None
+    elif not isinstance(licence, str):
+        licence = None
+    name = card.get("license_name")
+    name = name.strip() if isinstance(name, str) else None
+    if name:
+        if not licence or licence.strip().lower() in (
+                "other", "unknown", "none"):
+            return name
+        if name.lower() not in licence.lower():
+            return f"{licence}; {name}"
+    return licence
+
+
 def verify_repo(repo, timeout=20):
     """Check the HF repo exists and is downloadable before installing."""
     repo = validate_repo_id(repo)
@@ -1025,12 +1114,7 @@ def verify_repo(repo, timeout=20):
             f"{repo} has no model weight files "
             f"({', '.join(_WEIGHT_EXTS)}) on Hugging Face - "
             "installing it would never produce a usable model.")
-    card = data.get("cardData")
-    licence = card.get("license") if isinstance(card, dict) else None
-    if isinstance(licence, (list, tuple)):
-        licence = "; ".join(str(x) for x in licence if x) or None
-    elif not isinstance(licence, str):
-        licence = None
+    licence = _card_licence(data.get("cardData"))
     return {"repo": repo, "files": siblings,
             "downloads": _count(data.get("downloads")),
             "license": licence}
@@ -1130,10 +1214,15 @@ def missing_for_profile(profile):
 
 
 def gpu_deps_missing():
+    # find_spec, not __import__: importing torch+diffusers just
+    # to check presence made cold /api/status take ~15s even for
+    # lite users (simulation audit, 2026-12-19).
+    import importlib.util
     missing = []
     for dep in GPU_DEPS:
         try:
-            __import__(dep)
+            if importlib.util.find_spec(dep) is None:
+                missing.append(dep)
         except Exception:
             missing.append(dep)
     return missing
@@ -1314,6 +1403,17 @@ def discover(query, limit=20, timeout=20):
                     and t.startswith("license:")
                     and t.split(":", 1)[1]] \
             if isinstance(tags, list) else []
+        # House licences tag only license:other; the real name
+        # (dinov3-license, ltx-2.x-community-license) rides in
+        # cardData.license_name when the search payload carries
+        # it - without it those cards read "unknown".
+        card_licence = _card_licence(item.get("cardData"))
+        if card_licence:
+            licences = [x for x in licences
+                        if x.strip().lower() != "other"]
+            for part in card_licence.split("; "):
+                if part not in licences:
+                    licences.append(part)
         licence = "; ".join(licences) or None
         out.append({
             "repo": repo,

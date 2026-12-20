@@ -20,12 +20,15 @@ IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 # Process-wide ONNX session cache, keyed by
-# (repo_id, filename, providers tuple) -> (session, device_info).
+# (repo_id, filename, provider-names tuple, fp16 requested) ->
+# (session, device_info, creation_fallback, precision_fallback).
 # See _onnx_session: sessions are expensive to create and are reused
 # across generate() calls in the same process. The cached device_info
-# is the ACTUAL session providers / fallback record from creation
+# is the ACTUAL session providers / precision record from creation
 # time -- a cache hit must not re-report the freshly requested
-# providers as if the cached session used them.
+# providers as if the cached session used them. The fp16 flag is in
+# the key so an FP16 job never reuses an FP32 session (or the
+# reverse) while claiming the other precision.
 _SESSION_CACHE = {}
 # (repo_id, filename, provider) -> failure reason. A GPU provider
 # that failed session creation once (driver/library mismatch) will
@@ -39,35 +42,95 @@ _PROVIDER_FAILURES = {}
 MARIGOLD_SEED = 20261213
 
 
-def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
+def _convert_fp16_graph(path):
+    """FP16 copy of an ONNX graph as bytes, IO kept FP32.
+
+    CUDA/DirectML have no runtime FP16 switch for an FP32 graph, so
+    the graph itself is converted in memory. Guarded by the caller:
+    a missing ``onnx`` package, an external-data graph that will not
+    serialise, or a converter refusal all fall back to the FP32
+    graph on the same provider with the reason named. The model file
+    on disk is never modified."""
+    import onnx
+    from onnxruntime.transformers.float16 import \
+        convert_float_to_float16
+    model = onnx.load(path)
+    converted = convert_float_to_float16(model, keep_io_types=True)
+    return converted.SerializeToString()
+
+
+def _onnx_session(repo_id: str, filename: str = None, device: str = "auto",
+                  local_files_only: bool = False,
+                  provider_preference: str = "auto",
+                  fp16: bool = False):
     """Create (or reuse) an ONNX session on the selected device.
 
-    Returns (session, device_info). Provider choice is truthful: a GPU
-    provider is used only when the installed onnxruntime reports one,
-    and if session creation with it fails we retry on CPU and record
-    why in device_info["fallback_reason"] instead of dying or silently
-    pretending. The cache is keyed by provider list too, so switching
-    device never reuses a CPU session for a GPU job (or vice versa).
+    Returns (session, device_info). Provider choice is truthful: the
+    provider preference (auto/cuda/directml/coreml/cpu) is honoured
+    when this onnxruntime build reports that provider, otherwise the
+    fallback chain runs and device_info["fallback_reason"] names the
+    preference, the available providers and what actually runs. If
+    session creation with a GPU provider fails we retry on CPU and
+    record why instead of dying or silently pretending.
+
+    FP16 (opt-in): CoreML gets its low-precision provider option;
+    CUDA/DirectML get an in-memory FP16 graph conversion (IO kept
+    FP32); CPU stays FP32. Conversion/session failure retries FP32
+    on the same provider first -- a broken FP16 graph must not lose
+    the GPU -- and device_info["precision"] /
+    ["precision_fallback_reason"] record what actually ran. No
+    speedup is claimed; measure it with the benchmark.
+
+    The cache is keyed by provider names + fp16 too, so switching
+    device/preference/precision never reuses the wrong session.
+    local_files_only=True (benchmark) resolves the graph from the
+    local cache only and raises instead of downloading -- a speed
+    measurement must never trigger a model fetch.
     """
     import onnxruntime as ort
     from . import devices as _devices
-    providers, info = _devices.select_onnx_providers(device)
+    providers, info = _devices.select_onnx_providers(
+        device, provider_preference=provider_preference, fp16=fp16)
+    fp16 = bool(fp16)
 
-    def _cached(fname, provs):
-        hit = _SESSION_CACHE.get((repo_id, fname, tuple(provs)))
+    def _cached(fname, prov_names):
+        hit = _SESSION_CACHE.get(
+            (repo_id, fname, tuple(prov_names), fp16))
         if hit is None:
             return None
-        sess, cached_info = hit
-        # Requested-device fields are per-call; provider/fallback
-        # fields are the cached session's actual record.
+        sess, cached_info, creation_fb, precision_fb = hit
+        # Requested fields are per-call; provider/precision fields
+        # are the cached session's actual record. A creation-time
+        # fallback (GPU init failed) outranks this call's selection
+        # fallback; otherwise this call's selection fallback (e.g. a
+        # preference this build lacks) is the truthful one.
         merged = dict(cached_info)
         merged["requested"] = info.get("requested", device)
+        merged["provider_preference"] = info["provider_preference"]
+        merged["precision_requested"] = info["precision_requested"]
+        merged["fallback_reason"] = (
+            creation_fb if creation_fb
+            else info.get("fallback_reason"))
+        merged["precision_fallback_reason"] = precision_fb
         return sess, merged
 
     def _remembered_failure(fname):
         if providers == [_devices.CPU_PROVIDER]:
             return None
         return _PROVIDER_FAILURES.get((repo_id, fname, providers[0]))
+
+    def _cpu_info(reason):
+        """device_info for a CPU fallback, FP16 honestly dropped."""
+        out = dict(info, provider=_devices.CPU_PROVIDER,
+                   device="cpu", is_gpu=False,
+                   fallback_reason=reason, precision="fp32",
+                   fp16_applied=False, fp16_mode="unavailable"
+                   if fp16 else "none", provider_options={})
+        if fp16:
+            out["precision_fallback_reason"] = (
+                "FP16 not applied: session fell back to "
+                "CPUExecutionProvider, which runs FP32 in AMVFX")
+        return out
 
     # Cache BEFORE any download: hf_hub_download on every job (the
     # old order) cost a network/cache round-trip even when the
@@ -88,80 +151,173 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto"):
             hit = _cached(cand, [_devices.CPU_PROVIDER])
             if hit is not None:
                 sess, merged = hit
-                merged = dict(merged, fallback_reason=reason)
-                return sess, merged
+                return sess, dict(
+                    merged, fallback_reason=reason,
+                    precision="fp32", fp16_applied=False,
+                    precision_fallback_reason=(
+                        "FP16 not applied: session fell back to "
+                        "CPUExecutionProvider, which runs FP32 "
+                        "in AMVFX" if fp16 else None))
     from huggingface_hub import hf_hub_download
+
+    def _fetch(cand):
+        # Only pass the kwarg when set: older hub builds / test
+        # fakes with a (repo, filename) signature keep working.
+        if local_files_only:
+            return hf_hub_download(repo_id, cand,
+                                   local_files_only=True)
+        return hf_hub_download(repo_id, cand)
+
     if filename is None:
         # onnx-community exports keep the graph under onnx/
         for cand in ("onnx/model.onnx", "model.onnx"):
             try:
                 filename = cand
-                path = hf_hub_download(repo_id, cand)
+                path = _fetch(cand)
                 break
             except Exception:
                 filename = None
         if filename is None:
             raise RuntimeError(f"No ONNX graph found in {repo_id}")
     else:
-        path = hf_hub_download(repo_id, filename)
+        path = _fetch(filename)
     hit = _cached(filename, providers)
     if hit is not None:
         return hit
     # A remembered GPU-init failure skips straight to CPU creation.
     remembered = _remembered_failure(filename)
+    creation_fallback = None
     if remembered:
-        info = dict(info, provider=_devices.CPU_PROVIDER,
-                    device="cpu", is_gpu=False,
-                    fallback_reason=remembered)
+        creation_fallback = remembered
+        info = _cpu_info(remembered)
         providers = [_devices.CPU_PROVIDER]
         hit = _cached(filename, providers)
         if hit is not None:
             sess, merged = hit
             return sess, dict(merged, fallback_reason=remembered)
-    key = (repo_id, filename, tuple(providers))
-    # Memory-frugal session: the default ORT arena can balloon RSS and get
-    # the process OOM-killed on small machines (verified on a 7 GB VM with
-    # the 1024px BiRefNet export).
-    opts = ort.SessionOptions()
-    _gol = getattr(ort, "GraphOptimizationLevel", None)
-    if _gol is not None:
-        opts.graph_optimization_level = _gol.ORT_ENABLE_ALL
-    opts.enable_cpu_mem_arena = False
-    opts.enable_mem_pattern = False
-    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+
+    def _make_opts():
+        # Memory-frugal session: the default ORT arena can balloon
+        # RSS and get the process OOM-killed on small machines
+        # (verified on a 7 GB VM with the 1024px BiRefNet export).
+        # Graph optimisation stays ORT_ENABLE_ALL, guarded for
+        # builds/fakes without the enum -- and recorded, so the
+        # manifest never implies an optimisation that did not run.
+        opts = ort.SessionOptions()
+        _gol = getattr(ort, "GraphOptimizationLevel", None)
+        applied = "default (GraphOptimizationLevel unavailable)"
+        if _gol is not None:
+            try:
+                opts.graph_optimization_level = _gol.ORT_ENABLE_ALL
+                applied = "ORT_ENABLE_ALL"
+            except Exception:
+                applied = "default (graph optimisation refused)"
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        return opts, applied
+
+    def _spec(prov_names, with_options):
+        """Provider spec list: (name, options) only where options
+        actually apply, plain names elsewhere (fakes and older ORT
+        builds see the same shape as before v0.238.0)."""
+        options = info.get("provider_options") or {}
+        spec = []
+        for name in prov_names:
+            if with_options and options and name == info["provider"]:
+                spec.append((name, dict(options)))
+            else:
+                spec.append(name)
+        return spec
+
+    # FP16 attempt: planned by devices.fp16_plan, downgraded here
+    # with a named reason if conversion or session creation fails.
+    precision_fallback = info.get("precision_fallback_reason")
+    attempt_fp16 = bool(info.get("fp16_applied"))
+    graph = path
+    if attempt_fp16 and info.get("fp16_mode") == "graph-conversion":
+        try:
+            graph = _convert_fp16_graph(path)
+        except Exception as exc:
+            attempt_fp16 = False
+            precision_fallback = (
+                f"FP16 graph conversion failed ({exc}) -- running "
+                f"FP32 on {info['provider']}")
+    opts, graph_opt = _make_opts()
+    info = dict(info, graph_optimization=graph_opt)
     try:
-        sess = ort.InferenceSession(path, sess_options=opts,
-                                    providers=providers)
+        sess = ort.InferenceSession(
+            graph, sess_options=opts,
+            providers=_spec(providers, attempt_fp16))
     except Exception as exc:
-        if providers == [_devices.CPU_PROVIDER]:
-            raise
-        # GPU provider present but unusable (driver/library mismatch):
-        # fall back to CPU loudly, never label it GPU, and remember
-        # the failure for the rest of the process.
-        reason = (f"{providers[0]} session creation failed "
-                  f"({exc}) — fell back to CPU")
-        _PROVIDER_FAILURES[(repo_id, filename, providers[0])] = reason
-        info = dict(info, provider=_devices.CPU_PROVIDER, device="cpu",
-                    is_gpu=False, fallback_reason=reason)
-        providers = [_devices.CPU_PROVIDER]
-        key = (repo_id, filename, tuple(providers))
-        hit = _cached(filename, providers)
-        if hit is not None:
-            sess, merged = hit
-            return sess, dict(merged, fallback_reason=reason)
-        sess = ort.InferenceSession(path, sess_options=opts,
-                                    providers=providers)
+        if attempt_fp16:
+            # Broken FP16 graph/options must not lose the GPU:
+            # retry FP32 on the same provider before any CPU
+            # fallback, and do not remember this as a provider
+            # failure.
+            precision_fallback = (
+                f"FP16 session creation failed on "
+                f"{info['provider']} ({exc}) -- retried FP32 on "
+                "the same provider")
+            attempt_fp16 = False
+            graph = path
+            try:
+                sess = ort.InferenceSession(
+                    graph, sess_options=opts,
+                    providers=_spec(providers, False))
+            except Exception as exc2:
+                exc = exc2
+                sess = None
+        else:
+            sess = None
+        if sess is None:
+            if providers == [_devices.CPU_PROVIDER]:
+                raise
+            # GPU provider present but unusable (driver/library
+            # mismatch): fall back to CPU loudly, never label it
+            # GPU, and remember the failure for the process.
+            reason = (f"{providers[0]} session creation failed "
+                      f"({exc}) — fell back to CPU")
+            _PROVIDER_FAILURES[(repo_id, filename, providers[0])] = \
+                reason
+            creation_fallback = reason
+            info = _cpu_info(reason)
+            info["graph_optimization"] = graph_opt
+            precision_fallback = info["precision_fallback_reason"]
+            providers = [_devices.CPU_PROVIDER]
+            hit = _cached(filename, providers)
+            if hit is not None:
+                sess, merged = hit
+                return sess, dict(merged, fallback_reason=reason)
+            sess = ort.InferenceSession(path, sess_options=opts,
+                                        providers=providers)
+    if fp16 and not attempt_fp16 and info["provider"] != \
+            _devices.CPU_PROVIDER:
+        info = dict(info, precision="fp32", fp16_applied=False)
+    elif attempt_fp16:
+        info = dict(info, precision="fp16", fp16_applied=True)
+    info = dict(info, precision_fallback_reason=precision_fallback)
     # Report what the session ACTUALLY uses, not what we asked for.
     try:
-        actual = list(sess.get_providers())
+        actual = [p[0] if isinstance(p, (tuple, list)) else p
+                  for p in sess.get_providers()]
     except Exception:
-        actual = providers
+        actual = list(providers)
     info = dict(info, session_providers=actual)
     if actual and actual[0] != info["provider"]:
         label = dict(_devices.ONNX_GPU_PROVIDERS).get(actual[0], "cpu")
         info.update(provider=actual[0], device=label,
                     is_gpu=actual[0] != _devices.CPU_PROVIDER)
-    _SESSION_CACHE[key] = (sess, dict(info))
+        if actual[0] == _devices.CPU_PROVIDER and \
+                info.get("fp16_applied"):
+            info.update(
+                precision="fp32", fp16_applied=False,
+                precision_fallback_reason=(
+                    "FP16 not applied: session actually runs on "
+                    "CPUExecutionProvider (FP32 in AMVFX)"))
+    key = (repo_id, filename, tuple(providers), fp16)
+    _SESSION_CACHE[key] = (sess, dict(info), creation_fallback,
+                           precision_fallback)
     return sess, info
 
 
@@ -294,8 +450,14 @@ class DepthAnythingOnnx:
 
     repo = "onnx-community/depth-anything-v2-small"
 
-    def __init__(self, device: str = "auto", size: int = 0):
-        self.sess, self.device_info = _onnx_session(self.repo, device=device)
+    def __init__(self, device: str = "auto", size: int = 0,
+                 local_files_only: bool = False,
+                 provider_preference: str = "auto",
+                 fp16: bool = False):
+        self.sess, self.device_info = _onnx_session(
+            self.repo, device=device,
+            local_files_only=local_files_only,
+            provider_preference=provider_preference, fp16=fp16)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape  # [1,3,H,W], may contain dynamic dims
         native = (int(shape[2]) if isinstance(shape[2], int) else 518,
@@ -323,14 +485,19 @@ class BiRefNetOnnx:
     """Foreground alpha matte in [0,1]. MIT weights (BiRefNet family)."""
 
     def __init__(self, quality: bool = False, device: str = "auto",
-                 size: int = 0):
+                 size: int = 0, local_files_only: bool = False,
+                 provider_preference: str = "auto",
+                 fp16: bool = False):
         self.quality = bool(quality)
         # Default is the 512x512 export: same MIT weights family, far lower
         # activation memory than the 1024px exports. quality=True uses the
         # full 1024px BiRefNet for machines with RAM/GPU headroom.
         self.repo = ("onnx-community/BiRefNet-ONNX" if quality
                      else "onnx-community/BiRefNet_512x512-ONNX")
-        self.sess, self.device_info = _onnx_session(self.repo, device=device)
+        self.sess, self.device_info = _onnx_session(
+            self.repo, device=device,
+            local_files_only=local_files_only,
+            provider_preference=provider_preference, fp16=fp16)
         inp = self.sess.get_inputs()[0]
         shape = inp.shape
         native = (int(shape[2]) if isinstance(shape[2], int) else 1024,

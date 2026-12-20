@@ -31,6 +31,21 @@ function amvfxPickFile(json) {
         return "OK:" + (f ? f.fsName : "");
     } catch (e) { return amvfxErr(e, "File picker failed"); }
 }
+function amvfxPickFiles(json) {
+    /* Multi-select for the Generate batch queue. Returns
+     * OK:<JSON array of fsName strings> ([] = cancelled). */
+    try {
+        var files = File.openDialog(
+            "Choose clips or images for the AMVFX batch queue",
+            undefined, true);
+        if (!files) return "OK:[]";
+        if (!(files instanceof Array)) files = [files];
+        var names = [];
+        for (var i = 0; i < files.length; i++)
+            names.push('"' + amvfxEsc(files[i].fsName) + '"');
+        return "OK:[" + names.join(",") + "]";
+    } catch (e) { return amvfxErr(e, "File picker failed"); }
+}
 function amvfxPickFolder(json) {
     try {
         var d = Folder.selectDialog("Choose the AMVFX passes folder");
@@ -70,6 +85,79 @@ function layerFrameRange(layer, comp, src) {
     if (end <= start) return {start: -1, end: -1, note: ""};
     return {start: start, end: end, note: ""};
 }
+/* ---------- render-queue safety (host audit #2/#3) ----------
+ * renderQueue.render() renders EVERY queued item, so resolving a
+ * selected precomp used to render the user's whole queue (hours,
+ * overwriting their outputs) and a fixed temp name that was never
+ * deleted meant a failed render returned the PREVIOUS comp's movie
+ * as this one. Snapshot + unqueue the other items first, restore
+ * them afterwards on every path, render to a unique temp file
+ * (deleted first if it somehow exists), and only accept a fresh,
+ * non-empty movie from a DONE item. */
+function amvfxJoinNotes(parts) {
+    var out = [];
+    for (var i = 0; i < parts.length; i++)
+        if (parts[i]) out.push(parts[i]);
+    return out.join(" ");
+}
+function amvfxSelectedWarnings(sel, layer) {
+    var warnings = [];
+    if (sel && sel.length > 1)
+        warnings.push(sel.length + " layers are selected; only the " +
+            "first (\"" + layer.name + "\") is used as the source.");
+    try {
+        var fx = layer.property("ADBE Effect Parade");
+        if (fx && fx.numProperties > 0)
+            warnings.push("The selected layer has " + fx.numProperties +
+                " effect(s) — effects/masks/transform/opacity/" +
+                "blending on that layer itself are not included; " +
+                "passes come from the source file/precomp itself.");
+    } catch (e) {}
+    return warnings;
+}
+function amvfxDisableOtherQueueItems() {
+    var rq = app.project.renderQueue;
+    if (rq.rendering)
+        throw new Error("The render queue is already rendering — " +
+            "wait for it to finish (or stop it), then try again. " +
+            "Nothing was changed.");
+    var queued = [], i, item;
+    for (i = 1; i <= rq.numItems; i++) {
+        item = rq.item(i);
+        if (item && item.render) queued.push(item);
+    }
+    var disabled = [];
+    try {
+        for (i = 0; i < queued.length; i++) {
+            queued[i].render = false;  // status -> UNQUEUED
+            disabled.push(queued[i]);
+        }
+    } catch (e) {
+        amvfxRestoreQueueItems(disabled);
+        throw e;
+    }
+    return disabled;
+}
+function amvfxRestoreQueueItems(disabled) {
+    var failures = 0;
+    for (var i = 0; i < (disabled || []).length; i++) {
+        try { disabled[i].render = true; }  // status -> QUEUED
+        catch (e) { failures++; }
+    }
+    return failures;
+}
+function amvfxUniqueTempFile(safe, ext) {
+    var stem = String(safe || "comp").slice(0, 60);
+    var stamp = new Date().getTime();
+    for (var attempt = 0; attempt < 100; attempt++) {
+        var f = new File(Folder.temp.fsName + "/AMVFX_selected_" +
+            stem + "_" + stamp + "_" +
+            Math.floor(Math.random() * 1000000000) + "_" + attempt + ext);
+        if (!f.exists) return f;
+    }
+    throw new Error("Could not find a free temp file name in " +
+                    Folder.temp.fsName);
+}
 function amvfxSelectedSourceJson(json) {
     try {
         var comp = app.project.activeItem;
@@ -81,6 +169,7 @@ function amvfxSelectedSourceJson(json) {
         var layer = sel[0];
         var src = layer.source;
         var range = layerFrameRange(layer, comp, src);
+        var warnings = amvfxSelectedWarnings(sel, layer);
         var path = null;
         if (src instanceof FootageItem) {
             if (!src.file)
@@ -88,32 +177,78 @@ function amvfxSelectedSourceJson(json) {
             path = src.file.fsName;
         } else if (src instanceof CompItem) {
             var safe = src.name.replace(/[^\w\- ]+/g, "_");
-            var tmp = new File(Folder.temp.fsName + "/AMVFX_selected_" + safe + ".mp4");
-            var rqItem = null;
+            var tmp = null, rqItem = null, disabled = [];
+            var templateName = "H.264", renderStarted = 0;
+            var rqStatus = null, renderError = null;
             try {
+                /* Unqueue the user's items BEFORE adding ours, so
+                 * render() renders only the selected precomp. */
+                disabled = amvfxDisableOtherQueueItems();
                 rqItem = app.project.renderQueue.items.add(src);
                 var om = rqItem.outputModules[1];
                 try { om.applyTemplate("H.264"); }
                 catch (e1) {
-                    try { om.applyTemplate("Lossless"); } catch (e2) {}
-                    tmp = new File(Folder.temp.fsName + "/AMVFX_selected_" + safe + ".mov");
+                    templateName = "Lossless";
+                    try { om.applyTemplate("Lossless"); }
+                    catch (e2) { templateName = "default"; }
                 }
+                tmp = amvfxUniqueTempFile(safe,
+                    templateName === "H.264" ? ".mp4" : ".mov");
+                if (tmp.exists) tmp.remove();  // delete-first
+                if (tmp.exists)
+                    throw new Error("Temp file already exists and " +
+                        "could not be deleted: " + tmp.fsName);
                 om.file = tmp;
+                rqItem.render = true;
+                renderStarted = new Date().getTime();
                 app.project.renderQueue.render();
-                rqItem.remove();
-                if (!tmp.exists)
-                    return "ERROR:Rendering the selected composition did not produce a file.";
-                path = tmp.fsName;
-            } catch (e3) {
-                try { if (rqItem) rqItem.remove(); } catch (e4) {}
-                return amvfxErr(e3, "Could not render the selected composition");
+                rqStatus = rqItem.status;
+            } catch (e3) { renderError = e3; }
+            try { if (rqItem) rqItem.remove(); } catch (e4) {}
+            var restoreFailures = amvfxRestoreQueueItems(disabled);
+            if (renderError) {
+                try { if (tmp && tmp.exists) tmp.remove(); }
+                catch (e5) {}
+                return amvfxErr(renderError,
+                    "Could not render the selected composition");
             }
+            if (typeof RQItemStatus !== "undefined" &&
+                    rqStatus !== RQItemStatus.DONE) {
+                try { if (tmp && tmp.exists) tmp.remove(); }
+                catch (e6) {}
+                return "ERROR:Rendering the selected composition " +
+                    "did not finish (render queue status " + rqStatus +
+                    ") — the partial temp movie was discarded, " +
+                    "not used as the source.";
+            }
+            if (!tmp.exists || !(tmp.length > 0) ||
+                    (tmp.modified &&
+                     tmp.modified.getTime() < renderStarted - 2000)) {
+                try { if (tmp && tmp.exists) tmp.remove(); }
+                catch (e7) {}
+                return "ERROR:Rendering the selected composition " +
+                    "did not produce a fresh movie file.";
+            }
+            warnings.push(templateName === "H.264"
+                ? "Precomp rendered to an H.264 temp movie: the " +
+                  "comp's layers/effects are baked in, but alpha/" +
+                  "transparency is flattened (H.264 has no alpha)."
+                : "Precomp rendered to a " + templateName +
+                  " .mov temp movie: the comp's layers/effects " +
+                  "are baked in; alpha is preserved only if that " +
+                  "template outputs RGB+Alpha.");
+            if (restoreFailures)
+                warnings.push("WARNING: " + restoreFailures +
+                    " render queue item(s) could not be re-queued " +
+                    "afterwards — re-check the Render column.");
+            path = tmp.fsName;
         } else {
             return "ERROR:The selected layer is not footage or a composition — solids, text, shapes and cameras can't be a pass source.";
         }
         return 'OK:{"path":"' + amvfxEsc(path) + '","start":' + range.start +
                ',"end":' + range.end + ',"note":"' +
-               amvfxEsc(range.note || "") + '"}';
+               amvfxEsc(amvfxJoinNotes([range.note].concat(warnings))) +
+               '"}';
     } catch (e) { return amvfxErr(e, "Selected clip lookup failed"); }
 }
 
@@ -129,15 +264,50 @@ var AMVFX_PASSES = ["source", "alpha", "depth", "normal", "basecolor",
  * the fallback for pre-manifest jobs. */
 var AMVFX_SEQ_EXTS = ["png", "jpg", "jpeg", "tif", "tiff", "exr"];
 var AMVFX_VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+/* Sequence files are frame_<number>.<ext> ONLY (host audit #4):
+ * any *.png in a pass folder (contact sheet, preview, stray
+ * export) used to count as a frame and could be imported as
+ * frame 0, and lexicographic sort put frame_10000 before
+ * frame_9999, so AE's sequence detection started mid-shot.
+ * Natural (numeric-run) sort keeps 9999 before 10000. */
+function amvfxIsFrameFile(name) {
+    return /^frame_\d+\.[^.]+$/i.test(String(name || ""));
+}
+function amvfxNaturalCompare(a, b) {
+    var an = String(a), bn = String(b), ai = 0, bi = 0;
+    while (ai < an.length && bi < bn.length) {
+        var ac = an.charAt(ai), bc = bn.charAt(bi);
+        if (ac >= "0" && ac <= "9" && bc >= "0" && bc <= "9") {
+            var as = ai, bs = bi;
+            while (ai < an.length && an.charAt(ai) >= "0" &&
+                   an.charAt(ai) <= "9") ai++;
+            while (bi < bn.length && bn.charAt(bi) >= "0" &&
+                   bn.charAt(bi) <= "9") bi++;
+            var anum = an.slice(as, ai).replace(/^0+/, "");
+            var bnum = bn.slice(bs, bi).replace(/^0+/, "");
+            if (anum.length !== bnum.length)
+                return anum.length < bnum.length ? -1 : 1;
+            if (anum !== bnum) return anum < bnum ? -1 : 1;
+        } else {
+            if (ac !== bc) return ac < bc ? -1 : 1;
+            ai++; bi++;
+        }
+    }
+    if (ai < an.length) return 1;
+    if (bi < bn.length) return -1;
+    return an < bn ? -1 : (an > bn ? 1 : 0);
+}
 function amvfxSortedFiles(dir, exts) {
     var out = [];
     for (var i = 0; i < exts.length; i++) {
         var files = dir.getFiles("*." + exts[i]) || [];
         for (var j = 0; j < files.length; j++)
-            if (files[j] instanceof File) out.push(files[j]);
+            if (files[j] instanceof File &&
+                    amvfxIsFrameFile(files[j].name))
+                out.push(files[j]);
     }
     out.sort(function (a, b) {
-        return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+        return amvfxNaturalCompare(a.name, b.name);
     });
     return out;
 }
@@ -155,6 +325,70 @@ function amvfxReadJsonFile(jobDir, name) {
 function amvfxReadManifest(jobDir) {
     return amvfxReadJsonFile(jobDir, "manifest.json");
 }
+/* Resume-aware Generate success (host audit #3): an identical
+ * re-run is a verified cache hit in the engine and does NOT
+ * rewrite manifest.json, so mtime-only success reported failure
+ * over a complete job. Accept an unchanged manifest only when it
+ * is a valid AMVFX manifest for THIS job: same input (name, and
+ * size/mtime when the fingerprint recorded them), same pass set,
+ * same canonical profile (gpu only counts when a Marigold pass
+ * makes it matter, mirroring request_fingerprint), same trim.
+ * Anything else is the stale-manifest case and still fails. The
+ * speed profile is recorded only as effective sizes, so it cannot
+ * be matched from here; a speed change regenerates in the engine
+ * and is caught by the fresh-mtime path. */
+function amvfxManifestMatchesJob(manifest, srcPath, chosen, profile,
+                                 startFrame, endFrame) {
+    if (!manifest || manifest.app !== "AMVFX") return false;
+    if (!(manifest.frames > 0)) return false;
+    var req = manifest.request;
+    if (!req || !req.input) return false;
+    var base = String(srcPath || "").split(/[\\\/]/).pop();
+    if (manifest.input !== base || req.input.name !== base)
+        return false;
+    try {
+        var srcFile = new File(srcPath);
+        if (srcFile.exists) {
+            if (req.input.size !== null &&
+                    req.input.size !== undefined &&
+                    req.input.size !== srcFile.length) return false;
+            if (req.input.mtime_ns && srcFile.modified &&
+                    Math.abs(req.input.mtime_ns / 1000000 -
+                             srcFile.modified.getTime()) > 2000)
+                return false;
+        }
+    } catch (e) {}
+    function samePasses(list) {
+        if (!list || list.length !== chosen.length) return false;
+        for (var i = 0; i < chosen.length; i++) {
+            var hit = false;
+            for (var j = 0; j < list.length; j++)
+                if (list[j] === chosen[i]) hit = true;
+            if (!hit) return false;
+        }
+        return true;
+    }
+    if (!samePasses(manifest.passes) || !samePasses(req.passes))
+        return false;
+    var marigold = ["basecolor", "roughness", "metallic",
+                    "specular", "normal"], wantsMarigold = false;
+    for (var i = 0; i < chosen.length; i++)
+        for (var j = 0; j < marigold.length; j++)
+            if (chosen[i] === marigold[j]) wantsMarigold = true;
+    var wantProfile = (profile === "gpu" && wantsMarigold)
+        ? "gpu" : "lite";
+    if (req.profile !== wantProfile) return false;
+    var wantStart = startFrame >= 0 ? startFrame : 0;
+    var wantEnd = endFrame >= 0 ? endFrame : 0;
+    if (req.start_frame === null || req.start_frame === undefined) {
+        if (startFrame >= 0) return false;  // trimmed, but no trim recorded
+    } else if (req.start_frame !== wantStart) return false;
+    if (req.end_frame === null || req.end_frame === undefined) {
+        if (endFrame >= 0) return false;
+    } else if (req.end_frame !== wantEnd) return false;
+    return true;
+}
+
 /* Declared passes (manifest.passes) in panel order; [] = undeclared
  * (legacy job), where the filesystem scan decides. */
 function amvfxDeclaredPasses(manifest) {
@@ -176,20 +410,54 @@ function amvfxMissingSuffix() {
           AMVFX_LAST_MISSING.join(", ") + " — re-export the job)"
         : "";
 }
-function amvfxManifestFps(manifest) {
-    /* Effective playback rate of a job: exports.fps (v0.185.0+),
-     * else the request fingerprint's export_fps (pre-v0.185.0 jobs
-     * recorded the SOURCE rate in manifest.fps while encoding pass
-     * movies at the export rate), else manifest.fps. 0 = unknown. */
-    if (!manifest) return 0;
+/* Effective playback rate of a job: exports.fps (v0.185.0+),
+ * else the request fingerprint's export_fps (pre-v0.185.0 jobs
+ * recorded the SOURCE rate in manifest.fps while encoding pass
+ * movies at the export rate), else manifest.fps. 0 = unknown.
+ * Host audit #4: parseFloat trusted anything positive -- a
+ * manifest fps of 1e9 / Infinity (or "24junk") built a comp at
+ * that rate. Mirror pipeline.manifest_fps: finite numbers only
+ * (no strings/bools), capped at 240, invalid candidates fall
+ * through to the next named source, and the caller names the
+ * fallback it used when no candidate is sane. */
+function amvfxSaneFps(value) {
+    if (typeof value !== "number" || !isFinite(value) || value <= 0)
+        return 0;
+    return Math.min(value, 240);
+}
+function amvfxFpsInfo(manifest) {
+    if (!manifest) return {fps: 0, source: "fallback", capped: false};
     var exports_ = manifest.exports || {};
-    var fps = parseFloat(exports_.fps);
-    if (fps > 0) return fps;
     var request = manifest.request || {};
-    fps = parseFloat(request.export_fps);
-    if (fps > 0) return fps;
-    fps = parseFloat(manifest.fps);
-    return fps > 0 ? fps : 0;
+    var candidates = [
+        [exports_.fps, "exports.fps"],
+        [request.export_fps, "request.export_fps"],
+        [manifest.fps, "manifest.fps"]];
+    for (var i = 0; i < candidates.length; i++) {
+        var fps = amvfxSaneFps(candidates[i][0]);
+        if (fps > 0)
+            return {fps: fps, source: candidates[i][1],
+                    capped: candidates[i][0] > 240};
+    }
+    return {fps: 0, source: "fallback", capped: false};
+}
+function amvfxManifestFps(manifest) {
+    return amvfxFpsInfo(manifest).fps;
+}
+var AMVFX_LAST_FPS_NOTE = "";
+function amvfxFpsNote(manifest, fallbackFps) {
+    var info = amvfxFpsInfo(manifest);
+    if (info.capped)
+        return " (manifest fps capped at 240 fps; source: " +
+               info.source + ")";
+    if (!info.fps)
+        return " (fps fallback: " + fallbackFps +
+               " fps from the first imported pass; manifest fps " +
+               "missing/invalid)";
+    if (info.source !== "exports.fps")
+        return " (fps fallback: " + info.fps + " fps from " +
+               info.source + ")";
+    return "";
 }
 function amvfxConformFps(item, manifest) {
     /* AE conforms image sequences to a default fps (often 30),
@@ -280,6 +548,7 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
     var declared = amvfxDeclaredPasses(manifest);
     var wanted = declared.length ? declared : AMVFX_PASSES;
     var items = [], first = null, missing = [];
+    AMVFX_LAST_FPS_NOTE = "";
     AMVFX_LAST_MISSING = [];
     for (var i = 0; i < wanted.length; i++) {
         var item = null;
@@ -288,7 +557,10 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
             throw new Error("Importing pass '" + wanted[i] +
                             "' failed: " + e.toString());
         }
-        if (item) { items.push(item); if (!first) first = item; }
+        if (item) {
+            items.push({item: item, name: wanted[i]});
+            if (!first) first = item;
+        }
         else if (declared.length && mode !== "exr")
             missing.push(wanted[i]);
     }
@@ -302,7 +574,7 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
         if (exrs.length) {
             var exrItem = amvfxImportFile(exrs[0], exrs.length > 1,
                                           "AMVFX_multilayer_EXR", manifest);
-            items.push(exrItem);
+            items.push({item: exrItem, name: "exr"});
             if (!first) first = exrItem;
         } else if (mode === "exr") {
             missing = declared.length ? declared : ["exr"];
@@ -323,6 +595,7 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
                   "and exr/)") +
             ". Generate passes first.");
     var fps = amvfxManifestFps(manifest) || (first.frameRate || 30);
+    AMVFX_LAST_FPS_NOTE = amvfxFpsNote(manifest, fps);
     var duration = Math.max(first.duration || 0, 0);
     if (manifest && manifest.frames > 0)
         duration = Math.max(duration, manifest.frames / fps);
@@ -330,46 +603,708 @@ function amvfxBuildPassComp(jobDir, compSuffix) {
         amvfxCompNameFromJob(jobDir) + (compSuffix || ""),
         first.width || 1920, first.height || 1080,
         first.pixelAspect || 1, Math.max(duration, 1 / fps), fps);
-    for (var j = items.length - 1; j >= 0; j--) comp.layers.add(items[j]);
+    /* Host audit #4: every pass used to stack ENABLED with AO /
+     * the EXR on top, so the comp opened on an opaque data pass,
+     * not the source plate. Source goes on top and enabled;
+     * every other pass sits below as a guide layer, disabled
+     * (visible in the timeline, never rendered). With no source
+     * pass, the most viewable pass present (basecolor, else the
+     * EXR, else the first pass) is the enabled hero so the comp
+     * never opens blank. */
+    var hero = null, heroNames = ["source", "basecolor", "exr"];
+    for (var h = 0; h < heroNames.length && !hero; h++)
+        for (var k = 0; k < items.length; k++)
+            if (items[k].name === heroNames[h]) hero = items[k];
+    if (!hero) hero = items[0];
+    var stack = [hero];
+    for (var m = 0; m < items.length; m++)
+        if (items[m] !== hero) stack.push(items[m]);
+    for (var j = stack.length - 1; j >= 0; j--) {
+        var passLayer = comp.layers.add(stack[j].item);
+        var isHero = stack[j] === hero;
+        if (passLayer) {
+            passLayer.enabled = isHero;
+            try { passLayer.guideLayer = !isHero; } catch (e) {}
+        }
+    }
     comp.openInViewer();
     return comp;
+}
+/* ---------- split / rejoin scenes (manifest scene_cuts) ----------
+ * Split: one comp per shot, named <base>_Scene01..., holding
+ * every pass layer (source on top) copied from the built pass
+ * comp and trimmed/shifted to that shot's frame range, so each
+ * scene edits independently at comp time 0. Rejoin: a
+ * <base>_Master comp sequencing the scene comps back to back.
+ * The no-cuts guard runs BEFORE any import, so a job without
+ * hard cuts creates nothing and says so by name. */
+function amvfxScenePlan(manifest) {
+    if (!manifest)
+        return {error: "No manifest.json in the passes folder -- " +
+            "Split Scenes needs the manifest's scene_cuts; " +
+            "generate passes first. Nothing was created."};
+    var frames = manifest.frames;
+    if (typeof frames !== "number" || !isFinite(frames) ||
+            frames < 2 || Math.floor(frames) !== frames)
+        return {error: "Manifest has no usable frame count " +
+            "(frames=" + frames + ") -- Split Scenes cannot " +
+            "bound the scene ranges. Regenerate the job. " +
+            "Nothing was created."};
+    var raw = manifest.scene_cuts, cuts = [], dropped = 0, i, c;
+    if (raw instanceof Array) {
+        for (i = 0; i < raw.length; i++) {
+            c = raw[i];
+            if (typeof c === "number" && isFinite(c) &&
+                    Math.floor(c) === c && c >= 1 && c < frames) {
+                var seen = false;
+                for (var j = 0; j < cuts.length; j++)
+                    if (cuts[j] === c) seen = true;
+                if (!seen) cuts.push(c); else dropped++;
+            } else dropped++;
+        }
+    }
+    if (!cuts.length)
+        return {error: "No scene cuts in this job's manifest " +
+            "(scene_cuts is empty or invalid) -- there is only " +
+            "one shot, so there is nothing to split. Generate " +
+            "a clip with a hard cut first. Nothing was created."};
+    cuts.sort(function (a, b) { return a - b; });
+    var bounds = [0].concat(cuts, [frames]), ranges = [];
+    for (i = 0; i + 1 < bounds.length; i++)
+        ranges.push([bounds[i], bounds[i + 1]]);
+    return {frames: frames, cuts: cuts, ranges: ranges,
+            dropped: dropped};
+}
+function amvfxSceneCompName(base, index, total) {
+    var num = String(index + 1);
+    var width = Math.max(2, String(total).length);
+    while (num.length < width) num = "0" + num;
+    return base + "_Scene" + num;
+}
+function amvfxBuildSceneComps(baseComp, base, ranges) {
+    var fps = baseComp.frameRate || 30, scenes = [];
+    for (var s = 0; s < ranges.length; s++) {
+        var start = ranges[s][0], end = ranges[s][1];
+        var dur = Math.max((end - start) / fps, 1 / fps);
+        var comp = app.project.items.addComp(
+            amvfxSceneCompName(base, s, ranges.length),
+            baseComp.width, baseComp.height,
+            baseComp.pixelAspect || 1, dur, fps);
+        /* Copy bottom-to-top: each copy lands on top, so the
+         * scene stack matches the pass comp (source on top,
+         * guides below). Trim: shift the layer so the scene's
+         * first frame sits at comp time 0, then bound in/out
+         * to the scene -- the source layer (and every pass)
+         * shows exactly frames start..end-1. */
+        for (var li = baseComp.numLayers; li >= 1; li--) {
+            var srcLayer = baseComp.layer(li);
+            var layer = srcLayer.copyToComp(comp);
+            if (!layer) continue;
+            layer.startTime = -start / fps;
+            layer.inPoint = 0;
+            layer.outPoint = dur;
+            layer.enabled = srcLayer.enabled;
+            try { layer.guideLayer = srcLayer.guideLayer; }
+            catch (e) {}
+        }
+        scenes.push(comp);
+    }
+    return scenes;
+}
+function amvfxFindSceneComps(base, expected) {
+    /* Newest comp wins per scene number, so re-running Split
+     * then Rejoin sequences the latest split, not a stale one. */
+    var prefix = base + "_Scene", byIndex = {}, maxIndex = 0;
+    for (var i = 1; i <= app.project.numItems; i++) {
+        var item = app.project.item(i);
+        if (!(item instanceof CompItem)) continue;
+        if (item.name.indexOf(prefix) !== 0) continue;
+        var suffix = item.name.slice(prefix.length);
+        if (!/^\d+$/.test(suffix)) continue;
+        var index = parseInt(suffix, 10);
+        if (index < 1) continue;
+        byIndex[index] = item;
+        if (index > maxIndex) maxIndex = index;
+    }
+    var total = expected || maxIndex, scenes = [], missing = [];
+    for (var n = 1; n <= total; n++) {
+        if (byIndex[n]) scenes.push(byIndex[n]);
+        else missing.push(amvfxSceneCompName(base, n - 1, total));
+    }
+    return {scenes: scenes, missing: missing, total: total};
+}
+function amvfxBuildMasterComp(base, scenes) {
+    var first = scenes[0], fps = first.frameRate || 30;
+    var totalDur = 0, i;
+    for (i = 0; i < scenes.length; i++)
+        totalDur += Math.max(scenes[i].duration, 1 / fps);
+    var master = app.project.items.addComp(
+        base + "_Master", first.width, first.height,
+        first.pixelAspect || 1, Math.max(totalDur, 1 / fps), fps);
+    /* Add last-to-first (each add lands on top) so Scene01 is
+     * the top layer; timing sequences them back to back. */
+    var cursor = totalDur;
+    for (i = scenes.length - 1; i >= 0; i--) {
+        var dur = Math.max(scenes[i].duration, 1 / fps);
+        cursor -= dur;
+        var layer = master.layers.add(scenes[i]);
+        layer.startTime = cursor;
+        layer.inPoint = cursor;
+        layer.outPoint = cursor + dur;
+        layer.enabled = true;
+    }
+    master.openInViewer();
+    return master;
+}
+/* Host audit #7: this null's sliders drive NOTHING -- no
+ * expression reads them and the relit frames are already
+ * rendered. It used to be named "AMVFX Relight Controls" with
+ * only the key light recorded, so tweaking it looked like it
+ * should re-light the comp and fill/rim/back were lost. Now it
+ * is labelled record-only in its name and every control, and
+ * records ALL lights (enabled/azimuth/elevation/intensity/
+ * colour plus an x/y point derived from azimuth/elevation,
+ * the same handle mapping the CEP preview uses) and the look.
+ * To change the look, re-render in Relight Studio. */
+function amvfxLightXY(comp, azimuth, elevation) {
+    var az = parseFloat(azimuth), el = parseFloat(elevation);
+    if (!isFinite(az)) az = 0;
+    if (!isFinite(el)) el = 0;
+    var w = (comp && comp.width) || 1920;
+    var h = (comp && comp.height) || 1080;
+    return [w * (0.5 + 0.42 * Math.sin(az * Math.PI / 180)),
+            h * (0.5 - 0.42 * Math.sin(el * Math.PI / 180))];
 }
 function amvfxRelightControls(comp, settings) {
     settings = settings || {};
     var lights = settings.lights || [];
-    var key = null;
-    for (var i = 0; i < lights.length; i++)
-        if (lights[i].name === "key") key = lights[i];
-    key = key || lights[0] || {};
     var ctrl = comp.layers.addNull();
-    ctrl.name = "AMVFX Relight Controls";
+    ctrl.name = "AMVFX Relight Controls (record only \u2014 " +
+                "re-render to change)";
     ctrl.label = 9;
     function sliderCtl(name, val) {
         var fx = ctrl.property("ADBE Effect Parade")
                      .addProperty("ADBE Slider Control");
-        fx.name = name;
-        fx.property(1).setValue(parseFloat(val) || 0);
+        fx.name = name + " (record only)";
+        var v = parseFloat(val);
+        fx.property(1).setValue(isFinite(v) ? v : 0);
     }
     function colorCtl(name, hex) {
         var fx = ctrl.property("ADBE Effect Parade")
                      .addProperty("ADBE Color Control");
-        fx.name = name;
+        fx.name = name + " (record only)";
         var h = String(hex || "#ffffff").replace("#", "");
+        if (!/^[0-9a-fA-F]{6}$/.test(h)) h = "ffffff";
         fx.property(1).setValue([
             parseInt(h.substring(0, 2), 16) / 255,
             parseInt(h.substring(2, 4), 16) / 255,
             parseInt(h.substring(4, 6), 16) / 255, 1]);
     }
-    sliderCtl("Key Azimuth", key.azimuth);
-    sliderCtl("Key Elevation", key.elevation);
-    sliderCtl("Key Intensity", key.intensity);
-    colorCtl("Key Colour", key.color);
-    sliderCtl("Cel Steps", settings.cel_steps);
-    sliderCtl("Exposure", settings.exposure);
-    sliderCtl("Specular", settings.specular_strength);
-    sliderCtl("Cast Shadows", settings.shadow_strength);
-    sliderCtl("Rays / Glow", settings.glow_strength);
+    function pointCtl(name, azimuth, elevation) {
+        var fx = ctrl.property("ADBE Effect Parade")
+                     .addProperty("ADBE Point Control");
+        fx.name = name + " (record only)";
+        fx.property(1).setValue(
+            amvfxLightXY(comp, azimuth, elevation));
+    }
+    var seen = {};
+    var count = Math.min(lights.length, 12);
+    for (var i = 0; i < count; i++) {
+        var light = lights[i] || {};
+        var label = String(light.name || ("light" + (i + 1)))
+            .replace(/[^A-Za-z0-9 _-]/g, "").slice(0, 32) ||
+            ("light" + (i + 1));
+        var base = label, suffix = 2;
+        while (seen[label]) label = base + "-" + (suffix++);
+        seen[label] = true;
+        label = label.charAt(0).toUpperCase() + label.slice(1);
+        sliderCtl(label + " Enabled", light.enabled === false ? 0 : 1);
+        sliderCtl(label + " Azimuth", light.azimuth);
+        sliderCtl(label + " Elevation", light.elevation);
+        sliderCtl(label + " Intensity", light.intensity);
+        colorCtl(label + " Colour", light.color);
+        pointCtl(label + " Position x/y",
+                 light.azimuth, light.elevation);
+    }
+    var look = [["Cel Steps", settings.cel_steps],
+                ["Exposure", settings.exposure],
+                ["Contrast", settings.contrast],
+                ["Ambient", settings.ambient_intensity],
+                ["Specular", settings.specular_strength],
+                ["AO Strength", settings.ao_strength],
+                ["Cast Shadows", settings.shadow_strength],
+                ["Rim Strength", settings.rim_strength],
+                ["Line-art Preserve", settings.lineart_preserve],
+                ["Rays / Glow", settings.glow_strength]];
+    for (var li = 0; li < look.length; li++)
+        if (look[li][1] !== undefined && look[li][1] !== null)
+            sliderCtl(look[li][0], look[li][1]);
     return ctrl;
+}
+/* ---------- relight rig: AE comp lights <-> AMVFX settings ----
+ * Research #13. Read comp lights scans the active comp's light
+ * layers (position/colour/intensity/type at the playhead) and
+ * converts them to AMVFX relight settings; Build rig creates
+ * labelled AE light layers + the record-only controls null from
+ * the current relight settings (inverse mapping). The formulas
+ * mirror amvfx/relight.py (ae_lights_to_relight_settings /
+ * relight_settings_to_ae_lights), the canonical tested version:
+ * AE pixels x right / y down / z into the screen, position
+ * relative to comp centre, half comp height = 1 plate unit;
+ * AMVFX azimuth 0 front / 90 right / 180 back, elevation up;
+ * AE intensity percent / 100; AE spot cone is the full angle,
+ * AMVFX cone_angle the half-angle; rim builds as a point light
+ * with kind=rim (and wrap) in its layer comment. AE lights do
+ * not change AMVFX-rendered frames: Read syncs the panel from
+ * the comp, Build mirrors the panel into the comp for AE 3D
+ * work, and re-rendering is still what changes the relit look. */
+function amvfxRigNum(v, fallback) {
+    var n = (typeof v === "number") ? v : parseFloat(v);
+    return isFinite(n) ? n : fallback;
+}
+function amvfxRigClamp(v, lo, hi, fallback) {
+    return Math.max(lo, Math.min(hi, amvfxRigNum(v, fallback)));
+}
+function amvfxRigHex(color, notes, name) {
+    if (typeof color === "string" &&
+            /^#[0-9a-fA-F]{6}$/.test(color))
+        return color.toLowerCase();
+    if (color instanceof Array && color.length >= 3) {
+        var out = "#", i, c;
+        for (i = 0; i < 3; i++) {
+            c = Math.round(amvfxRigClamp(color[i], 0, 1, 1) * 255);
+            out += (c < 16 ? "0" : "") + c.toString(16);
+        }
+        return out;
+    }
+    notes.push(name + " colour is not a colour; using #ffffff");
+    return "#ffffff";
+}
+function amvfxRigName(raw, index, seen, notes) {
+    var name = String(raw || "")
+        .replace(/^\s+|\s+$/g, "");
+    if (name.toLowerCase().indexOf("amvfx ") === 0)
+        name = name.slice(6).replace(/^\s+|\s+$/g, "");
+    name = name.replace(/[^A-Za-z0-9 _-]/g, "")
+        .replace(/^\s+|\s+$/g, "").slice(0, 32);
+    if (!name) {
+        name = "light" + (index + 1);
+        notes.push("light " + (index + 1) +
+                   " has no usable name; calling it " + name);
+    }
+    var base = name, suffix = 2;
+    while (seen[name]) name = (base + "-" + (suffix++)).slice(0, 32);
+    if (name !== base)
+        notes.push("duplicate light name " + base +
+                   " renamed to " + name);
+    seen[name] = true;
+    return name;
+}
+function amvfxAeLightsToSettings(lights, width, height, base) {
+    var notes = [], seen = {}, converted = [], ambient = null;
+    var halfH = height / 2, i, light, name, type;
+    for (i = 0; i < lights.length; i++) {
+        light = lights[i] || {};
+        type = String(light.type || "").toLowerCase();
+        name = amvfxRigName(light.name, i, seen, notes);
+        if (type === "ambient") {
+            if (ambient) {
+                notes.push(name + ": extra AE ambient light " +
+                           "ignored (the first ambient wins)");
+                continue;
+            }
+            var ambPct = amvfxRigNum(light.intensity, 100);
+            if (ambPct < 0)
+                notes.push(name + ": negative AE ambient " +
+                           "intensity (" + ambPct +
+                           "%) clamped to 0");
+            ambient = {
+                ambient_color: amvfxRigHex(light.color, notes, name),
+                ambient_intensity: amvfxRigClamp(
+                    Math.max(0, ambPct) / 100, 0, 10, 0.22)};
+            continue;
+        }
+        if (converted.length >= 12) {
+            notes.push("more than 12 lights in the comp; " +
+                       "the rest were not read");
+            break;
+        }
+        if (type !== "point" && type !== "spot" &&
+                type !== "parallel") {
+            notes.push(name + ": AE light type " +
+                       (type || "unknown") +
+                       " has no AMVFX equivalent; skipped");
+            continue;
+        }
+        var kind = (type === "spot") ? "spot" : "point";
+        var comment = String(light.comment || "")
+            .replace(/\s/g, "").toLowerCase();
+        if (comment.indexOf("kind=rim") >= 0) kind = "rim";
+        if (type === "parallel")
+            notes.push(name + ": AE parallel light read as a " +
+                       "point light at its layer position " +
+                       "(AMVFX has no parallel kind)");
+        var pos = (light.position instanceof Array &&
+                   light.position.length >= 2)
+            ? light.position : [width / 2, height / 2, 0];
+        var px = (amvfxRigNum(pos[0], width / 2) - width / 2) / halfH;
+        var py = (height / 2 - amvfxRigNum(pos[1], height / 2)) / halfH;
+        var pz = -amvfxRigNum(pos[2], 0) / halfH;
+        var dist = Math.sqrt(px * px + py * py + pz * pz);
+        var azimuth = 0, elevation = 0;
+        if (dist < 0.000001) {
+            notes.push(name + ": light sits at the comp centre, " +
+                       "so its direction is undefined; read as " +
+                       "front (azimuth 0, elevation 0)");
+            dist = 0.05;
+        } else {
+            azimuth = Math.atan2(px, pz) * 180 / Math.PI;
+            azimuth = ((azimuth % 360) + 360) % 360;
+            elevation = Math.asin(Math.max(-1, Math.min(1,
+                py / dist))) * 180 / Math.PI;
+        }
+        var pct = amvfxRigNum(light.intensity, 100);
+        if (pct < 0)
+            notes.push(name + ": negative AE intensity (" + pct +
+                       "%, 'nonlight') has no AMVFX equivalent; " +
+                       "clamped to 0");
+        var wrapMatch = /wrap=([0-9]*\.?[0-9]+)/.exec(comment);
+        var out = {
+            name: name,
+            enabled: light.enabled !== false,
+            azimuth: azimuth, elevation: elevation,
+            distance: amvfxRigClamp(dist, 0.05, 100, 2.2),
+            radius: 2.5,
+            color: amvfxRigHex(light.color, notes, name),
+            intensity: amvfxRigClamp(
+                Math.max(0, pct) / 100, 0, 100, 1),
+            wrap: wrapMatch
+                ? amvfxRigClamp(parseFloat(wrapMatch[1]), 0, 1, 0.35)
+                : (kind === "rim" ? 0.15 : 0.35),
+            kind: kind, x: 0, y: 0,
+            cone_angle: 45, cone_softness: 0.4};
+        if (typeof light.radius === "number" && light.radius > 0)
+            out.radius = amvfxRigClamp(
+                light.radius / halfH, 0.05, 100, 2.5);
+        if (kind === "spot") {
+            if (typeof light.cone_angle === "number")
+                out.cone_angle = amvfxRigClamp(
+                    light.cone_angle / 2, 1, 180, 45);
+            if (typeof light.cone_feather === "number")
+                out.cone_softness = amvfxRigClamp(
+                    light.cone_feather / 100, 0, 1, 0.4);
+            var poi = light.point_of_interest;
+            if (poi instanceof Array && poi.length >= 2 &&
+                    (Math.abs(amvfxRigNum(poi[0], width / 2) -
+                              width / 2) > 1 ||
+                     Math.abs(amvfxRigNum(poi[1], height / 2) -
+                              height / 2) > 1))
+                notes.push(name + ": spot aims at (" + poi[0] +
+                           ", " + poi[1] + "), not the comp " +
+                           "centre; AMVFX spots aim at the plate " +
+                           "centre, so the cone is re-aimed there");
+        }
+        if (light.parented)
+            notes.push(name + ": light is parented, so its " +
+                       "position is parent-relative; the read " +
+                       "direction assumes the parent sits at " +
+                       "the comp origin");
+        converted.push(out);
+    }
+    if (!converted.length && !ambient)
+        return {error: "No usable light layers in the active " +
+                "comp (point/spot/parallel/ambient) -- add a " +
+                "light layer in After Effects first; relight " +
+                "settings were not changed.", notes: notes};
+    var settings = base || {};
+    if (converted.length) settings.lights = converted;
+    if (ambient) {
+        settings.ambient_color = ambient.ambient_color;
+        settings.ambient_intensity = ambient.ambient_intensity;
+    }
+    return {settings: settings, notes: notes,
+            count: converted.length + (ambient ? 1 : 0)};
+}
+function amvfxRelightLightToAe(light, width, height) {
+    var halfH = height / 2;
+    var az = amvfxRigNum(light.azimuth, 0) * Math.PI / 180;
+    var el = amvfxRigNum(light.elevation, 0) * Math.PI / 180;
+    var d = Math.max(amvfxRigNum(light.distance, 2.2), 0.05);
+    var px = Math.sin(az) * Math.cos(el) * d +
+             amvfxRigNum(light.x, 0);
+    var py = Math.sin(el) * d + amvfxRigNum(light.y, 0);
+    var pz = Math.cos(az) * Math.cos(el) * d;
+    var hex = String(light.color || "#ffffff").replace("#", "");
+    if (!/^[0-9a-fA-F]{6}$/.test(hex)) hex = "ffffff";
+    var name = String(light.name || "light")
+        .replace(/[^A-Za-z0-9 _-]/g, "").slice(0, 32) || "light";
+    var kind = (light.kind === "spot" || light.kind === "rim")
+        ? light.kind : "point";
+    return {
+        name: "AMVFX " + name,
+        type: (kind === "spot") ? "spot" : "point",
+        kind: kind,
+        position: [width / 2 + px * halfH,
+                   height / 2 - py * halfH, -pz * halfH],
+        point_of_interest: [width / 2, height / 2, 0],
+        color: [parseInt(hex.substring(0, 2), 16) / 255,
+                parseInt(hex.substring(2, 4), 16) / 255,
+                parseInt(hex.substring(4, 6), 16) / 255],
+        intensity: amvfxRigNum(light.intensity, 1) * 100,
+        enabled: light.enabled !== false,
+        cone_angle: Math.min(180,
+            amvfxRigNum(light.cone_angle, 45) * 2),
+        cone_feather: amvfxRigNum(light.cone_softness, 0.4) * 100,
+        radius: amvfxRigNum(light.radius, 2.5) * halfH,
+        comment: "AMVFX relight rig: kind=" + kind + " wrap=" +
+                 amvfxRigNum(light.wrap, 0.35)};
+}
+function amvfxRelightSettingsToAeLights(settings, width, height) {
+    var out = [], lights = (settings && settings.lights) || [];
+    for (var i = 0; i < lights.length && i < 12; i++)
+        out.push(amvfxRelightLightToAe(lights[i], width, height));
+    var amb = amvfxRigNum(settings && settings.ambient_intensity, 0);
+    if (amb > 0) {
+        var hex = String((settings && settings.ambient_color) ||
+                         "#8899bb").replace("#", "");
+        if (!/^[0-9a-fA-F]{6}$/.test(hex)) hex = "8899bb";
+        out.push({
+            name: "AMVFX ambient", type: "ambient",
+            kind: "ambient",
+            position: [width / 2, height / 2, 0],
+            point_of_interest: [width / 2, height / 2, 0],
+            color: [parseInt(hex.substring(0, 2), 16) / 255,
+                    parseInt(hex.substring(2, 4), 16) / 255,
+                    parseInt(hex.substring(4, 6), 16) / 255],
+            intensity: amb * 100, enabled: true,
+            cone_angle: 90, cone_feather: 40, radius: 0,
+            comment: "AMVFX relight rig: ambient"});
+    }
+    return out;
+}
+function amvfxRigPropValue(layer, groupNames, propNames, time) {
+    for (var g = 0; g < groupNames.length; g++) {
+        var group = null;
+        try { group = groupNames[g]
+                  ? layer.property(groupNames[g]) : layer; }
+        catch (e) { group = null; }
+        if (!group) continue;
+        for (var p = 0; p < propNames.length; p++) {
+            try {
+                var prop = group.property(propNames[p]);
+                if (!prop) continue;
+                try { return prop.valueAtTime(time, false); }
+                catch (e2) { return prop.value; }
+            } catch (e3) {}
+        }
+    }
+    return null;
+}
+function amvfxScanCompLights(comp) {
+    var out = [], time = comp.time || 0;
+    for (var i = 1; i <= comp.numLayers; i++) {
+        var layer = comp.layer(i), type = null;
+        try {
+            if (typeof LightType !== "undefined") {
+                if (layer.lightType === LightType.POINT)
+                    type = "point";
+                else if (layer.lightType === LightType.SPOT)
+                    type = "spot";
+                else if (layer.lightType === LightType.PARALLEL)
+                    type = "parallel";
+                else if (layer.lightType === LightType.AMBIENT)
+                    type = "ambient";
+                else if (layer.lightType !== undefined &&
+                         layer.lightType !== null)
+                    type = "environment";
+            }
+        } catch (e) { type = null; }
+        if (!type) continue;
+        var opts = ["ADBE Light Options Group", "Light Options"];
+        out.push({
+            name: layer.name, type: type,
+            enabled: layer.enabled !== false,
+            position: amvfxRigPropValue(layer,
+                ["ADBE Transform Group", "Transform"],
+                ["ADBE Position", "Position"], time),
+            point_of_interest: amvfxRigPropValue(layer,
+                ["ADBE Transform Group", "Transform"],
+                ["ADBE Point of Interest",
+                 "Point of Interest"], time),
+            color: amvfxRigPropValue(layer, opts,
+                ["ADBE Light Color", "Color"], time),
+            intensity: amvfxRigPropValue(layer, opts,
+                ["ADBE Light Intensity", "Intensity"], time),
+            cone_angle: amvfxRigPropValue(layer, opts,
+                ["ADBE Light Cone Angle", "Cone Angle"], time),
+            cone_feather: amvfxRigPropValue(layer, opts,
+                ["ADBE Light Cone Feather 2",
+                 "ADBE Light Cone Feather",
+                 "Cone Feather"], time),
+            radius: amvfxRigPropValue(layer, opts,
+                ["ADBE Light Falloff Start", "Radius"], time),
+            parented: !!layer.parent,
+            comment: String(layer.comment || "")});
+    }
+    return out;
+}
+function amvfxRigSetProp(layer, groupNames, propNames, value) {
+    for (var g = 0; g < groupNames.length; g++) {
+        var group = null;
+        try { group = groupNames[g]
+                  ? layer.property(groupNames[g]) : layer; }
+        catch (e) { group = null; }
+        if (!group) continue;
+        for (var p = 0; p < propNames.length; p++) {
+            try {
+                var prop = group.property(propNames[p]);
+                if (prop) { prop.setValue(value); return true; }
+            } catch (e2) {}
+        }
+    }
+    return false;
+}
+function amvfxBuildRelightRig(comp, settings, addControls) {
+    /* Rebuild replaces the previous AMVFX rig (labelled light
+     * layers + controls null) instead of stacking duplicates;
+     * the caller wraps this in an undo group. Hand-made lights
+     * are never touched. */
+    var replaced = 0, i, layer;
+    for (i = comp.numLayers; i >= 1; i--) {
+        layer = comp.layer(i);
+        var isRigLight = false;
+        try {
+            isRigLight = layer.lightType !== undefined &&
+                layer.lightType !== null &&
+                String(layer.comment || "")
+                    .indexOf("AMVFX relight rig") >= 0;
+        } catch (e) { isRigLight = false; }
+        if (isRigLight ||
+                String(layer.name || "").indexOf(
+                    "AMVFX Relight Controls") === 0) {
+            layer.remove();
+            replaced++;
+        }
+    }
+    var rig = amvfxRelightSettingsToAeLights(
+        settings, comp.width, comp.height);
+    var names = [];
+    /* Add last-to-first: each new light lands on top, so the
+     * first settings light (key) ends up topmost. */
+    for (i = rig.length - 1; i >= 0; i--) {
+        var spec = rig[i];
+        layer = comp.layers.addLight(
+            spec.name, [spec.position[0], spec.position[1]]);
+        try {
+            if (typeof LightType !== "undefined")
+                layer.lightType = spec.type === "spot"
+                    ? LightType.SPOT
+                    : spec.type === "ambient"
+                        ? LightType.AMBIENT : LightType.POINT;
+        } catch (e2) {}
+        amvfxRigSetProp(layer,
+            ["ADBE Transform Group", "Transform"],
+            ["ADBE Position", "Position"], spec.position);
+        if (spec.type === "spot")
+            amvfxRigSetProp(layer,
+                ["ADBE Transform Group", "Transform"],
+                ["ADBE Point of Interest",
+                 "Point of Interest"], spec.point_of_interest);
+        var opts = ["ADBE Light Options Group", "Light Options"];
+        amvfxRigSetProp(layer, opts,
+            ["ADBE Light Intensity", "Intensity"],
+            spec.intensity);
+        amvfxRigSetProp(layer, opts,
+            ["ADBE Light Color", "Color"], spec.color);
+        if (spec.type === "spot") {
+            amvfxRigSetProp(layer, opts,
+                ["ADBE Light Cone Angle", "Cone Angle"],
+                spec.cone_angle);
+            amvfxRigSetProp(layer, opts,
+                ["ADBE Light Cone Feather 2",
+                 "ADBE Light Cone Feather", "Cone Feather"],
+                spec.cone_feather);
+        }
+        if (spec.radius > 0)
+            amvfxRigSetProp(layer, opts,
+                ["ADBE Light Falloff Start", "Radius"],
+                spec.radius);
+        layer.enabled = spec.enabled;
+        try { layer.label = 9; } catch (e3) {}
+        try { layer.comment = spec.comment; } catch (e4) {}
+        names.unshift(spec.name);
+    }
+    if (addControls) addControls(comp, settings);
+    return {names: names, replaced: replaced};
+}
+
+function amvfxJsonStringify(value) {
+    if (value === null || value === undefined) return "null";
+    if (typeof value === "number")
+        return isFinite(value) ? String(value) : "null";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "string")
+        return '"' + amvfxEsc(value)
+            .replace(/[\u0000-\u001f]/g, " ") + '"';
+    var parts = [], i;
+    if (value instanceof Array) {
+        for (i = 0; i < value.length; i++)
+            parts.push(amvfxJsonStringify(value[i]));
+        return "[" + parts.join(",") + "]";
+    }
+    for (var key in value)
+        if (value.hasOwnProperty(key))
+            parts.push(amvfxJsonStringify(key) + ":" +
+                       amvfxJsonStringify(value[key]));
+    return "{" + parts.join(",") + "}";
+}
+function amvfxReadCompLightsJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        var comp = app.project.activeItem;
+        if (!(comp instanceof CompItem))
+            return "ERROR:Open a composition with light layers " +
+                   "first -- Read comp lights scans the active " +
+                   "comp. Relight settings were not changed.";
+        var scanned = amvfxScanCompLights(comp);
+        var result = amvfxAeLightsToSettings(
+            scanned, comp.width, comp.height, arg.settings || {});
+        if (result.error) return "ERROR:" + result.error;
+        return "OK:" + amvfxJsonStringify({
+            comp: comp.name, count: result.count,
+            settings: result.settings, notes: result.notes});
+    } catch (e) { return amvfxErr(e, "Read comp lights failed"); }
+}
+function amvfxBuildRelightRigJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        var comp = app.project.activeItem;
+        if (!(comp instanceof CompItem))
+            return "ERROR:Open a composition first -- Build rig " +
+                   "adds the AE light layers to the active comp. " +
+                   "Nothing was created.";
+        if (!arg.settings || !(arg.settings.lights instanceof Array) ||
+                !arg.settings.lights.length)
+            return "ERROR:No relight lights to build a rig from " +
+                   "-- set up lights in Relight Studio first. " +
+                   "Nothing was created.";
+        app.beginUndoGroup("AMVFX: build relight rig");
+        try {
+            var built = amvfxBuildRelightRig(
+                comp, arg.settings, amvfxRelightControls);
+            app.endUndoGroup();
+            return "OK:Built relight rig in " + comp.name + ": " +
+                   built.names.join(", ") +
+                   " + controls null (record only)" +
+                   (built.replaced
+                       ? " (replaced " + built.replaced +
+                         " previous AMVFX rig layer(s))"
+                       : "") +
+                   ". AE lights mirror the panel for AE 3D work; " +
+                   "Read comp lights syncs edits back, and " +
+                   "re-rendering changes the AMVFX look.";
+        } catch (e) { app.endUndoGroup(); throw e; }
+    } catch (e) { return amvfxErr(e, "Build relight rig failed"); }
 }
 function amvfxImportFolderJson(json) {
     try {
@@ -378,9 +1313,70 @@ function amvfxImportFolderJson(json) {
         try {
             var comp = amvfxBuildPassComp(arg.jobDir, "");
             app.endUndoGroup();
-            return "OK:" + comp.name + amvfxMissingSuffix();
+            return "OK:" + comp.name + amvfxMissingSuffix() +
+                   AMVFX_LAST_FPS_NOTE;
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Import passes failed"); }
+}
+function amvfxSplitScenesJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        /* Guard first, before importing anything: no cuts (or
+         * no manifest) creates no comps and names why. */
+        var plan = amvfxScenePlan(amvfxReadManifest(arg.jobDir));
+        if (plan.error) return "ERROR:" + plan.error;
+        app.beginUndoGroup("AMVFX: split scenes");
+        try {
+            var base = amvfxCompNameFromJob(arg.jobDir);
+            var passComp = amvfxBuildPassComp(arg.jobDir, "");
+            var scenes = amvfxBuildSceneComps(
+                passComp, base, plan.ranges);
+            if (scenes.length) scenes[0].openInViewer();
+            app.endUndoGroup();
+            var names = [];
+            for (var i = 0; i < scenes.length; i++)
+                names.push(scenes[i].name + " (frames " +
+                    plan.ranges[i][0] + "-" +
+                    (plan.ranges[i][1] - 1) + ")");
+            return "OK:Split into " + scenes.length +
+                   " scene comps: " + names.join(", ") +
+                   amvfxMissingSuffix() + AMVFX_LAST_FPS_NOTE +
+                   (plan.dropped
+                       ? " (" + plan.dropped + " invalid/duplicate" +
+                         " scene_cuts entr" +
+                         (plan.dropped === 1 ? "y" : "ies") +
+                         " ignored)" : "");
+        } catch (e) { app.endUndoGroup(); throw e; }
+    } catch (e) { return amvfxErr(e, "Split scenes failed"); }
+}
+function amvfxRejoinScenesJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        var base = amvfxCompNameFromJob(arg.jobDir);
+        /* Expected count from the manifest when it has cuts, so
+         * a deleted scene comp is named instead of silently
+         * sequencing a shorter master. Without a usable plan,
+         * rejoin whatever <base>_SceneNN comps exist. */
+        var plan = amvfxScenePlan(amvfxReadManifest(arg.jobDir));
+        var found = amvfxFindSceneComps(
+            base, plan.error ? 0 : plan.ranges.length);
+        if (!found.scenes.length)
+            return "ERROR:No scene comps found for " + base +
+                   " (looked for " + base + "_Scene01...) -- " +
+                   "run Split Scenes first. Nothing was created.";
+        if (found.missing.length)
+            return "ERROR:Missing scene comp(s) " +
+                   found.missing.join(", ") + " -- re-run Split " +
+                   "Scenes, or rename the scene comps back. " +
+                   "Nothing was created.";
+        app.beginUndoGroup("AMVFX: rejoin scenes");
+        try {
+            var master = amvfxBuildMasterComp(base, found.scenes);
+            app.endUndoGroup();
+            return "OK:Rejoined " + found.scenes.length +
+                   " scene comps into " + master.name;
+        } catch (e) { app.endUndoGroup(); throw e; }
+    } catch (e) { return amvfxErr(e, "Rejoin scenes failed"); }
 }
 function amvfxImportRelightJson(json) {
     try {
@@ -388,14 +1384,31 @@ function amvfxImportRelightJson(json) {
         app.beginUndoGroup("AMVFX: relight comp");
         try {
             var comp = amvfxBuildPassComp(arg.jobDir, "_Relight");
-            for (var i = 1; i <= comp.numLayers; i++) {
-                var nm = comp.layer(i).name;
-                if (nm.indexOf("AMVFX_") === 0 && nm !== "AMVFX_source")
-                    comp.layer(i).enabled = false;  // hidden pass guides
+            /* Build already stacks source on top/enabled with the
+             * other passes as disabled guides; re-assert it here
+             * only when a source layer exists (no-source comps
+             * keep their enabled hero instead of going blank). */
+            var hasSource = false;
+            for (var si = 1; si <= comp.numLayers; si++)
+                if (comp.layer(si).name === "AMVFX_source")
+                    hasSource = true;
+            if (hasSource) {
+                for (var i = 1; i <= comp.numLayers; i++) {
+                    var nm = comp.layer(i).name;
+                    if (nm.indexOf("AMVFX_") === 0) {
+                        var isSource = nm === "AMVFX_source";
+                        comp.layer(i).enabled = isSource;
+                        try {
+                            comp.layer(i).guideLayer = !isSource;
+                        } catch (e) {}
+                    }
+                }
             }
             amvfxRelightControls(comp, arg.settings);
             app.endUndoGroup();
-            return "OK:" + comp.name + amvfxMissingSuffix();
+            return "OK:" + comp.name + amvfxMissingSuffix() +
+                   AMVFX_LAST_FPS_NOTE +
+                   " (controls null is record only)";
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Build relight comp failed"); }
 }
@@ -453,13 +1466,31 @@ function amvfxImportRelitJson(json) {
             var comp = app.project.activeItem;
             if (!(comp instanceof CompItem))
                 comp = amvfxBuildPassComp(arg.jobDir, "_Relight");
+            /* Host audit #4: the relit layer landed at comp
+             * time 0 even when the source layer it replaces is
+             * trimmed to a later in-point, so relit frame 0
+             * played against the wrong source frames. Align to
+             * the source layer's in-point when one is known. */
+            var sourceLayer = null;
+            for (var li2 = 1; li2 <= comp.numLayers; li2++)
+                if (comp.layer(li2).name === "AMVFX_source")
+                    sourceLayer = comp.layer(li2);
             var layer = comp.layers.add(item);
             layer.name = "AMVFX Relit (all passes)";
             layer.moveToBeginning();
+            var alignNote = "";
+            if (sourceLayer && isFinite(sourceLayer.inPoint) &&
+                    sourceLayer.inPoint > 0) {
+                layer.startTime = sourceLayer.inPoint;
+                alignNote = " (relit aligned to source in-point " +
+                    Math.round(sourceLayer.inPoint * 1000) / 1000 +
+                    "s)";
+            }
             amvfxRelightControls(comp, arg.settings);
             comp.openInViewer();
             app.endUndoGroup();
-            return "OK:" + comp.name;
+            return "OK:" + comp.name + alignNote +
+                   " (controls null is record only)";
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Import relit failed"); }
 }
@@ -566,10 +1597,43 @@ function amvfxApplyEffectJson(json) {
 /* ---------- legacy entry points (old panel / ScriptUI parity) ------
  * Kept working, with tilde expansion and real error returns. Engine
  * runs here discard output, so the CEP panel no longer uses these. */
-function q(p) { return '"' + String(p).replace(/"/g, "") + '"'; }
+/* Proper shell quoting (host audit #3): stripping double quotes
+ * left $(...) / backticks executable inside the double-quoted
+ * macOS command and %VAR% expanding inside the Windows one.
+ * POSIX: single-quote, '\'' for an embedded quote — $, backtick,
+ * ", \ and newline are all literal inside single quotes.
+ * Windows cmd: %VAR% expands even inside double quotes and there
+ * is no in-quote escape, so close the quote, caret-escape the %
+ * (or ") outside quotes, and reopen: "C:\100"^%"\clip" reaches
+ * the program as one argument C:\100%\clip. Trailing backslashes
+ * are doubled so they cannot escape the closing quote for the
+ * C runtime. Callers must NOT wrap the whole command in another
+ * pair of quotes (that would put ^% back inside quotes) and use
+ * cmd /v:off so !VAR! delayed expansion stays off. Newlines are
+ * illegal in Windows paths and would end the cmd line: dropped. */
+function q(p) {
+    var s = amvfxExpand(p);
+    if ($.os.indexOf("Windows") === -1)
+        return "'" + s.replace(/'/g, "'\\''") + "'";
+    s = s.replace(/[\r\n\0]/g, "");
+    var out = "", seg = "";
+    function flush() {
+        var trail = seg.match(/\\+$/);
+        out += '"' + seg + (trail ? trail[0] : "") + '"';
+        seg = "";
+    }
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charAt(i);
+        if (c === "%" || c === '"') { flush(); out += "^" + c; }
+        else seg += c;
+    }
+    flush();
+    return out;
+}
 function amvfxExpand(p) {
     p = String(p || "");
-    if (p === "~" || p.indexOf("~/") === 0)
+    if (p === "~" || p.indexOf("~/") === 0 ||
+            p.indexOf("~\\") === 0)
         return Folder("~").fsName + p.slice(1);
     return p;
 }
@@ -623,25 +1687,56 @@ function amvfxOutFolder(srcPath) {
 function amvfxRunEngine(amvfxDir, py, run) {
     var isWin = ($.os.indexOf("Windows") !== -1);
     var cmd = isWin
-        ? 'cmd /c "cd /d ' + q(amvfxExpand(amvfxDir)) + " && " + run + '"'
-        : "cd " + q(amvfxExpand(amvfxDir)) + " && " + run;
+        ? "cmd /v:off /c cd /d " + q(amvfxDir) + " && " + run
+        : "cd " + q(amvfxDir) + " && " + run;
     return system.callSystem(cmd);
 }
 function amvfxGenerate(args) {
     try {
         var p = args.split("|");
+        /* Profile/passes were interpolated unquoted: anything but
+         * the known values is refused, never shell text. */
+        if (p[3] !== "lite" && p[3] !== "gpu")
+            return "ERROR:Unknown profile \"" + p[3] +
+                   "\" — expected lite or gpu.";
+        var chosen = String(p[4] || "").split(",");
+        for (var i = 0; i < chosen.length; i++) {
+            var known = false;
+            for (var j = 0; j < AMVFX_PASSES.length; j++)
+                if (chosen[i] === AMVFX_PASSES[j]) known = true;
+            if (!known)
+                return "ERROR:Unknown pass \"" + chosen[i] + "\".";
+        }
+        if (!chosen.length || !chosen[0])
+            return "ERROR:Choose at least one pass to generate.";
         var out = amvfxOutFolder(p[2]);
         var run = q(p[1]) + " -m amvfx " + q(p[2]) + " --out " +
                   q(out.fsName) + " --profile " + p[3] +
-                  " --passes " + p[4];
+                  " --passes " + chosen.join(",");
         var s = parseInt(p[5], 10), e = parseInt(p[6], 10);
-        if (!isNaN(s) && s >= 0 && !isNaN(e))
+        var trimmed = !isNaN(s) && s >= 0 && !isNaN(e);
+        if (trimmed)
             run += " --start-frame " + s + " --end-frame " + e;
+        var prior = new File(out.fsName + "/manifest.json");
+        var priorStamp = prior.exists ? prior.modified.getTime() : 0;
         amvfxRunEngine(p[0], p[1], run);
-        return new File(out.fsName + "/manifest.json").exists
-            ? "OK:" + out.fsName
-            : "ERROR:Generation produced no manifest in " + out.fsName +
-              " — check the AMVFX install folder and Python path.";
+        var manifestFile = new File(out.fsName + "/manifest.json");
+        if (!manifestFile.exists)
+            return "ERROR:Generation produced no manifest in " +
+                   out.fsName + " — check the AMVFX install folder " +
+                   "and Python path.";
+        if (manifestFile.modified.getTime() > priorStamp)
+            return "OK:" + out.fsName;
+        /* Unchanged manifest: a resume/cache hit only if it is a
+         * valid manifest for exactly this job. */
+        return amvfxManifestMatchesJob(
+                amvfxReadManifest(out.fsName), amvfxExpand(p[2]),
+                chosen, p[3],
+                trimmed ? s : -1, trimmed ? e : -1)
+            ? "OK:" + out.fsName + " (resumed existing job)"
+            : "ERROR:Generation wrote no new manifest in " +
+              out.fsName + " and the existing one is not this " +
+              "job — check the AMVFX install folder and Python path.";
     } catch (e) { return amvfxErr(e, "Generate failed"); }
 }
 function amvfxImport(args) {

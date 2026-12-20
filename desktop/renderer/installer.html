@@ -135,6 +135,49 @@ async function api(method, route, body) {
     body: body ? JSON.stringify(body) : undefined });
   return r.json();
 }
+// Apply runs as a polled async job, never the synchronous route:
+// a download+swap can take minutes, but the Electron shell kills
+// a silent socket after 120s (Node http request.setTimeout is
+// socket inactivity), so the installer reported "Install failed
+// — nothing removed" while the engine kept applying — and a
+// retry then collided with the update still in flight. Polling
+// also gives the bar the engine's real percent/stage instead of
+// fixed 10/45 milestones. Same job the Updates tab runs.
+async function runApplyJob(updateExtensions) {
+  const started = await api("POST", "/api/job/start",
+    { kind: "update-apply", update_extensions: updateExtensions });
+  if (!started || started.error || !started.job_id)
+    return { error: (started && started.error) ||
+             "update job did not start" };
+  let shown = 45, lastStage = "", pollFails = 0;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 350));
+    let job;
+    try {
+      job = await api("GET", "/api/job?id=" + started.job_id);
+      pollFails = 0;
+    } catch (e) {
+      if (++pollFails >= 20)
+        return { error: "lost contact with the AMVFX engine " +
+                 "mid-update — do not retry yet; reopen AMVFX " +
+                 "and check the version first" };
+      continue;
+    }
+    if (job.error && !job.status) return { error: job.error };
+    const pct = Number(job.percent);
+    if (Number.isFinite(pct))
+      shown = Math.max(shown, Math.min(100, Math.max(0, pct)));
+    progress(shown);
+    if (job.stage && job.stage !== lastStage &&
+        job.status === "running") {
+      lastStage = job.stage;
+      log(job.stage);
+    }
+    if (job.status === "done") return job.result || {};
+    if (job.status === "error" || job.status === "cancelled")
+      return { error: job.error || job.stage || "update failed" };
+  }
+}
 // The installer shares the desktop stylesheet (pulsing brand mark,
 // hover lifts, progress slide) but never applied the saved
 // customization: theme/accent stayed Midnight and animations-off /
@@ -282,8 +325,7 @@ $("install").addEventListener("click", async () => {
       // syncs AE/Blender/Resolve copies to this version.
       log(`App already on v${info.current}; syncing host ` +
           "extension copies to the same version…");
-      const r = await api("POST", "/api/update/apply",
-                          { update_extensions: updateExtensions });
+      const r = await runApplyJob(updateExtensions);
       if (!r || r.error) {
         progress(0);
         log("Extension sync failed: " +
@@ -300,7 +342,21 @@ $("install").addEventListener("click", async () => {
         .filter((e) => e.status === "error" ||
                        e.status === "skipped");
       progress(syncBad.length ? 0 : 100);
-      $("status").textContent = syncBad.length
+      // The job re-checks: an update published between the check
+      // above and the job means it installed, not just synced —
+      // say so and offer the restart instead of "up to date".
+      if (r.updated) {
+        $("restart").hidden = false;
+        log(`Installed v${r.version}. Restart AMVFX to use it.`);
+      }
+      $("status").textContent = r.updated
+        ? `Done — installed v${r.version}; restart AMVFX to use ` +
+          "it. " + autoNote(autoUpdate) +
+          (syncBad.length
+            ? ` ⚠ ${syncBad.length} host extension(s) could not ` +
+              "sync (see log) — close the host app and retry."
+            : "")
+        : syncBad.length
         ? "App is up to date, but some host extensions could not " +
           "sync: " + syncBad.map((e) => e.name).join(", ") +
           " — close the host app and retry."
@@ -315,8 +371,7 @@ $("install").addEventListener("click", async () => {
       return;
     }
     log(`Downloading v${info.latest}…`);
-    const r = await api("POST", "/api/update/apply",
-                        { update_extensions: updateExtensions });
+    const r = await runApplyJob(updateExtensions);
     if (r && r.updated) {
       progress(100);
       // The desktop Updates tab auto-restarts; the installer only
@@ -340,6 +395,14 @@ $("install").addEventListener("click", async () => {
             "sync (see log) — close the host app and use Sync " +
             "host extensions in the app."
           : "");
+    } else if (r && !r.error && r.updated === false) {
+      // The job re-checks: already current by the time it ran
+      // (another window updated first) is not a failure.
+      progress(100);
+      log(`Already up to date (v${r.current || info.latest}).`);
+      $("status").textContent =
+        "Already up to date — nothing to install. " +
+        autoNote(autoUpdate);
     } else {
       progress(0);
       log("Update did not apply: " + ((r && r.error) || "unknown") +

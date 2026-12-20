@@ -1,5 +1,764 @@
 # AMVFX Changelog
 
+## v0.240.0 — forced-colors state, live reduced motion, icon restore
+
+- Windows High Contrast / forced-colors support on desktop
+  (incl. installer) and the AE CEP panel: gradient-only state
+  (active nav/tab, customize toggles, progress fill) is restated
+  in Highlight/HighlightText, cards/progress get CanvasText
+  edges, decorative hero particles/artwork and the CEP panel
+  background hide, disabled controls use GrayText, and accent
+  swatches keep their real colours with a Highlight ring on the
+  chosen one.
+- Toggling OS reduced-motion while the app/panel is open now
+  re-applies immediately (hero/background video pause or resume)
+  instead of waiting for the next settings save; unsaved
+  Customize edits are not clobbered.
+- The updater's generated-icon restore list now includes
+  apple-touch-icon.png, which an update deleted and the
+  no-Pillow fallback restore never brought back.
+
+## v0.239.0 — long work is a polled job, never a silent sync request
+
+- Installer GUI applies updates as a polled async job with the
+  engine's real percent/stage in the bar and log, instead of the
+  synchronous route: the Electron shell kills a silent socket at
+  120s (Node `request.setTimeout` is socket inactivity), so a
+  download over two minutes reported "Install failed — nothing
+  removed" while the engine kept applying, and a retry collided
+  with the update in flight. If update state flips between the
+  check and the job (published meanwhile / another window updated
+  first), the installer now says what actually happened and
+  offers Restart when it installed.
+- Desktop "Install / repair FFmpeg" is a polled `ffmpeg-install`
+  job with its own progress bar for the same reason (pip's own
+  timeout is 600s). Non-cancellable (a half-installed environment
+  is worse), conflicts with Generate/second install/update/
+  cleanup in the engine guard; the legacy sync route keeps its
+  409/502 shapes for API clients.
+- Shell API timeout is route-aware for the remaining long
+  synchronous routes (extension sync, Stage, Looks, live-relight
+  frame, System Check, benchmark: 300s; legacy update-apply /
+  ffmpeg-install: 900s); everything else keeps 120s so a hung
+  engine still surfaces.
+
+## v0.238.0 — DirectML/FP16 provider truth + Suggest trim sampling
+
+- ONNX provider preference (`auto`/`cuda`/`directml`/`coreml`/`cpu`,
+  desktop Generate control + persisted setting, `--onnx-provider`
+  on generate/benchmark/system-check): a specific preference is
+  tried first in ONNX session creation; when that provider is not
+  in the installed onnxruntime build, the fallback chain runs and
+  the reason names the preference, the available providers and what
+  actually runs — in progress, preflight warnings, System Check
+  (warn row even when another GPU provider runs) and the manifest.
+  `device=cpu` overrides a GPU preference (named); preference `cpu`
+  pins ONNX to CPU while Marigold/torch still follows Device.
+- FP16 opt-in (`onnx_fp16` setting/checkbox, `--onnx-fp16`): CoreML
+  gets its documented low-precision provider option
+  (`AllowLowPrecisionAccumulationOnGPU=1`); CUDA/DirectML have no
+  runtime FP16 switch for an FP32 graph, so the graph is converted
+  to FP16 in memory (IO kept FP32, model file untouched) guarded —
+  conversion or session failure retries FP32 on the same provider
+  first, CPU stays FP32, and every downgrade names why in progress
+  + manifest (`precision` / `precision_fallback_reason`). Graph
+  optimisation (ORT_ENABLE_ALL) is recorded, not assumed. No
+  speedup is claimed: the benchmark report now records provider +
+  precision (requested and per-stage actual, markdown column
+  included) so FP16 can be measured on the machine that runs it.
+  Session cache is keyed by provider + FP16, so precision switches
+  never reuse the wrong session; provider/FP16 are in the resume
+  fingerprint when an ONNX stage runs.
+- Suggest Settings sampling (audit #5 remainder): samples stay
+  inside the job's trim range (`start_frame`/`end_frame`/
+  `max_frames`, wired through preflight) instead of the whole
+  clip; every seek is checked (set() result and landed position)
+  and a window that did not land exactly is skipped and counted
+  (`seek_failures`), never read from the wrong frames; windows are
+  disjoint by construction (`sample_windows`), so short clips no
+  longer double-count overlapping pairs. The suggestion names its
+  `sample_range`, windows and pair count.
+- Verified with fake provider lists/sessions and a real trimmed
+  video seek on this GPU-less VM; real DirectML/CUDA/CoreML FP16
+  execution still needs John's machine.
+
+## v0.237.0 — Blender one-step Build Everything + Resolve timeline stack
+
+- Research #20, Blender: the panel now opens with a Job Status
+  header (picked job, passes present/missing judged
+  manifest-exclusively, effective fps + frame count, EXR state)
+  before anything is built, and **Build Everything** runs the
+  whole static setup in one click — plate (passes), camera,
+  ground, the five-light rig, both practical lamps, plus the
+  multi-layer EXR compositor when the job carries one. An
+  EXR-only job builds the compositor alone; a job with no
+  loadable passes and no EXR builds nothing and says so.
+  Animation (paths/arcs/fades) and the depth-layer stage stay on
+  their own buttons — they replace or animate the static rig.
+  It stops at the first failed step and names what was built
+  (partial = WARNING, not a silent half-setup).
+- Validation before destruction: `build_group` now loads every
+  pass image before removing the previous `AMVFX_PBR` group, so
+  a missing/broken job (or a load that raises) leaves the old
+  plate untouched instead of deleting it and building nothing.
+  Every builder operator runs through a try/report wrapper — a
+  builder that raises reports ERROR and cancels instead of
+  dumping a traceback into the panel. Status/plan/header helpers
+  are bpy-free and unit-tested; real Blender execution still
+  needs John's machine.
+- Research #20, Resolve: opt-in timeline stack behind
+  `--timeline` (or `AMVFX_RESOLVE_TIMELINE=1`, or
+  `main(job, build_timeline=True)`); the default is unchanged
+  bin import only, never rearranging a project. The stack
+  creates a NEW timeline `AMVFX_<job>_passes` (name clashes get
+  `_2`/`_3`, existing timelines are never edited) with every
+  imported pass on its own video track, all aligned at the
+  timeline start, source on the top track and guides below in
+  canonical pass order. Whole clips are appended video-only (a
+  source movie's audio never lands), track names are labelled,
+  the manifest fps is set on the new timeline best-effort with a
+  refusal named, and a pass with no imported clip is named with
+  its track left empty instead of shifting the stack. The
+  dry-run prints the stack plan; `timeline_stack_plan` is pure
+  and tested without Resolve.
+
+## v0.236.0 — Relight rig auto-build + read AE comp lights
+
+- Research #13 (CEP + ScriptUI): Read comp lights scans the
+  active comp's light layers (position/colour/intensity/type at
+  the playhead) and converts them into AMVFX relight settings
+  applied to the panel controls; Build rig creates labelled AE
+  light layers (`AMVFX key`, …) plus the record-only controls
+  null in the active comp from the current relight settings,
+  replacing the previous AMVFX rig instead of stacking
+  duplicates (hand-made lights untouched, one undo group).
+- Mapping (defined once in `amvfx/relight.py`, mirrored in the
+  JSX hosts): position relative to comp centre, half comp
+  height = 1 plate unit, AE y-down/z-into-screen flipped to
+  azimuth (0 front / 90 right / 180 back) + elevation +
+  distance; AE intensity percent / 100; spot cone full angle
+  <-> AMVFX half-angle, feather <-> cone softness, falloff
+  radius <-> radius; parallel reads as point, ambient sets
+  ambient colour/intensity, environment is skipped, rim builds
+  as a point light with kind/wrap in its layer comment so the
+  round trip restores it. Every approximation/clamp/skip is
+  named in the panel status; a comp with no usable lights
+  changes nothing and says so.
+- Engine helpers `ae_lights_to_relight_settings` /
+  `relight_settings_to_ae_lights` (pure, round-trip tested);
+  CEP lights now keep distance/radius/wrap/cone through the
+  sanitizer, remembered settings and render, and ambient
+  colour is a real panel control. AE lights mirror the panel
+  for AE 3D work — re-rendering still changes the AMVFX look.
+
+## v0.235.0 — Split/rejoin scenes + temporal deflicker
+
+- Split/Rejoin scenes (CEP panel + ScriptUI panel): Split
+  Scenes reads the job manifest's `scene_cuts` and builds one
+  comp per shot (`<base>_Scene01`, …), each holding every pass
+  layer (source on top, guides below) copied from the pass comp
+  and trimmed/shifted to that shot's frame range at comp time
+  0, so scenes edit independently. Rejoin Scenes sequences the
+  scene comps back to back into `<base>_Master` (newest split
+  wins per scene number; a missing scene comp is named instead
+  of silently shortening the master). The no-cuts guard runs
+  before any import: a job with no scene cuts (or no manifest)
+  creates nothing and says so by name.
+- Temporal deflicker, opt-in and default off
+  (`temporal_deflicker` setting, `--temporal-deflicker
+  STRENGTH`, pipeline `temporal_deflicker=`): EMA smoothing
+  strength 0–0.9 for the depth stage (lite normal/AO derived
+  from the smoothed depth inherit it) and Marigold normals
+  (renormalised to unit length). It resets at the recorded
+  scene cuts — the cut frame is never blended with the
+  previous shot — and held frames copy the previous output
+  exactly instead of drifting. Recorded in the manifest
+  (`temporal_deflicker` report: strength, applied, smoothed
+  passes, reset/hold frames) and the resume fingerprint,
+  canonicalised away where it can decide nothing (stills,
+  source/alpha-only jobs, NormalCrafter-replaced normals).
+
+## v0.234.0 — CEP batch queue + relight revert snapshots
+
+- CEP batch queue (research #11): Generate is no longer one clip
+  with a busy-reject. Add the current source or pick several
+  files at once (new multi-select host picker); each queued job
+  snapshots profile/speed/passes/auto-import (and the timeline
+  trim for the current source) at add time, jobs run one at a
+  time with per-job queued/running/done/failed/cancelled status
+  (queued jobs removable, finished clearable), Cancel current
+  kills the running engine job, a failure or cancel never stops
+  the rest of the queue, clicking Generate while a job runs
+  queues instead of rejecting, and a done/failed/cancelled
+  summary lands when the queue drains (last done job opens in
+  Relight Studio). The queue also waits out a non-queue engine
+  job or the previous job's auto-import instead of rejecting.
+- Relight revert snapshots: before a re-render publishes over
+  the previous relit output, the engine snapshots that output
+  plus `relight_settings.json` into
+  `<job>/relight_snapshots/v<N>/` (sequence frames and/or
+  `relit.<container>`, with `snapshot.json`; newest 10 kept,
+  symlinks never followed, user notes in `relit/` untouched).
+  A cancelled/failed render snapshots nothing; a snapshot
+  failure aborts the publish with the previous render intact.
+  The render record carries `previous_snapshot`. Revert via
+  `python -m amvfx relight JOB --revert [--snapshot-version N]`
+  (`--list-snapshots` lists them) or the CEP Relight Studio
+  Revert button (enabled only when a snapshot exists, imports
+  the restored look): the current look is snapshotted first, so
+  reverting again redoes it — revert never destroys a render.
+  Works across output modes (sequence <-> video) and restores a
+  legacy no-settings state as no settings.
+
+## v0.233.0 — Confirmed workspace cleanup + settings-in-output-name
+
+- Workspace cleanup (the confirmed half of the workspace
+  report): `python -m amvfx workspace-cleanup` and
+  `POST /api/workspace-cleanup` delete ONLY stale incomplete
+  downloads (finished blob already beside the `.incomplete`) and
+  `.amvfx_export_*` staging orphans in known job/output folders,
+  each older than the threshold (default 7 days,
+  `--older-than-days` / `older_than_days`). Dry-run by default:
+  candidates and bytes are listed and nothing is deleted until
+  an explicit `--confirm` / `confirm: true` (a truthy string
+  never authorises deletion). Active partial downloads are kept
+  at any age (Repair can resume them), finished models and job
+  folders are never touched, symlinked staging names are never
+  followed, a staging folder whose newest file is young is a
+  live export and is kept, and every candidate is re-validated
+  immediately before deletion. Desktop: Updates tab button runs
+  the dry run first and shows the exact listing in a confirm
+  dialog; confirmed deletion runs as a registered job that
+  conflicts with generate/model/update work.
+- Settings-in-output-name, opt-in and default off
+  (`settings_in_output_name` setting, desktop checkbox,
+  `--settings-in-output-name`): the job folder carries the
+  effective settings, e.g. `clip_amvfx_balanced_a512_d384`
+  (speed profile + effective alpha/depth sizes after overrides),
+  derived through `naming.safe_component` so long/illegal stems
+  truncate/hash before the suffix. Applied before the collision
+  policy (version picks `<suffixed>_2`), idempotent, shown in
+  the preflight output preview and summary and the desktop Will
+  run line, persisted only after validation + preflight accept,
+  and recorded in the manifest (top-level + exports) and the
+  resume fingerprint, so a suffixed job never resumes an
+  unsuffixed one or a different variant.
+
+## v0.232.0 — Keep-blinks + character-region hold detection
+
+- Research #5/#6: held-frame detection was full-frame only, so
+  blink-sized motion diluted under the profile budget (Ultra
+  allows ~83 strongly-changed pixels at 1080p -- a 4x4 eye
+  closing in a wide shot reused the previous pass and froze the
+  blink). New `keep_blinks` setting, default ON (the safe side):
+  the frame is also cut into 32px grid cells plus a half-offset
+  grid (a blink straddling a cell boundary cannot split itself
+  under the guard) and the worst cell must stay quiet -- at most
+  ~2 strongly-changed pixels in any cell and a cell mean diff
+  within 2x the profile threshold. Diffuse grain/compression
+  noise spreads over every cell, so each profile keeps its grain
+  tolerance; concentrated character motion breaks the hold.
+  Explicitly off (`--no-keep-blinks`, untick in desktop) is the
+  legacy full-frame-only behaviour, named as such in provenance.
+- Threaded end to end: settings (strict bool, repaired to on),
+  CLI generate + benchmark flags, desktop checkbox (restored,
+  persisted after validation, in the Will run line and both
+  generate/preflight payloads), effective settings, preflight
+  summary, Suggest Settings (holds measured with the same guard
+  the job will run; the recommendation carries `keep_blinks`
+  and Apply sets it, even when the profile already matches),
+  the benchmark hold mask, `hold_report.keep_blinks` in
+  provenance/manifest, and the resume fingerprint (a blink-safe
+  job never resumes a legacy one; canonicalised away at
+  Quality's exact-only threshold where it decides nothing).
+
+## v0.231.0 — Model licence manifest + opt-in diagnostics export
+
+- Research #17: the model licence manifest now ships, generated
+  from the catalog (`docs/MODEL_LICENCES.md` +
+  `docs/models_licences.json`, regenerate with
+  `python -m amvfx model-licences --write`): every catalog
+  model's weights licence, commercial class (permissive /
+  restricted / non-commercial / unknown) and wired state.
+  Tests fail when either file is stale against the catalog, or
+  when a wired model is non-commercial or unknown-licence, or
+  restricted without an explicit acknowledgement. The two
+  long-wired Marigold models are CreativeML Open RAIL++-M --
+  restricted, not permissive -- and the manifest says so with
+  the acknowledgement text; any new restricted model wired
+  without that reviewed step fails the gate.
+- Research #16: opt-in diagnostics export
+  (`python -m amvfx diagnostics [--out FILE]`,
+  POST /api/diagnostics, and a Download diagnostics button on
+  the desktop Updates tab): one JSON bundle with version,
+  system check, sanitized settings, recent job manifest
+  summaries, the read-only host-extension sync report and the
+  wired-model licence summary. Explicitly no footage or
+  frames (job data is manifest metadata only; frame/preview/
+  contact-sheet data is never read), paths reduced to
+  basenames, secret-named keys dropped, URL queries stripped.
+  Building it writes nothing and sends nothing; the host sync
+  section is a status report, not a sync.
+
+## v0.230.0 — AE import truth + relight controls honesty
+
+- Host audit #4: AE sequence import (CEP host, ScriptUI panel and
+  the CEP client's own scan) sorted lexicographically, so
+  `frame_10000` came before `frame_9999`, and any `*.png` in a
+  pass folder (contact sheet, preview, stray export) counted as
+  a frame. Sequences are now `frame_<number>.<ext>` only, in
+  natural numeric order.
+- Manifest fps was `parseFloat`-trusted with no finite/cap check
+  (a corrupt `1e9`/`Infinity`/`"24junk"` built a comp at that
+  rate). It now mirrors `pipeline.manifest_fps`: finite numbers
+  only, capped at 240, invalid candidates fall through
+  `exports.fps` → `request.export_fps` → `manifest.fps`, and the
+  import result/status names the fallback (or the cap) it used.
+- Pass comps stacked every pass enabled with opaque AO/the EXR
+  on top, opening on a data pass instead of the source. The
+  source pass is now on top and enabled; every other pass sits
+  below as a disabled guide layer. With no source pass, the most
+  viewable pass present (basecolor, else EXR, else the first
+  pass) is the enabled hero so the comp never opens blank.
+- The relit layer landed at comp time 0 even when the source
+  layer was trimmed to a later in-point, playing relit frame 0
+  against the wrong source frames. It now aligns to the source
+  layer's in-point when one is known, and says so.
+- Host audit #7: the relight controls null's sliders drive
+  nothing (no expression reads them; the frames are already
+  rendered), but it was named like a live rig and the CEP host
+  recorded only the key light. It is now labelled record-only
+  in its name, every control, the panel buttons/hint and the
+  import status, and records ALL lights — enabled, azimuth,
+  elevation, intensity, colour and an x/y point derived from
+  azimuth/elevation — plus the look. Re-render to change it.
+
+## v0.229.0 — System Check truth + persist-after-validation
+
+- System Check no longer reads any non-CPU ONNX provider as "GPU
+  ok": the row names the provider AMVFX will actually choose
+  (CUDA > DirectML > CoreML > CPU, the same selection Generate
+  uses), and providers it does not select (OpenVINO, TensorRT, …)
+  are named as present-but-not-selected with alpha/depth still on
+  CPU. The torch/Marigold row names the device, VRAM, driver
+  version and torch CUDA build — or, when no GPU is visible,
+  whether the build or the driver is the blocker. GPU Python
+  deps get their own row.
+- Models are reported per pass (alpha 512, alpha 1024, depth,
+  Marigold normals, Marigold IID with the passes each serves;
+  missing vs partial named), and lite/gpu × Ultra/Speed/Balanced/
+  Quality each get a verdict: ready, or needs X (model installed/
+  repaired, GPU deps, a GPU visible to torch, an ONNX GPU
+  provider, VRAM, disk room to install). Lite on CPU is ready;
+  gpu silently falling back to CPU is not.
+- `ok` is now true only when no row warns or errors, with an
+  explicit `status` (ok/warn/error) the desktop and CEP UIs
+  honour in their headline; the CLI prints the overall status
+  and still exits nonzero on warnings. The disk row measures
+  the app/install drive (`--app-dir`, defaulting to the package's
+  install folder), never the caller's cwd.
+- The CEP panel's Generate tab gains a System Check button: it
+  runs the engine CLI (`system-check --json --app-dir <install>`)
+  and renders the status headline, verdicts and every row. Exit
+  1 (warnings exist) still parses as the report; only a missing/
+  unparseable report is a failure.
+- Desktop generate persists settings only after validation +
+  preflight accept the job: a refused job (bad collision/resume/
+  alpha_quality, preflight failure, …) no longer rewrites the
+  standing defaults on its way out, and a lite→gpu coercion for
+  GPU-only passes no longer overwrites the user's lite profile.
+  The accepted choices now include device, alpha_quality,
+  collision policy and resume (restored by the renderer but
+  never written by generate before); `exr_companion` is strict
+  (`"false"` no longer switches it on).
+
+## v0.228.0 — Pass-monitor contact sheet + scene-cut list
+
+- Research #10: every generate now publishes `contact_sheet.png`
+  beside the passes — all requested passes × up to 3 keyframes
+  (first/middle/last), labelled by pass and frame (scene-cut
+  keyframes marked), built at publish from the actual per-frame
+  pass arrays and staged so it lands atomically with the job it
+  monitors. Missing passes render as named MISSING tiles,
+  all-zero passes as EMPTY (all-zero), non-finite/wrong-shaped
+  data as INVALID; the manifest `contact_sheet` report records
+  file/path, keyframes, tiles and the missing/empty/invalid
+  pass names. A sheet failure is a non-fatal warning (passes are
+  already complete and verified) with the error in the report,
+  and a previous job's stale sheet is cleaned at publish like
+  every other managed file. The desktop Generate result and
+  Recent jobs show the sheet (caption naming cuts and any
+  missing/empty passes), the CEP Import tab shows it for the
+  loaded job, Library cards note it, and the Gradio job note
+  names its path.
+- Research #12: hard scene cuts are detected once per generate
+  (mean absolute frame difference > 0.30 — orders of magnitude
+  above the ≤0.002 held-frame thresholds, so holds/motion never
+  read as cuts) whatever passes were chosen; they used to exist
+  only inside alpha temporal smoothing. The manifest records
+  top-level `scene_cuts` [frame indices] plus a
+  `scene_cut_report` (count, threshold, hold threshold, and
+  whether alpha temporal smoothing actually applied and reset
+  at exactly those frames — smoothing now takes the recorded
+  cut list, so reset frames and manifest cuts cannot drift).
+  Desktop result/history and CEP generate/Import/Library show
+  the cut count and frames.
+
+## v0.227.0 — CEP remembered settings + lifecycle
+
+- Host audit #5/#6: the CEP panel persisted only the install
+  folder, job folder and Customize — profile, speed, chosen
+  passes, auto-import, Python path, source clip and the whole
+  relight rig (preset/style/lights/look) reset on every restart.
+  They now persist under one versioned, sanitized schema
+  (`amvfxRememberedSettings`): unknown enum values fall back to
+  defaults, look/light numbers clamp to their slider ranges,
+  lights are rebuilt field by field (bounded count, unique safe
+  names, hex colours), paths lose control characters, and a
+  restored lite + GPU-only-passes pair is cohered to gpu (and
+  re-saved) instead of silently switching later. A remembered
+  source that no longer exists keeps its path visible without a
+  broken-media preview. Every generate/relight control saves on
+  edit (relight edits funnel through the existing custom/preset
+  paths); Character Stage paths already persisted separately.
+- `runEngine` now calls its callback exactly once on every exit
+  path — busy, no Node, engine not found, and spawn throw used to
+  return without calling it, hanging generate auto-import, preset
+  previews, plugin detection and staging with no failure named.
+  The live-preview child gained the missing `error` listener:
+  a spawn failure (bad Python path) names the Python field fix
+  and falls back to the source frame instead of freezing silently
+  on the last preview (`error` + `close` settle once).
+- Import has a busy guard for the whole flow (picker included):
+  a double-click no longer runs the async host import twice and
+  duplicates the comp; the import buttons disable while running
+  and the guard clears on picker cancel, no-passes, host error
+  and success.
+- `scanPasses` is manifest-aware (host-layout parity): a declared
+  sequence/video/EXR job counts only its declared format and
+  passes, so stale frames/movies from an earlier export no longer
+  light pass tags or pass the import gate; relit follows
+  `relight_settings.json`'s declared mode/container; legacy jobs
+  without a usable manifest still scan what's on disk. The pass
+  tags now include `relit` and `exr`. Declared video files must
+  be job-folder basenames and non-empty.
+- The plugin report is stored with its detection timestamp: a
+  fresh detection shows when it ran, and a report restored from a
+  previous session (including pre-timestamp stored reports) is
+  labelled saved/may-be-stale with the re-run fix named, instead
+  of re-rendering as if freshly detected.
+
+## v0.226.0 — Resolve import truth + CLI --version
+
+- Host audit #12: the Resolve importer printed plan problems
+  (declared passes missing/broken) as warnings but returned 0 —
+  dry-run included — so a caller could chain on a hollow import.
+  What can be imported still imports, but any problem, partial
+  import, refused fps set, or unmatchable returned clip now exits
+  nonzero with the failure named.
+- Sequence/EXR fps is matched to ImportMedia's returned clips by
+  each clip's own File Path, not zipped by position: a reordered
+  return no longer sets the sequence rate on a movie while the
+  sequence keeps Resolve's default. Already-in-bin clips get the
+  rate re-set on re-run, so a failed first application is repaired
+  instead of deduped past.
+- Bin dedupe identity is case-sensitive with a sequence
+  pattern-stem key (frame_0000.png = frame_[0000-0099].png =
+  frame_%04d.png = frame_####.png, extension kept so a stale .jpg
+  sequence never dedupes the declared .png one); movies key on
+  their exact path. The bin is AMVFX_<job folder>_<path hash>, so
+  same-named jobs from different parents no longer merge into one
+  bin (pre-v0.226.0 AMVFX_<folder> bins are left untouched; the
+  first run after upgrading imports into the new bin). The gap
+  check counts missing frames arithmetically instead of
+  materialising range(first, last), which hung on a sparse
+  frame_100000000. Bin import only, deliberately: no timeline or
+  Fusion graph is built, so running the script never rearranges a
+  project.
+- `python -m amvfx --version` works: cli.main checked the argv
+  parameter (None from __main__) before resolving sys.argv, so
+  --version fell through to argparse and exited 2 demanding
+  input/-o. argv is resolved first, and the parser carries a real
+  --version/-V action too.
+
+## v0.225.0 — AE render-queue safety + ScriptUI quoting/resume/undo
+
+- Host audit #2/#3: resolving a selected precomp called
+  renderQueue.render() with the user's whole queue still queued
+  (rendering/overwriting all of it) into a fixed temp name that
+  was never deleted, so a failed render returned the previous
+  comp's movie. Both AE hosts (CEP host + ScriptUI panel) now
+  snapshot and unqueue the other queued items before adding
+  theirs and re-queue them afterwards on every path (refusing
+  while the queue is already rendering, and warning if a
+  re-queue fails), render to a unique temp movie (deleted first
+  if it somehow exists), and accept only a fresh, non-empty
+  movie from a DONE item — a stopped/failed render's partial
+  temp is discarded, not used. The selection note now warns on
+  multi-select (only the first layer is used), effects/masks/
+  transform on the selected layer itself (not included), and
+  alpha flattening in the H.264 temp (Lossless/.mov: alpha only
+  if the template outputs RGB+Alpha).
+- Shell quoting is real quoting now: q() only stripped double
+  quotes, so $(...) executed inside the double-quoted macOS
+  command and %VAR% expanded inside the Windows one. POSIX
+  paths are single-quoted ('\'' for an embedded quote); Windows
+  paths close the quote and caret-escape %/" outside it
+  ("C:\100"^%"\clip" is one argument), trailing backslashes are
+  doubled, commands run under cmd /v:off with no outer quote
+  wrapper, and the legacy host validates profile/passes instead
+  of interpolating them unquoted.
+- Generate success accepts an engine resume/cache hit: an
+  identical re-run does not rewrite manifest.json, so the
+  mtime-only check reported failure over a complete job. An
+  unchanged manifest now counts only when it is a valid AMVFX
+  manifest for exactly this job (input name/size/mtime, pass
+  set, canonical profile, trim) and is reported as resumed; a
+  stale other-job manifest still fails.
+- ScriptUI undo groups close on throw (import passes, preset
+  previews, relight controls, import relit) instead of leaking
+  into the user's next edits, and relight preset picks sync
+  every slider's edittext (programmatic slider.value does not
+  fire onChanging, so the numbers stayed stale).
+
+## v0.224.0 — Blender manifest-exclusive import + relit + fps
+
+- Host audit #1: the Blender add-on was the last host still
+  substituting stale other-mode output (AE/Resolve were fixed in
+  v0.216.0). _pass_files no longer falls back to the format with
+  the most frames when the declared format is missing, and
+  _pass_movie no longer falls back to any container: a sequence
+  job loads only its declared image format, a video job only its
+  declared per-pass movie files (plain filenames in the job
+  folder; traversal refused) or declared container, an EXR job no
+  per-pass sequence/movie, and a declared format/container without
+  a mode still excludes the other kind. The filesystem scan and
+  the prefer-movies toggle (default on) are legacy/no-declared-mode
+  only, so a sequence job never loads a stale movie. Only declared
+  passes are attempted, and declared-but-missing passes are named
+  in the build result (e.g. "alpha/ (jpg sequence)") instead of
+  being silently replaced.
+- The relit pass is importable: PASS_STYLE/build tuple include it,
+  it follows relight_settings.json (declared sequence format or
+  movie container only, missing declared relit named), and it
+  lands on a new AMVFX_PBR group Relit output rather than being
+  fed back through the Principled BSDF.
+- Building the plate (and camera-from-plate / EXR compositor) sets
+  the scene frame rate from the manifest's effective fps
+  (exports.fps, else request export_fps, else manifest fps;
+  sanitised and capped at 240, fractional rates preserved via
+  fps/fps_base, e.g. 23.976 = 24/1.001) and the frame range to
+  1..job frames. An undeclared fps leaves the scene rate alone.
+- Add Multi-Layer EXR to Compositor no longer stacks orphan image
+  nodes: repeat clicks replace the AMVFX_EXR_* nodes, wired to a
+  Viewer and to a Composite output when the tree has none of the
+  user's own (an existing Composite is never rewired/displaced).
+
+## v0.223.0 — alpha passthrough (stills) + Suggest Apply
+
+- New alpha_source setting (research queue #9; desktop Alpha
+  source select, CLI --alpha-source, settings.json):
+  auto|input|model|chroma. Stills decode with their embedded
+  alpha (load_image_rgba, max-width applied to rgb+alpha
+  together); auto passes a non-opaque embedded matte through as
+  the alpha pass (no alpha model, no temporal smoothing, exact
+  values), input forces that passthrough, model is the BiRefNet
+  matte, chroma the classic key (green screen in the desktop;
+  --key-color on the CLI). A fully opaque alpha channel is not
+  a matte, so auto falls through to the model there, and a
+  legacy chroma backend still wins under auto. Transparent
+  pixels are neutral-filled (composite over mid-grey) before
+  depth/alpha/intrinsics model stages so garbage RGB under the
+  clear area invents no geometry; the source pass keeps the
+  original RGB. Provenance and the manifest record
+  alpha_source + alpha_source_effective (alpha_backend reads
+  "input" for a passthrough job), and the resume fingerprint
+  records the effective source, so switching source regenerates
+  instead of resuming. Explicit input on video (decode drops
+  embedded alpha) or on a still with no alpha channel is
+  refused in preflight/generate with the fix named, never
+  silently substituted with a model matte. Desktop generate
+  skips the BiRefNet install for passthrough/chroma alpha.
+- Suggest Settings Apply (research queue #4): the preflight
+  suggestion is structured {speed_profile, reason, hold_ratio}
+  (mirrored top-level by POST /api/preflight) and the desktop
+  shows an "Apply suggested profile" button naming the profile
+  and held-frame percentage. It never auto-applies: only the
+  click sets the speed-profile control (syncing the alpha
+  checkbox + Will run line), saves the Generate settings, and
+  re-probes the clip. A manual profile pick, a new input, or a
+  probe error clears the pending suggestion; when the suggested
+  profile is already selected the status line says so and no
+  button shows.
+
+## v0.222.0 — benchmark harness + workspace report
+
+- Benchmark harness (research queue #2): `python -m amvfx
+  benchmark` generates a fixed synthetic clip (12 frames, 320x180,
+  7 held / 5 moving poses) in a temp folder and runs the lite
+  stages -- held-frame detection, depth, alpha (incl. temporal
+  smoothing), derived normal/AO, PNG export -- reporting per-stage
+  seconds/sec-per-frame/fps, computed vs held-skipped frames, the
+  effective settings, the ONNX provider and hardware as markdown
+  (default), JSON (`--json`), or both files (`--out-md` /
+  `--out-json`). Real BiRefNet / Depth Anything stages run ONLY
+  from already-cached weights (backends gained local_files_only;
+  the benchmark never downloads); absent models fall back to
+  chroma-key / luminance-derived stand-ins and the report is
+  labelled "uncalibrated/no model" so derived fps is never quoted
+  as model speed. Desktop: POST /api/benchmark (bounded,
+  synchronous, returns the report + markdown).
+- Workspace report (research queue #15, report half):
+  `python -m amvfx workspace-report` and GET
+  /api/workspace-report list the model cache total and by model
+  (whole folder, snapshot/blob deduped, non-catalog cache folders
+  named), stale vs active incomplete downloads with age/size,
+  orphaned .amvfx_export_* staging folders (age/size/files) in
+  known job/output folders (history outputs, last job folder, app
+  folder, --dir extras, one level down), and history jobs missing
+  or partial on disk. Read-only: nothing is deleted -- cleanup is
+  a later bundle. System Check gains Model cache + Workspace rows
+  and carries the full report.
+
+## v0.221.0 — held-frame report + depth truth
+
+- Held-frame reuse is no longer dropped: every manifest carries
+  hold_report {count, frames, ratio, threshold,
+  per_stage_skipped} (zeroed when nothing held), the desktop
+  result/status line and Recent jobs name it, and history entries
+  record it (older entries backfill from the manifest). Before,
+  the count lived only in provenance strings the manifest
+  filtered out.
+- Depth convention is stated: manifest depth_convention
+  "white-near (1=near)" by default, depth provenance names it,
+  and the depth progress label now carries the inference size
+  (e.g. "Depth Anything V2 Small 384").
+- New depth_polarity setting (desktop Depth polarity select,
+  CLI --depth-polarity, settings.json): near-white (default,
+  1 = near) or near-black (0 = near) for hosts expecting that.
+  It flips ONLY the exported depth pass (sequence/video/EXR);
+  internal depth stays 1 = near, so normal/AO derivation and
+  relight are unchanged — relight/stage flip a near-black job's
+  depth back on read via the manifest. The resume fingerprint
+  includes polarity when a depth pass is requested.
+
+## v0.220.0 — effective-settings truth
+
+- Quality -> Balanced no longer runs alpha 1024 under a 512 label:
+  the legacy alpha checkbox syncs for ALL speed profiles (and on
+  Alpha size change; an explicit size wins either way), and a live
+  "Will run: alpha X · depth Y · steps Z · encode P" line under the
+  speed controls shows the effective settings, naming any ignored
+  override (checked box under Ultra/Speed, or a box disagreeing
+  with an explicit Alpha size). Manually re-checking under
+  Balanced still forces 1024 — now visibly.
+- Preflight returns effective_settings {speed_profile, alpha_size,
+  depth_size, marigold_steps, encode_preset, hold_threshold,
+  max_width_cap, ignored_overrides} (desktop /api/preflight mirrors
+  it top-level; generate result carries it too), the preflight
+  summary line names will-run alpha/depth/steps, and an ignored
+  override is a named warning. Pipeline/desktop preflight now
+  receive alpha_quality/encode_preset (and pipeline its speed
+  fields) instead of defaulting to balanced/512.
+- Renderer probe payload now equals the Generate payload for the
+  speed fields, and changing any speed control re-probes, so
+  Suggested/preflight/estimates stop describing the previous
+  settings; the probe's effective_settings overwrites the
+  client-mirror Will run line.
+- Time estimates use the effective alpha (legacy-forced 1024 was
+  under-quoted ~4x) for the chosen profile and pure-profile
+  values for the others — user overrides no longer flatten the
+  profile comparison.
+
+## v0.219.0 — AE sync Errno 13 root fix + simulation audit + research
+
+- Host sync (John photo 2026-12-19): the per-user AE panel
+  fallback ran only once, so with multiple AE versions the later
+  installs kept a raw "[Errno 13] Permission denied" row beside
+  per-user "current" rows; the per-user folder for a newer AE
+  year was never derived when an older year's existed. Now every
+  detected AE install falls back to its own year's per-user copy,
+  rows are version-labelled (Blender x4 identical rows gone),
+  identical rows deduped, installer mirrors the fix.
+- Human-input simulation audit fixes: relight preset+settings
+  merges instead of silently discarding the preset while
+  recording its name; preflight rejects speed/alpha/encode
+  values Generate rejects; settings alpha/depth size enum-snapped;
+  cold /api/status no longer imports torch/diffusers (~15s);
+  ScriptUI relight presets match engine (back light, Horror fill,
+  distances); unknown preset error ungarbled, warnings deduped;
+  system-check --help/unknown flags, amvfx --version; typed ~/
+  source works in both AE panels; job-kind/extension-id validated.
+- docs/RESEARCH_2026-12-19.md: EZFrames, Laminar Labs, aescripts,
+  Beeble and wider landscape, prioritised queue for today's loop.
+
+## v0.218.0 — anchor installer/resume/desktop/AE truth
+
+- Installer: the frozen (PyInstaller) installer bundled every
+  top-level payload file one directory too deep
+  (`_MEIPASS/app.py/app.py`, `VERSION/VERSION`, ...) because
+  `--add-data` DEST is a directory — offline installs copied
+  directories named `app.py`/`requirements.txt` and failed.
+  Files now bundle at the top level, and a missing payload item
+  fails the build instead of shipping silently. Installing into
+  an unrelated folder that merely contains an `app.py` no longer
+  bypasses the non-AMVFX-folder refusal (strong install marker:
+  version-like `VERSION` + `amvfx/__init__.py` + `app.py`);
+  targets containing or inside the payload folder are refused;
+  a partial payload (missing/wrong-type core item) refuses
+  before touching the target; the swap now goes through a
+  backup dir with rollback, like the updater. The updater's
+  core check is type-aware too (a zip with `app.py/` as a
+  directory no longer swaps in).
+- Generate resume: the request fingerprint now records the
+  held-frame reuse threshold (Quality exact-only vs Balanced
+  tolerance produced different passes but resumed as
+  "identical"), and pass movies are decode-probed (decodable,
+  dimensions, frame count) before a resume hit — a corrupt
+  `source.mp4` no longer resumes as verified-complete. Old
+  manifests regenerate once under the new fingerprint.
+- Desktop: if the engine dies mid-response, `api()` now rejects
+  instead of hanging forever (job polling stuck, and one hung
+  settings save poisoned every later save).
+- Custom presets/looks: a corrupt `custom_presets.json` /
+  `custom_looks.json` is named in status warnings and backed up
+  to `.bak` before the next save replaces it, instead of being
+  silently destroyed.
+- After Effects: the ScriptUI panel's macOS defaults
+  (`~/AMVFX`, quoted tilde never expands) now resolve to the
+  real home folder, any typed `~/...` path expands too, and
+  Import/Relight with an empty Source field alerts instead of
+  throwing. CEP light-handle drag is relative: the default
+  rim/back lights at 180° no longer snap to the front on the
+  first drag pixel, and back-half azimuths are reachable.
+- DaVinci Resolve + Fusion/Nuke: a partial/invalid
+  `relight_settings.json` (no valid `output_mode`) is treated as
+  legacy and the relit on disk is imported, instead of silently
+  vanishing.
+
+## v0.217.0 — morning model discovery (alpha)
+
+- Two alpha candidates join the Models library, both unwired
+  until benchmarked on a user clip: BEN3 (multi-hypothesis
+  image+video background removal; the open checkpoint is the
+  generator only — the proprietary fusion stage behind the
+  headline numbers is not included — and its bundled DINOv3
+  encoder makes it restricted, not plain MIT) and PixelMatte
+  (Apache-2.0 trimap matting in one pixel-space pass, the
+  soft-edge refinement slot without ViTMatte's non-commercial
+  training-data caveat; two large checkpoints, needs a trimap).
+- Licence truth: the DINOv3 License and the LTX-2.x Community
+  License now classify as restricted (commercial use with
+  conditions) instead of plain-permissive or unknown, and
+  Hugging Face house licences declared as `license: other`
+  plus a `license_name` now surface that name in discovery and
+  install verification instead of reading as unknown.
+- Recorded in MODELS.md and not listed: BiRefNet-V2 (only
+  benchmark checkpoints released, no general/matting weights
+  yet), LTX-2.5 Alpha Gen (gated 22B-base LoRA, revenue-capped
+  licence, H100-class), MultiMatte (Apache tag on merged SAM 3
+  weights cannot override the base terms).
+
 ## v0.216.0 — evening AE import/icon truth
 
 - After Effects import (CEP panel and ScriptUI panel) now honours

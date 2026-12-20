@@ -95,6 +95,28 @@ function startApiOnce() {
   });
 }
 
+// Node's request.setTimeout is SOCKET INACTIVITY, and the engine
+// sends nothing until a synchronous route finishes -- so one flat
+// 120s cap killed slow-but-healthy work and reported "engine timed
+// out" while it kept running (the installer update and the FFmpeg
+// pip install, both now polled jobs, were the worst cases). The
+// remaining synchronous routes that can legitimately run long get
+// a budget that matches the work; everything else keeps 120s so a
+// genuinely hung engine still surfaces. Pure helper for tests.
+function apiTimeoutMs(route) {
+  const pathOnly = String(route || "").split("?")[0];
+  if (pathOnly === "/api/update/apply" ||
+      pathOnly === "/api/ffmpeg/install") return 900000;
+  if (pathOnly === "/api/extensions/sync" ||
+      pathOnly === "/api/stage" ||
+      pathOnly === "/api/looks/apply" ||
+      pathOnly === "/api/looks/previews" ||
+      pathOnly === "/api/relight-frame" ||
+      pathOnly === "/api/system-check" ||
+      pathOnly === "/api/benchmark") return 300000;
+  return 120000;
+}
+
 function api(method, route, body) {
   if (!apiPort) return Promise.reject(new Error(
     "AMVFX engine is not running — restart AMVFX; if it keeps " +
@@ -109,13 +131,30 @@ function api(method, route, body) {
                                   Buffer.byteLength(data) } : {}) } },
       (res) => {
         let buf = "";
+        // Settle exactly once, on EVERY terminal path: a socket
+        // failure after headers arrive (engine OOM-killed mid-
+        // body) is delivered to the response stream, not the
+        // request, and the inactivity timeout does not fire on
+        // a destroyed socket -- without res error/aborted
+        // handlers the promise never settled, job polling hung
+        // forever and one hung settings save poisoned the save
+        // chain for every later save.
+        let settled = false;
+        const done = (fn, value) => {
+          if (!settled) { settled = true; fn(value); }
+        };
         res.on("data", (c) => (buf += c));
         res.on("end", () => {
-          try { resolve(JSON.parse(buf || "{}")); }
-          catch (e) { reject(e); }
+          try { done(resolve, JSON.parse(buf || "{}")); }
+          catch (e) { done(reject, e); }
         });
+        res.on("error", (e) => done(reject, e));
+        res.on("aborted", () => done(reject, new Error(
+          "AMVFX engine connection aborted mid-response — " +
+          "restart AMVFX; if it keeps happening, run the " +
+          "installer (Install / Update) to repair it")));
       });
-    req.setTimeout(120000, () => req.destroy(
+    req.setTimeout(apiTimeoutMs(route), () => req.destroy(
       new Error("AMVFX engine timed out")));
     req.on("error", reject);
     if (data) req.write(data);

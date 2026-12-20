@@ -16,6 +16,19 @@ Builds a relightable plate from an AMVFX job folder (the output of
       Normal            -> Normal Map node -> Normal
       Alpha             -> Alpha
       Depth             -> Displacement node -> group Displacement output
+      Relit             -> group Relit output (the finished relight,
+                           not fed back into the Principled BSDF)
+
+  Import is manifest-exclusive (v0.224.0, mirroring AE/Resolve):
+  a sequence job loads only its declared image format, a video job
+  only its declared per-pass movie files/container, and the relit
+  pass only what relight_settings.json declares — stale output from
+  an earlier export in another mode never substitutes, and a
+  declared-but-missing pass is named in the build result. The
+  filesystem scan (and the per-pass-movies toggle as a tie-break)
+  is legacy/no-declared-mode only. Building the plate also sets
+  the scene frame rate from the manifest's effective fps and the
+  frame range to the job's frames.
 
 * Z-displacement from the depth pass is controlled three ways that stay
   in sync: the "Z-Displacement (Z-Depth)" checkbox in the AMVFX panel,
@@ -64,6 +77,19 @@ Builds a relightable plate from an AMVFX job folder (the output of
   a gel colour from the panel, the Sun and its arrow coloured
   alike, so the colour-split background is planned, not fixed.
 
+One-step import (v0.237.0, research #20): the panel header shows
+the picked job, its present/missing passes and fps before anything
+is built, and **Build Everything** runs the whole static setup in
+one click — passes/plate, camera, ground, the five-light rig and
+both practical lamps, plus the EXR compositor when the job carries
+a multi-layer EXR (an EXR-only job builds the compositor alone).
+Validation runs before any destructive rebuild: passes are loaded
+before the old AMVFX_PBR group is replaced, so a job with no
+loadable passes leaves the previous plate untouched. Animation
+(paths, arcs, dimmer fades) and the depth-layer stage stay on
+their own buttons — they replace or animate the static rig rather
+than complete it.
+
 Install (Blender 4.2+/5.x, incl. 5.2.2 LTS): Edit > Preferences >
 Add-ons > Install from Disk... -> AMVFX_Blender_Extension.zip
 (the extension build with blender_manifest.toml at the zip root),
@@ -83,7 +109,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 216, 0),
+    "version": (0, 240, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -132,7 +158,12 @@ bl_info = {
                    "backdrop, and a gel colour on each practical "
                    "lamp — the bulb and its Point light take the "
                    "same gel, warm tungsten by default — so the two "
-                   "lamps can sit at opposite colour temperatures.",
+                   "lamps can sit at opposite colour temperatures, "
+                   "and a one-step Build Everything that validates "
+                   "the job (panel header: job, present/missing "
+                   "passes, fps) then builds plate, camera, ground, "
+                   "the five-light rig, both lamps and the EXR "
+                   "compositor as applicable.",
     "category": "Material",
 }
 
@@ -345,10 +376,14 @@ AIM_CONSTRAINT_NAME = "AMVFX_AimPlate"
 GROUP_NAME = "AMVFX_PBR"
 MAT_NAME = "AMVFX_Plate"
 OBJ_NAME = "AMVFX_Plate"
+EXR_NODE_NAME = "AMVFX_EXR_Passes"
+EXR_VIEWER_NAME = "AMVFX_EXR_Viewer"
+EXR_OUTPUT_NAME = "AMVFX_EXR_Composite"
 
 # pass name -> (colorspace, label)
 PASS_STYLE = {
     "source": ("sRGB", "Source (original plate)"),
+    "relit": ("sRGB", "Relit"),
     "basecolor": ("sRGB", "Base Color"),
     "roughness": ("Non-Color", "Roughness"),
     "metallic": ("Non-Color", "Metallic"),
@@ -367,6 +402,18 @@ VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 # tests/test_blender_job_formats.py.
 SEQUENCE_FORMAT_EXTS = {"png": ".png", "jpeg": ".jpg", "tiff": ".tif"}
 SEQUENCE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
+# Long/short spellings a hand-written manifest may use for the same
+# declared format (AE's amvfxSeqExt accepts these too).
+SEQUENCE_FORMAT_ALIASES = {"jpg": "jpeg", "tif": "tiff"}
+# Every pass the plate builder can load, in node order. "relit" is
+# declared by relight_settings.json, not manifest["passes"], so it
+# is attempted alongside the declared passes (see build_group).
+BUILD_PASSES = ("source", "relit", "basecolor", "roughness",
+                "metallic", "specular", "normal", "alpha", "ao",
+                "depth")
+# Effective-fps ceiling, mirroring amvfx/pipeline.py manifest_fps:
+# an absurd manifest rate is capped, never trusted as-is.
+MAX_MANIFEST_FPS = 240.0
 
 
 # --------------------------------------------------------------------------
@@ -422,61 +469,337 @@ def _manifest_exports(manifest):
     return exports if isinstance(exports, dict) else {}
 
 
-def _pass_files(job, pass_name, manifest=None):
+def _read_json_dict(path):
+    """A JSON file as a dict; {} when absent/corrupt/not a dict."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _relight_record(job):
+    """relight_settings.json as a dict ({} when absent/corrupt).
+
+    The relit pass is declared here, not in manifest["passes"]:
+    output_mode sequence|video plus image_format/video_container
+    name the exact output a relight render published.
+    """
+    return _read_json_dict(os.path.join(job, "relight_settings.json"))
+
+
+def _declared_mode(manifest):
+    """The manifest's declared output mode, or "" when undeclared.
+
+    Only sequence|video|exr are declarations; anything else (an old
+    manifest with no output_mode, a bogus value) is legacy, where
+    the filesystem scan decides — mirroring AE/Resolve/host_layout.
+    """
+    mode = str(_manifest_exports(manifest or {}).get(
+        "output_mode") or "").lower()
+    return mode if mode in ("sequence", "video", "exr") else ""
+
+
+def _declared_sequence_ext(exports):
+    """Declared sequence extension, or None when undeclared."""
+    fmt = str(exports.get("image_format") or "").lower()
+    fmt = SEQUENCE_FORMAT_ALIASES.get(fmt, fmt)
+    return SEQUENCE_FORMAT_EXTS.get(fmt)
+
+
+def _declared_video_container(exports):
+    """Declared movie extension (".mov"), or None when undeclared."""
+    container = str(exports.get("video_container") or "").lower()
+    ext = "." + container
+    return ext if ext in VIDEO_EXTS else None
+
+
+def _declared_video_files(exports):
+    """exports.video_files as a list ([] when absent/not a list)."""
+    files = exports.get("video_files")
+    return files if isinstance(files, list) else []
+
+
+def _sequence_files_in(job, pass_name, ext=None):
     """Sequence frame files for a pass, in frame order.
 
-    The manifest's declared image_format wins; otherwise the format
-    with the most frames in the folder (a stale .png left beside a
-    fresh .jpg sequence must not split the sequence Blender loads).
+    ``ext`` restricts to that one extension (the declared format);
+    without it the format with the most frames wins, so a stale
+    .png left beside a fresh .jpg sequence does not split the
+    sequence Blender loads (legacy scan only).
     """
     d = os.path.join(job, pass_name)
     if not os.path.isdir(d):
         return []
     by_ext = {}
     for f in os.listdir(d):
-        ext = os.path.splitext(f)[1].lower()
-        if ext in SEQUENCE_EXTS:
-            by_ext.setdefault(ext, []).append(f)
-    if not by_ext:
-        return []
-    declared = SEQUENCE_FORMAT_EXTS.get(
-        _manifest_exports(manifest or {}).get("image_format"))
-    if declared in by_ext:
-        ext = declared
+        file_ext = os.path.splitext(f)[1].lower()
+        if file_ext in SEQUENCE_EXTS:
+            by_ext.setdefault(file_ext, []).append(f)
+    if ext is not None:
+        names = by_ext.get(ext, [])
+    elif by_ext:
+        chosen = max(SEQUENCE_EXTS,
+                     key=lambda e: (len(by_ext.get(e, ())),
+                                    -SEQUENCE_EXTS.index(e)))
+        names = by_ext[chosen]
     else:
-        ext = max(SEQUENCE_EXTS,
-                  key=lambda e: (len(by_ext.get(e, ())),
-                                 -SEQUENCE_EXTS.index(e)))
+        names = []
     return [os.path.join(d, f)
-            for f in sorted(by_ext[ext], key=_natural_key)]
+            for f in sorted(names, key=_natural_key)]
+
+
+def _movie_file(job, filename):
+    path = os.path.join(job, filename)
+    return path if os.path.isfile(path) else None
+
+
+def _pass_files(job, pass_name, manifest=None):
+    """Sequence frame files for a pass, manifest-exclusive.
+
+    A declared mode/format is the only sequence that may load: a
+    sequence job loads its declared image_format (PNG when the
+    manifest names none, as in AE/host_layout) and nothing else, a
+    video/EXR job loads no per-pass sequence at all, and a declared
+    format/container without a mode still excludes the other kind.
+    The most-frames filesystem scan is legacy/no-declaration only,
+    so stale frames from an earlier export never substitute for a
+    declared sequence that is missing. "relit" follows
+    relight_settings.json the same way.
+    """
+    if pass_name == "relit":
+        record = _relight_record(job)
+        rmode = str(record.get("output_mode") or "").lower()
+        if rmode == "video":
+            return []
+        if rmode == "sequence":
+            ext = _declared_sequence_ext(record) or ".png"
+            return _sequence_files_in(job, "relit", ext)
+        return _sequence_files_in(job, "relit")
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    exports = _manifest_exports(manifest)
+    mode = _declared_mode(manifest)
+    if mode in ("video", "exr"):
+        return []
+    if mode == "sequence":
+        ext = _declared_sequence_ext(exports) or ".png"
+        return _sequence_files_in(job, pass_name, ext)
+    declared_ext = _declared_sequence_ext(exports)
+    if declared_ext is not None:
+        return _sequence_files_in(job, pass_name, declared_ext)
+    if _declared_video_files(exports) or \
+            _declared_video_container(exports) is not None:
+        return []  # a movie was declared; sequences are stale here
+    return _sequence_files_in(job, pass_name)
 
 
 def _pass_movie(job, pass_name, manifest=None):
-    """The per-pass movie file for a pass, or None.
+    """The per-pass movie file for a pass, or None, manifest-exclusive.
 
-    Manifest first: exports.video_files names the exact container
-    (ProRes .mov, VP9 .webm/.mkv, H.264 .mp4); only plain filenames
-    inside the job folder are trusted. Filesystem fallback checks
-    every container, declared one first.
+    A video job loads only its declared file: exports.video_files
+    names the exact container (ProRes .mov, VP9 .webm/.mkv, H.264
+    .mp4; only plain filenames inside the job folder are trusted),
+    else the declared video_container, else — video declared with
+    neither file nor container — any container, which is still the
+    declared mode. A sequence/EXR job loads no movie at all, however
+    the prefer-movies toggle is set, and a declared-but-missing
+    movie is never replaced by a stale container or sequence.
+    "relit" follows relight_settings.json the same way. The
+    any-container scan is legacy/no-declaration only.
     """
-    exports = _manifest_exports(manifest or {})
-    for name in exports.get("video_files") or []:
-        if not isinstance(name, str):
-            continue
-        if os.path.basename(name) != name:
-            continue
-        stem, ext = os.path.splitext(name)
-        if stem == pass_name and ext.lower() in VIDEO_EXTS:
-            path = os.path.join(job, name)
-            if os.path.isfile(path):
+    if pass_name == "relit":
+        record = _relight_record(job)
+        rmode = str(record.get("output_mode") or "").lower()
+        if rmode == "sequence":
+            return None
+        if rmode == "video":
+            ext = _declared_video_container(record)
+            return _movie_file(job, "relit" + ext) if ext else None
+        for ext in VIDEO_EXTS:
+            path = _movie_file(job, "relit" + ext)
+            if path:
                 return path
-    declared = "." + str(exports.get("video_container") or "").lower()
-    exts = ((declared,) if declared in VIDEO_EXTS else ()) + VIDEO_EXTS
-    for ext in exts:
-        path = os.path.join(job, pass_name + ext)
-        if os.path.isfile(path):
+        return None
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    exports = _manifest_exports(manifest)
+    mode = _declared_mode(manifest)
+    if mode in ("sequence", "exr"):
+        return None
+    declared_files = _declared_video_files(exports)
+    if declared_files:
+        for name in declared_files:
+            if not isinstance(name, str):
+                continue
+            if os.path.basename(name) != name:
+                continue  # traversal: never leaves the job folder
+            stem, ext = os.path.splitext(name)
+            if stem == pass_name and ext.lower() in VIDEO_EXTS:
+                return _movie_file(job, name)
+        return None  # declared list has no usable file for this pass
+    declared_ext = _declared_video_container(exports)
+    if declared_ext is not None:
+        return _movie_file(job, pass_name + declared_ext)
+    if mode != "video" and \
+            _declared_sequence_ext(exports) is not None:
+        return None  # a sequence was declared; movies are stale here
+    for ext in VIDEO_EXTS:
+        path = _movie_file(job, pass_name + ext)
+        if path:
             return path
     return None
+
+
+def _pass_present(job, pass_name, manifest=None):
+    """True when the pass's declared (or legacy-scanned) output exists."""
+    return bool(_pass_files(job, pass_name, manifest)) or \
+        _pass_movie(job, pass_name, manifest) is not None
+
+
+def _declared_pass_description(job, pass_name, manifest=None):
+    """What the manifest/record declares for a pass, for messages."""
+    if pass_name == "relit":
+        record = _relight_record(job)
+        rmode = str(record.get("output_mode") or "").lower()
+        if rmode == "sequence":
+            ext = _declared_sequence_ext(record) or ".png"
+            return f"relit/ ({ext[1:]} sequence)"
+        if rmode == "video":
+            ext = _declared_video_container(record)
+            return "relit" + (ext or ".<container>")
+        return "relit/ sequence or relit movie"
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    exports = _manifest_exports(manifest)
+    mode = _declared_mode(manifest)
+    if mode == "sequence":
+        ext = _declared_sequence_ext(exports) or ".png"
+        return f"{pass_name}/ ({ext[1:]} sequence)"
+    if mode == "video":
+        for name in _declared_video_files(exports):
+            if isinstance(name, str) and \
+                    os.path.splitext(name)[0] == pass_name:
+                return name
+        ext = _declared_video_container(exports)
+        return pass_name + (ext or ".<container>")
+    if mode == "exr":
+        return f"{pass_name} (EXR layer)"
+    return pass_name
+
+
+def _missing_declared_passes(job, manifest=None):
+    """Declared passes whose declared output is missing on disk.
+
+    Named, never substituted: the caller reports these instead of
+    quietly building from stale other-mode files. EXR-mode passes
+    live as layers, so they are missing only when the EXR sequence
+    itself is absent. A relit declared by relight_settings.json is
+    included; a legacy relit that simply is not there is not.
+    """
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    missing = []
+    declared = _manifest_passes(manifest)
+    if _declared_mode(manifest) == "exr":
+        exr_dir = os.path.join(job, "exr")
+        has_exr = os.path.isdir(exr_dir) and any(
+            f.lower().endswith(".exr") for f in os.listdir(exr_dir))
+        if not has_exr:
+            missing.extend(p for p in declared if p != "relit")
+            if not declared:
+                missing.append("exr")
+    else:
+        for pass_name in declared:
+            if pass_name == "relit":
+                continue  # judged by its own record below
+            if not _pass_present(job, pass_name, manifest):
+                missing.append(pass_name)
+    record = _relight_record(job)
+    rmode = str(record.get("output_mode") or "").lower()
+    if rmode in ("sequence", "video") and \
+            not _pass_present(job, "relit", manifest):
+        missing.append("relit")
+    return missing
+
+
+def _missing_declared_suffix(job, manifest=None):
+    """' (missing declared pass(es): alpha (jpg sequence) — ...)'."""
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    missing = _missing_declared_passes(job, manifest)
+    if not missing:
+        return ""
+    named = ", ".join(
+        _declared_pass_description(job, name, manifest)
+        if name != "exr" else "exr/ (.exr sequence)"
+        for name in missing)
+    return (f" (missing declared pass(es): {named} — re-export "
+            "the job; stale other-mode files were not substituted)")
+
+
+def _manifest_fps(manifest):
+    """Effective playback fps declared by the manifest, or None.
+
+    Mirrors amvfx/pipeline.py manifest_fps: exports.fps, else the
+    request fingerprint's export_fps (pre-v0.185.0 jobs recorded
+    the source rate in fps), else manifest.fps. Bool/NaN/inf/
+    non-positive values are skipped and the rate is capped at
+    MAX_MANIFEST_FPS. None means undeclared — the scene rate is
+    then left alone rather than invented.
+    """
+    if not isinstance(manifest, dict):
+        return None
+    exports = _manifest_exports(manifest)
+    request = manifest.get("request")
+    request = request if isinstance(request, dict) else {}
+    for candidate in (exports.get("fps"),
+                      request.get("export_fps"),
+                      manifest.get("fps")):
+        if isinstance(candidate, bool) or \
+                not isinstance(candidate, (int, float)):
+            continue
+        fps = float(candidate)
+        if fps > 0 and fps == fps and fps not in (float("inf"),):
+            return min(fps, MAX_MANIFEST_FPS)
+    return None
+
+
+def _scene_fps_pair(effective_fps):
+    """(render.fps, render.fps_base) for an effective rate.
+
+    Blender stores the rate as fps / fps_base with fps an int, so
+    23.976 becomes 24 / 1.001 and 12.5 becomes 12 / 0.96 — the
+    effective rate is preserved instead of rounded to 24/12.
+    """
+    fps = max(1, min(int(round(effective_fps)),
+                     int(MAX_MANIFEST_FPS)))
+    return fps, fps / float(effective_fps)
+
+
+def _apply_scene_timing(scene, manifest, frame_count):
+    """Set scene fps (when declared) + frame range from the job.
+
+    Returns the effective fps applied, or None when the manifest
+    declares none (the user's scene rate is left untouched; the
+    frame range still follows the job). Guarded attribute access
+    so a partial scene object degrades instead of crashing.
+    """
+    frames = max(1, int(frame_count))
+    fps = _manifest_fps(manifest)
+    if fps is not None:
+        render = getattr(scene, "render", None)
+        if render is not None:
+            fps_int, fps_base = _scene_fps_pair(fps)
+            try:
+                render.fps = fps_int
+                render.fps_base = fps_base
+            except Exception:
+                pass
+    for attr, value in (("frame_start", 1),
+                        ("frame_end", frames),
+                        ("frame_current", 1)):
+        try:
+            setattr(scene, attr, value)
+        except Exception:
+            pass
+    return fps
 
 
 def _job_is_exr_only(job, manifest=None):
@@ -508,16 +831,147 @@ EXR_ONLY_MESSAGE = (
     "can be selected.")
 
 
+def _exr_files(job):
+    """Multi-layer EXR frame files in <job>/exr, in frame order."""
+    exr_dir = os.path.join(job, "exr")
+    if not os.path.isdir(exr_dir):
+        return []
+    return [os.path.join(exr_dir, f) for f in sorted(
+        (f for f in os.listdir(exr_dir)
+         if f.lower().endswith(".exr")), key=_natural_key)]
+
+
+def _job_status(job):
+    """Panel-header status for a job folder (bpy-free).
+
+    {'job_dir', 'name', 'exists', 'present', 'missing', 'fps',
+    'frames', 'mode', 'has_exr', 'exr_only'} — present/missing are
+    pass names in BUILD_PASSES order, judged manifest-exclusively
+    exactly as the builders judge them (a stale other-mode file
+    never counts as present, a declared-but-missing pass is named).
+    fps is the manifest's effective rate or None (never invented).
+    """
+    job = str(job or "")
+    status = {"job_dir": job,
+              "name": os.path.basename(os.path.normpath(job))
+              if job else "",
+              "exists": bool(job) and os.path.isdir(job),
+              "present": [], "missing": [], "fps": None,
+              "frames": 1, "mode": "", "has_exr": False,
+              "exr_only": False}
+    if not status["exists"]:
+        return status
+    manifest = _job_manifest(job)
+    declared = _manifest_passes(manifest)
+    status["mode"] = _declared_mode(manifest)
+    status["fps"] = _manifest_fps(manifest)
+    status["has_exr"] = bool(_exr_files(job))
+    status["exr_only"] = _job_is_exr_only(job, manifest)
+    status["missing"] = _missing_declared_passes(job, manifest)
+    if status["mode"] == "exr":
+        # relit is declared by relight_settings.json, not the
+        # manifest pass list — it is judged by its own record below.
+        present = [name for name in declared
+                   if name != "relit"
+                   and name not in status["missing"]]
+    else:
+        candidates = declared or list(BUILD_PASSES)
+        present = [name for name in candidates
+                   if _pass_present(job, name, manifest)]
+    if "relit" not in present and \
+            _pass_present(job, "relit", manifest):
+        present.append("relit")
+    status["present"] = [name for name in BUILD_PASSES
+                         if name in present]
+    frames = _manifest_frames(manifest)
+    if frames <= 1:
+        for name in status["present"]:
+            frames = max(frames,
+                         len(_pass_files(job, name, manifest)))
+        if status["has_exr"]:
+            frames = max(frames, len(_exr_files(job)))
+    status["frames"] = frames
+    return status
+
+
+def _status_header_lines(status):
+    """The panel status header as text lines (pure formatting)."""
+    if not status.get("job_dir"):
+        return ["Job: none picked yet",
+                "Passes: pick a job folder to see what is there"]
+    if not status.get("exists"):
+        return [f"Job: {status.get('name') or status['job_dir']} "
+                "(folder not found)"]
+    lines = [f"Job: {status['name']}"]
+    present = status.get("present") or []
+    lines.append("Passes present: "
+                 + (", ".join(present) if present else "none"))
+    missing = status.get("missing") or []
+    lines.append("Missing: "
+                 + (", ".join(missing) if missing else "none"))
+    fps = status.get("fps")
+    fps_text = f"{fps:g} fps" if fps is not None else "fps not declared"
+    lines.append(f"{fps_text} · {status.get('frames', 1)} frame(s)")
+    if status.get("exr_only"):
+        lines.append("EXR-only job: Build Everything adds the "
+                     "compositor (no plate)")
+    elif status.get("has_exr"):
+        lines.append("Multi-layer EXR present: compositor step "
+                     "included")
+    return lines
+
+
+# Build Everything steps, in build order. Animation and the
+# depth-layer stage are deliberately absent: they replace/animate
+# the static rig instead of completing it.
+BUILD_EVERYTHING_STEPS = (
+    "plate", "camera", "ground", "key_light", "fill_light",
+    "rim_light", "background_light", "second_background_light",
+    "practical_lamp", "practical2_lamp", "compositor")
+_CAMERA_PASSES = ("source", "relit", "basecolor", "depth")
+
+
+def _build_everything_plan(status):
+    """Step ids Build Everything would run for a job status (pure).
+
+    Validation lives here, before anything destructive: no job, or
+    a job with no loadable passes and no EXR, plans nothing. An
+    EXR-only job (or passes missing but an EXR companion present)
+    plans the compositor alone. The camera step needs a plate
+    image pass; the compositor step needs an EXR sequence.
+    """
+    if not status.get("exists"):
+        return []
+    if status.get("exr_only") or not status.get("present"):
+        return ["compositor"] if status.get("has_exr") else []
+    steps = ["plate"]
+    if any(name in status["present"] for name in _CAMERA_PASSES):
+        steps.append("camera")
+    steps += ["ground", "key_light", "fill_light", "rim_light",
+              "background_light", "second_background_light",
+              "practical_lamp", "practical2_lamp"]
+    if status.get("has_exr"):
+        steps.append("compositor")
+    return steps
+
+
 def _load_pass_image(job, pass_name, frame_count, prefer_movie,
                      manifest=None):
     """Load a pass as a movie clip or image-sequence datablock.
 
-    ``prefer_movie`` only breaks the tie when both exist (older jobs
-    carry PNG sequences plus MP4s): a video-only job loads its movie
-    whatever the toggle says, and a JPEG/TIFF sequence loads like a
-    PNG one — the Output Module's exclusive modes must all import.
+    Manifest-exclusive via _pass_files/_pass_movie: a sequence job
+    never loads a stale movie however ``prefer_movie`` is set, and
+    a video job never loads a stale sequence. The toggle only
+    breaks the tie for legacy/no-declared-mode jobs that carry
+    both. A pass the manifest does not declare is not loaded from
+    a stale folder either ("relit" is declared by its own record,
+    so it is exempt from the manifest pass list).
     """
     manifest = manifest if manifest is not None else _job_manifest(job)
+    declared = _manifest_passes(manifest)
+    if declared and pass_name != "relit" and \
+            pass_name not in declared:
+        return None
     movie = _pass_movie(job, pass_name, manifest)
     files = _pass_files(job, pass_name, manifest)
     if movie and (prefer_movie or not files):
@@ -889,10 +1343,12 @@ class AMVFXProps(PropertyGroup):
     # their setting; it now means any per-pass movie container.
     prefer_mp4: BoolProperty(
         name="Use per-pass movies (video jobs)",
-        description="When a job has both, load the per-pass movies "
-                    "(MP4/MOV/WebM/MKV) instead of the image sequences "
-                    "(PNG/JPEG/TIFF); video-only and sequence-only "
-                    "jobs load either way",
+        description="Legacy jobs only: when a job with no declared "
+                    "output mode has both, load the per-pass movies "
+                    "(MP4/MOV/WebM/MKV) instead of the image "
+                    "sequences (PNG/JPEG/TIFF). A job whose manifest "
+                    "declares a mode always loads that mode — a "
+                    "sequence job never loads a stale movie",
         default=True)
     z_depth_enabled: BoolProperty(
         name="Z-Displacement (Z-Depth)",
@@ -1536,9 +1992,30 @@ def build_group(job, frame_count, props, manifest=None):
 
     Returns (node_group, loaded_pass_names) — loaded, not claimed:
     a pass the manifest lists but whose files are missing must not
-    be reported as built.
+    be reported as built. Only declared passes are attempted (plus
+    "relit", declared by relight_settings.json); a stale folder for
+    an undeclared pass is not imported. With no declared pass list
+    every known pass is scanned (legacy job).
+
+    Validation before destruction (v0.237.0): every pass image is
+    loaded BEFORE the previous AMVFX_PBR group is removed. A job
+    with no loadable passes (or a load that raises) leaves the old
+    group — and the plate using it — untouched, and returns
+    (old_group_or_None, []).
     """
+    manifest = manifest if manifest is not None else _job_manifest(job)
+    declared = _manifest_passes(manifest)
+    wanted = [name for name in BUILD_PASSES
+              if not declared or name in declared or name == "relit"]
+    preloaded = []
+    for pass_name in wanted:
+        img = _load_pass_image(job, pass_name, frame_count,
+                               props.prefer_mp4, manifest)
+        if img is not None:
+            preloaded.append((pass_name, img))
     old = bpy.data.node_groups.get(GROUP_NAME)
+    if not preloaded:
+        return old, []
     if old:
         bpy.data.node_groups.remove(old)
     ng = bpy.data.node_groups.new(GROUP_NAME, "ShaderNodeTree")
@@ -1552,6 +2029,7 @@ def build_group(job, frame_count, props, manifest=None):
                   props.normal_strength)
     _group_socket(ng, "Surface", "OUTPUT", "NodeSocketShader")
     _group_socket(ng, "Displacement", "OUTPUT", "NodeSocketVector")
+    _group_socket(ng, "Relit", "OUTPUT", "NodeSocketColor")
 
     nodes, links = ng.nodes, ng.links
     gin = nodes.new("NodeGroupInput")
@@ -1570,12 +2048,7 @@ def build_group(job, frame_count, props, manifest=None):
     y = 420
     tex_nodes = {}
     loaded = []
-    for pass_name in ("source", "basecolor", "roughness", "metallic",
-                      "specular", "normal", "alpha", "ao", "depth"):
-        img = _load_pass_image(job, pass_name, frame_count,
-                               props.prefer_mp4, manifest)
-        if img is None:
-            continue
+    for pass_name, img in preloaded:
         loaded.append(pass_name)
         colorspace, label = PASS_STYLE[pass_name]
         try:
@@ -1634,6 +2107,13 @@ def build_group(job, frame_count, props, manifest=None):
         links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
     if "alpha" in tex_nodes:
         link(tex_nodes["alpha"], "Alpha")
+    if "relit" in tex_nodes:
+        # The finished relight is exposed on the group output, not
+        # fed into the Principled BSDF (that would light it twice).
+        # Wire the group node's Relit output to an Emission/Viewer
+        # to preview it, or leave it as a reference plate.
+        links.new(tex_nodes["relit"].outputs["Color"],
+                  gout.inputs["Relit"])
 
     # ---- Z-depth displacement chain -------------------------------------
     # Depth -> (x Z-Depth Enable) -> Displacement node -> group output.
@@ -1669,6 +2149,7 @@ def build_plate(context):
     frame_count = _manifest_frames(manifest)
     if frame_count <= 1:
         files = _pass_files(job, "source", manifest) or \
+            _pass_files(job, "relit", manifest) or \
             _pass_files(job, "depth", manifest)
         frame_count = max(1, len(files))
 
@@ -1676,7 +2157,8 @@ def build_plate(context):
     if not passes:
         return None, ("No AMVFX passes found in that folder — pick a "
                       "job folder with pass sequences (PNG/JPEG/TIFF) "
-                      "or per-pass movies (MP4/MOV/WebM/MKV).")
+                      "or per-pass movies (MP4/MOV/WebM/MKV)."
+                      + _missing_declared_suffix(job, manifest))
 
     # material: group node -> material output (surface + displacement)
     mat = bpy.data.materials.get(MAT_NAME) or \
@@ -1705,7 +2187,7 @@ def build_plate(context):
     # plate object with the source aspect ratio (any sequence format
     # or movie container, not just PNG)
     src_img = None
-    for cand in ("source", "basecolor", "depth"):
+    for cand in ("source", "relit", "basecolor", "depth"):
         src_img = _load_pass_image(job, cand, frame_count,
                                    props.prefer_mp4, manifest)
         if src_img is not None:
@@ -1735,10 +2217,13 @@ def build_plate(context):
     mod.show_render = props.z_depth_enabled
 
     _sync_from_props(context)
+    fps = _apply_scene_timing(context.scene, manifest, frame_count)
+    fps_note = f" at {fps:g} fps" if fps is not None else ""
     return (obj, f"Built AMVFX plate: {len(passes)} passes "
                  f"({', '.join(passes) if passes else 'none found'}), "
-                 f"{frame_count} frame(s), Z-Depth "
-                 f"{'ON' if props.z_depth_enabled else 'off'}.")
+                 f"{frame_count} frame(s){fps_note}, Z-Depth "
+                 f"{'ON' if props.z_depth_enabled else 'off'}."
+                 + _missing_declared_suffix(job, manifest))
 
 
 def _clear_path_constraints(obj):
@@ -1784,16 +2269,17 @@ def build_camera(context):
         return None, EXR_ONLY_MESSAGE
     frame_count = _manifest_frames(manifest)
 
-    # plate image: per-pass movie (any container) or sequence (any
-    # format), per the toggle when both exist
+    # plate image: the manifest-declared sequence format or movie
+    # file only (the toggle breaks ties for legacy jobs only)
     img = None
-    for cand in ("source", "basecolor", "depth"):
+    for cand in ("source", "relit", "basecolor", "depth"):
         img = _load_pass_image(job, cand, frame_count,
                                props.prefer_mp4, manifest)
         if img is not None:
             break
     if img is None:
-        return None, "No source plate found in the job folder."
+        return None, ("No source plate found in the job folder."
+                      + _missing_declared_suffix(job, manifest))
     # (frame duration/offset live on each image USER, set below on
     # the background image — the Image datablock has neither.)
     if not img.size[0] or not img.size[1]:
@@ -1833,6 +2319,7 @@ def build_camera(context):
     scene.render.resolution_x = width
     scene.render.resolution_y = height
     scene.render.resolution_percentage = 100
+    _apply_scene_timing(scene, manifest, frame_count)
 
     # frame the plate plane (2 units tall, centred on the origin):
     # distance so the plane height fits the vertical FOV, +10% margin
@@ -4865,18 +5352,51 @@ def build_animate_practical2_lamp(context):
 # operators + panel
 # --------------------------------------------------------------------------
 
+def _run_build_operator(operator, builder, context):
+    """Run a (result, message[, level]) builder as an operator.
+
+    A builder that raises reports ERROR and cancels instead of
+    dumping a traceback into the panel; a builder returning None
+    reports its message as ERROR; a three-tuple's level (Build
+    Everything's partial WARNING) is reported as-is.
+    """
+    try:
+        outcome = builder(context)
+    except Exception as exc:
+        operator.report(
+            {"ERROR"},
+            f"{operator.bl_label} failed: "
+            f"{type(exc).__name__}: {exc}")
+        return {"CANCELLED"}
+    result, msg = outcome[0], outcome[1]
+    level = outcome[2] if len(outcome) > 2 else (
+        "INFO" if result is not None else "ERROR")
+    operator.report({level}, msg)
+    return {"FINISHED"} if result is not None else {"CANCELLED"}
+
+
+class AMVFX_OT_build_everything(Operator):
+    bl_idname = "amvfx.build_everything"
+    bl_label = "Build Everything"
+    bl_description = ("Validate the job, then build plate, camera, "
+                      "ground, the five-light rig, both practical "
+                      "lamps and the EXR compositor as applicable "
+                      "(EXR-only jobs build the compositor alone). "
+                      "Animation and the depth-layer stage stay on "
+                      "their own buttons")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        return _run_build_operator(self, build_everything, context)
+
+
 class AMVFX_OT_build(Operator):
     bl_idname = "amvfx.build_plate"
     bl_label = "Build AMVFX Plate"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_plate(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_plate, context)
 
 
 class AMVFX_OT_camera(Operator):
@@ -4885,12 +5405,7 @@ class AMVFX_OT_camera(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_camera(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_camera, context)
 
 
 class AMVFX_OT_ground_plane(Operator):
@@ -4899,12 +5414,7 @@ class AMVFX_OT_ground_plane(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_ground_plane(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_ground_plane, context)
 
 
 class AMVFX_OT_depth_layers(Operator):
@@ -4913,12 +5423,7 @@ class AMVFX_OT_depth_layers(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_depth_layers(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_depth_layers, context)
 
 
 class AMVFX_OT_apply_preset(Operator):
@@ -5057,12 +5562,7 @@ class AMVFX_OT_key_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_key_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_key_light, context)
 
 
 class AMVFX_OT_motion_path(Operator):
@@ -5071,12 +5571,7 @@ class AMVFX_OT_motion_path(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_motion_path(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_motion_path, context)
 
 
 class AMVFX_OT_animate_camera(Operator):
@@ -5085,12 +5580,7 @@ class AMVFX_OT_animate_camera(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_camera(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_camera, context)
 
 
 class AMVFX_OT_subject_path(Operator):
@@ -5099,12 +5589,7 @@ class AMVFX_OT_subject_path(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_subject_path(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_subject_path, context)
 
 
 class AMVFX_OT_animate_subject(Operator):
@@ -5113,12 +5598,7 @@ class AMVFX_OT_animate_subject(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_subject(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_subject, context)
 
 
 class AMVFX_OT_animate_light(Operator):
@@ -5127,12 +5607,7 @@ class AMVFX_OT_animate_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_light, context)
 
 
 class AMVFX_OT_fill_light(Operator):
@@ -5141,12 +5616,7 @@ class AMVFX_OT_fill_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_fill_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_fill_light, context)
 
 
 class AMVFX_OT_animate_fill_light(Operator):
@@ -5155,12 +5625,7 @@ class AMVFX_OT_animate_fill_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_fill_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_fill_light, context)
 
 
 class AMVFX_OT_rim_light(Operator):
@@ -5169,12 +5634,7 @@ class AMVFX_OT_rim_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_rim_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_rim_light, context)
 
 
 class AMVFX_OT_animate_rim_light(Operator):
@@ -5183,12 +5643,7 @@ class AMVFX_OT_animate_rim_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_rim_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_rim_light, context)
 
 
 class AMVFX_OT_background_light(Operator):
@@ -5197,12 +5652,7 @@ class AMVFX_OT_background_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_background_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_background_light, context)
 
 
 class AMVFX_OT_animate_background_light(Operator):
@@ -5211,12 +5661,7 @@ class AMVFX_OT_animate_background_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_background_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_background_light, context)
 
 
 class AMVFX_OT_second_background_light(Operator):
@@ -5225,12 +5670,7 @@ class AMVFX_OT_second_background_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_second_background_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_second_background_light, context)
 
 
 class AMVFX_OT_animate_second_background_light(Operator):
@@ -5239,12 +5679,7 @@ class AMVFX_OT_animate_second_background_light(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_second_background_light(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_second_background_light, context)
 
 
 class AMVFX_OT_practical_lamp(Operator):
@@ -5253,12 +5688,7 @@ class AMVFX_OT_practical_lamp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_practical_lamp(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_practical_lamp, context)
 
 
 class AMVFX_OT_animate_practical_lamp(Operator):
@@ -5267,12 +5697,7 @@ class AMVFX_OT_animate_practical_lamp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_practical_lamp(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_animate_practical_lamp, context)
 
 
 class AMVFX_OT_practical2_lamp(Operator):
@@ -5281,12 +5706,7 @@ class AMVFX_OT_practical2_lamp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_practical2_lamp(context)
-        if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+        return _run_build_operator(self, build_practical2_lamp, context)
 
 
 class AMVFX_OT_animate_practical2_lamp(Operator):
@@ -5295,12 +5715,207 @@ class AMVFX_OT_animate_practical2_lamp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        result, msg = build_animate_practical2_lamp(context)
+        return _run_build_operator(self, build_animate_practical2_lamp, context)
+
+
+def _socket_by_name(collection, names):
+    """First socket matching ``names``, else the first socket."""
+    get = getattr(collection, "get", None)
+    if callable(get):
+        for name in names:
+            sock = get(name)
+            if sock is not None:
+                return sock
+    try:
+        for sock in collection:
+            if getattr(sock, "name", None) in names:
+                return sock
+    except Exception:
+        pass
+    try:
+        return collection[0]
+    except Exception:
+        return None
+
+
+def _link_image_output(tree, from_node, to_node):
+    """Wire an image node's Image output into another node."""
+    out_sock = _socket_by_name(from_node.outputs, ("Image",))
+    in_sock = _socket_by_name(to_node.inputs, ("Image",))
+    if out_sock is None or in_sock is None:
+        return False
+    try:
+        tree.links.new(out_sock, in_sock)
+    except Exception:
+        return False
+    return True
+
+
+def _build_exr_compositor(tree, image_path, frame_count):
+    """(Re)build the AMVFX EXR nodes in a compositor tree.
+
+    Repeat clicks replace the AMVFX_EXR_* nodes instead of stacking
+    orphan duplicates, and the multi-layer image node is wired to
+    a Viewer (so its layer sockets preview immediately) and, when
+    the tree has no Composite output of the user's own, to a
+    Composite node. A user's existing Composite is never rewired
+    or displaced. Returns (image_node, [wired target labels]).
+    """
+    for node in list(tree.nodes):
+        if getattr(node, "name", "").startswith("AMVFX_EXR_"):
+            try:
+                tree.nodes.remove(node)
+            except Exception:
+                pass
+    node = tree.nodes.new("CompositorNodeImage")
+    node.name = EXR_NODE_NAME
+    node.label = "AMVFX Passes (multi-layer EXR)"
+    try:
+        node.location = (-400, 0)
+    except Exception:
+        pass
+    node.image = bpy.data.images.load(image_path)
+    if frame_count > 1:
+        node.image.source = "SEQUENCE"
+    for attr, value in (("frame_duration", max(1, frame_count)),
+                        ("frame_start", 1),
+                        ("frame_offset",
+                         _sequence_frame_offset(node.image))):
+        try:
+            setattr(node, attr, value)
+        except Exception:
+            pass
+    wired = []
+    try:
+        viewer = tree.nodes.new("CompositorNodeViewer")
+    except Exception:
+        viewer = None
+    if viewer is not None:
+        viewer.name = EXR_VIEWER_NAME
+        viewer.label = "AMVFX EXR Viewer"
+        try:
+            viewer.location = (0, 200)
+        except Exception:
+            pass
+        if _link_image_output(tree, node, viewer):
+            wired.append("Viewer")
+    has_own_composite = any(
+        getattr(n, "type", None) == "COMPOSITE"
+        and getattr(n, "name", "") != EXR_OUTPUT_NAME
+        for n in tree.nodes)
+    if not has_own_composite:
+        try:
+            composite = tree.nodes.new("CompositorNodeComposite")
+        except Exception:
+            composite = None  # Blender 5.x group-output compositor
+        if composite is not None:
+            composite.name = EXR_OUTPUT_NAME
+            composite.label = "AMVFX EXR Output"
+            try:
+                composite.location = (0, -100)
+            except Exception:
+                pass
+            if _link_image_output(tree, node, composite):
+                wired.append("Composite")
+    return node, wired
+
+
+def build_compositor(context):
+    """Add the job's multi-layer EXR sequence to the compositor.
+
+    Returns (image_node, message) or (None, message) — the same
+    builder contract as build_plate/build_camera, so Build
+    Everything and the operator wrapper can drive it.
+    """
+    job = bpy.path.abspath(context.scene.amvfx.job_dir)
+    if not job or not os.path.isdir(job):
+        return None, "Pick an AMVFX job folder first."
+    files = _exr_files(job)
+    if not files:
+        return None, "No EXR sequence in <job>/exr."
+    scene = context.scene
+    # Blender 5.0 removed scene.use_nodes/scene.node_tree; the
+    # compositor is a node-group datablock now.
+    tree = getattr(scene, "compositing_node_group", None)
+    if tree is None and hasattr(scene, "compositing_node_group"):
+        tree = bpy.data.node_groups.new(
+            "AMVFX Compositor", "CompositorNodeTree")
+        scene.compositing_node_group = tree
+    if tree is None:
+        scene.use_nodes = True
+        tree = scene.node_tree
+    node, wired = _build_exr_compositor(tree, files[0], len(files))
+    fps = _apply_scene_timing(scene, _job_manifest(job), len(files))
+    fps_note = f" at {fps:g} fps" if fps is not None else ""
+    wired_note = ("wired to " + " + ".join(wired)
+                  if wired else
+                  "wire its layer sockets to a Viewer/output")
+    return (node, f"EXR sequence added ({len(files)} frames"
+                  f"{fps_note}, {wired_note}; repeat clicks "
+                  "replace the AMVFX EXR nodes).")
+
+
+def build_everything(context):
+    """One-step import (research #20): validate, then build all.
+
+    Runs _build_everything_plan's steps in order — plate (passes),
+    camera, ground, the five-light rig, both practical lamps and
+    the EXR compositor, as applicable to the job. The plan is
+    computed from _job_status before any builder runs, and
+    build_group loads passes before replacing the old group, so a
+    job that cannot build leaves the previous setup untouched.
+    Stops at the first failed step (later steps would build
+    against a stale plate): nothing built -> (None, message);
+    partial -> (last_object, message, "WARNING") naming what was
+    built and where it stopped; complete -> (last_object, message).
+    """
+    props = context.scene.amvfx
+    job = bpy.path.abspath(props.job_dir)
+    if not job or not os.path.isdir(job):
+        return None, "Pick an AMVFX job folder first."
+    status = _job_status(job)
+    plan = _build_everything_plan(status)
+    if not plan:
+        return None, ("Build Everything: nothing to build in that "
+                      "folder — no loadable passes and no EXR "
+                      "sequence. The previous setup was left "
+                      "untouched."
+                      + _missing_declared_suffix(job))
+    builders = {
+        "plate": ("plate", build_plate),
+        "camera": ("camera", build_camera),
+        "ground": ("ground plane", build_ground_plane),
+        "key_light": ("key light", build_key_light),
+        "fill_light": ("fill light", build_fill_light),
+        "rim_light": ("rim light", build_rim_light),
+        "background_light": ("background light",
+                             build_background_light),
+        "second_background_light": ("second background wash",
+                                    build_second_background_light),
+        "practical_lamp": ("practical lamp", build_practical_lamp),
+        "practical2_lamp": ("second practical lamp",
+                            build_practical2_lamp),
+        "compositor": ("EXR compositor", build_compositor),
+    }
+    done, last = [], None
+    for step in plan:
+        label, builder = builders[step]
+        try:
+            result, msg = builder(context)
+        except Exception as exc:
+            result, msg = None, f"{type(exc).__name__}: {exc}"
         if result is None:
-            self.report({"ERROR"}, msg)
-            return {"CANCELLED"}
-        self.report({"INFO"}, msg)
-        return {"FINISHED"}
+            if not done:
+                return None, (f"Build Everything stopped at the "
+                              f"{label}: {msg} No later steps ran.")
+            return (last,
+                    f"Build Everything built {', '.join(done)}; "
+                    f"stopped at the {label}: {msg} "
+                    "Later steps did not run.", "WARNING")
+        done.append(label)
+        last = result
+    return (last, f"Build Everything: {', '.join(done)}."
+                  + _missing_declared_suffix(job))
 
 
 class AMVFX_OT_compositor(Operator):
@@ -5309,39 +5924,7 @@ class AMVFX_OT_compositor(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        job = bpy.path.abspath(context.scene.amvfx.job_dir)
-        exr_dir = os.path.join(job, "exr")
-        files = []
-        if os.path.isdir(exr_dir):
-            files = sorted((f for f in os.listdir(exr_dir)
-                            if f.lower().endswith(".exr")),
-                           key=_natural_key)
-        if not files:
-            self.report({"ERROR"}, "No EXR sequence in <job>/exr.")
-            return {"CANCELLED"}
-        scene = context.scene
-        # Blender 5.0 removed scene.use_nodes/scene.node_tree; the
-        # compositor is a node-group datablock now.
-        tree = getattr(scene, "compositing_node_group", None)
-        if tree is None and hasattr(scene, "compositing_node_group"):
-            tree = bpy.data.node_groups.new(
-                "AMVFX Compositor", "CompositorNodeTree")
-            scene.compositing_node_group = tree
-        if tree is None:
-            scene.use_nodes = True
-            tree = scene.node_tree
-        node = tree.nodes.new("CompositorNodeImage")
-        node.image = bpy.data.images.load(os.path.join(exr_dir, files[0]))
-        if len(files) > 1:
-            node.image.source = "SEQUENCE"
-            node.frame_duration = len(files)
-            try:
-                node.frame_offset = _sequence_frame_offset(node.image)
-            except Exception:
-                pass
-        node.label = "AMVFX Passes (multi-layer EXR)"
-        self.report({"INFO"}, f"EXR sequence added ({len(files)} frames).")
-        return {"FINISHED"}
+        return _run_build_operator(self, build_compositor, context)
 
 
 class AMVFX_PT_panel(Panel):
@@ -5356,6 +5939,16 @@ class AMVFX_PT_panel(Panel):
         props = context.scene.amvfx
         layout.prop(props, "job_dir")
         layout.prop(props, "prefer_mp4")
+        status_box = layout.box()
+        status_box.label(text="Job Status", icon="INFO")
+        try:
+            header = _status_header_lines(
+                _job_status(bpy.path.abspath(props.job_dir)))
+        except Exception:
+            header = ["Job status unavailable"]
+        for line in header:
+            status_box.label(text=line)
+        layout.operator("amvfx.build_everything", icon="PLAY")
         layout.operator("amvfx.build_plate", icon="MATERIAL")
         plan_box = layout.box()
         plan_box.label(text="Scene Planning", icon="CAMERA_DATA")
@@ -5489,7 +6082,7 @@ class AMVFX_PT_panel(Panel):
         layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
 
 
-classes = (AMVFXProps, AMVFX_OT_build, AMVFX_OT_camera,
+classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camera,
            AMVFX_OT_ground_plane, AMVFX_OT_depth_layers,
            AMVFX_OT_apply_preset, AMVFX_OT_animate_dimmer,
            AMVFX_OT_animate_dimmer_envelope,

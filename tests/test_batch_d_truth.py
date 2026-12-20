@@ -133,7 +133,7 @@ def test_colour_validation_and_preset_label():
     with pytest.raises(ValueError, match="bad hex colour"):
         relight.hex_to_rgb(123456)
     assert relight.rgb_to_hex((10 ** 400, 0, 0)) == "#ff0000"
-    with pytest.raises(KeyError, match="choose from"):
+    with pytest.raises(ValueError, match="choose from"):
         relight.preset_label("nope")
 
 

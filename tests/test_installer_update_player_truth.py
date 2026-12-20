@@ -127,7 +127,10 @@ def test_installer_reads_its_checkboxes():
     html = _read("desktop/renderer/installer.html")
     assert '$("opt-extensions").checked' in html
     assert '$("opt-auto").checked' in html
-    assert "{ update_extensions: updateExtensions }" in html
+    # v0.239.0: apply is a polled job; the checkbox choice rides
+    # the job body instead of the old synchronous route.
+    assert "update_extensions: updateExtensions" in html
+    assert 'kind: "update-apply"' in html
     assert "{ auto_update: autoUpdate }" in html
     # Saved preference shown on load, not a hardcoded tick.
     assert '$("opt-auto").checked = !!s.settings.auto_update' in html

@@ -50,6 +50,19 @@ def relight_main(argv):
     ap.add_argument("--preset-previews", action="store_true",
                     help="render every preset on frame 1 of this clip "
                          "(preset picker thumbnails) and exit")
+    ap.add_argument("--revert", action="store_true",
+                    help="restore the previous relight snapshot "
+                         "(taken automatically before a re-render "
+                         "overwrites relit output/settings) and "
+                         "exit; the current look is snapshotted "
+                         "first, so reverting again redoes it")
+    ap.add_argument("--snapshot-version", type=int, default=None,
+                    metavar="N",
+                    help="with --revert, restore snapshot vN "
+                         "instead of the latest")
+    ap.add_argument("--list-snapshots", action="store_true",
+                    help="list relight revert snapshots for this "
+                         "job folder as JSON and exit")
     ap.add_argument("--end-set", action="append", default=[],
                     dest="end_overrides", metavar="NAME=VALUE",
                     help="keyframe END value the light animates to by "
@@ -78,6 +91,25 @@ def relight_main(argv):
                     help="override, e.g. --set key.azimuth=290 "
                          "--set cel_steps=3 (repeatable)")
     args = ap.parse_args(argv)
+    if args.list_snapshots:
+        print(json.dumps(relight.list_relight_snapshots(
+            args.out or args.job_dir), indent=2))
+        return 0
+    if args.revert:
+        try:
+            record = relight.revert_relight(
+                args.out or args.job_dir,
+                version=args.snapshot_version)
+        except ValueError as exc:
+            ap.error(str(exc))
+        except (RuntimeError, OSError) as exc:
+            print(f"error: {' '.join(str(exc).split())}",
+                  file=sys.stderr)
+            return 1
+        print(json.dumps(record, indent=2))
+        return 0
+    if args.snapshot_version is not None:
+        ap.error("--snapshot-version needs --revert")
     if args.preset_previews:
         previews = relight.preset_previews(
             args.job_dir, out_dir=args.out or None)
@@ -94,8 +126,7 @@ def relight_main(argv):
         if not isinstance(data, dict):
             ap.error(f"--settings {args.settings} must contain a JSON "
                      "object of relight settings")
-        settings = relight.RelightSettings.from_dict(
-            data.get("settings", data))
+        settings = relight.merged_settings(args.preset, data)
     try:
         relight.apply_overrides(settings, args.overrides)
     except ValueError as exc:
@@ -379,6 +410,11 @@ def _job_pass(job_dir, name, index, label):
     being skipped and shifting every later frame."""
     from . import relight
     frame = relight.read_pass_frame(job_dir, name, index)
+    if frame is not None and name == "depth":
+        # A near-black job's exported depth flips back to the
+        # internal 1=near stage/relight convention (manifest
+        # depth_polarity); previews/hosts still see the file.
+        frame = relight.internal_depth_frame(job_dir, frame)
     if frame is None:
         raise ValueError(
             f"{label} job frame {index + 1}: the {name} pass is "
@@ -940,9 +976,278 @@ def plugins_main(argv):
     return 0
 
 
+def benchmark_main(argv):
+    """python -m amvfx benchmark [--speed-profile balanced]
+    [--json] [--out-md FILE] [--out-json FILE] -- fixed synthetic
+    clip through the lite stages, cached models only (never
+    downloads); uncalibrated/no-model labelling when weights are
+    absent."""
+    import os
+
+    from . import benchmark
+    ap = argparse.ArgumentParser(
+        prog="amvfx benchmark",
+        description="Benchmark the lite pipeline stages on a fixed "
+                    "synthetic clip (held + moving frames) in a "
+                    "temp folder. Real model stages run only from "
+                    "already-cached weights -- this never downloads; "
+                    "absent models fall back to derived stand-ins "
+                    "and the report is labelled uncalibrated/no "
+                    "model.")
+    ap.add_argument("--speed-profile",
+                    choices=["ultra", "speed", "balanced", "quality"],
+                    default="balanced")
+    ap.add_argument("--device", choices=["auto", "cpu", "gpu"],
+                    default="auto")
+    ap.add_argument("--onnx-provider",
+                    choices=["auto", "cuda", "directml", "coreml",
+                             "cpu"], default="auto",
+                    help="ONNX provider preference for alpha/depth; "
+                         "unavailable preference falls back with "
+                         "the reason in the report")
+    ap.add_argument("--onnx-fp16", action="store_true",
+                    help="request FP16 where the provider supports "
+                         "it (report records provider + precision; "
+                         "no speedup is claimed -- measure it)")
+    ap.add_argument("--frames", type=int, default=12)
+    ap.add_argument("--width", type=int, default=320)
+    ap.add_argument("--height", type=int, default=180)
+    ap.add_argument("--alpha-size", type=int, default=0,
+                    choices=[0, 512, 1024])
+    ap.add_argument("--depth-size", type=int, default=0,
+                    choices=[0, 196, 256, 384, 518])
+    ap.add_argument("--no-keep-blinks", dest="keep_blinks",
+                    action="store_false", default=True,
+                    help="legacy full-frame-only hold detection")
+    ap.add_argument("--json", action="store_true",
+                    help="print the JSON report instead of markdown")
+    ap.add_argument("--out-md", default="",
+                    help="also write the markdown report here")
+    ap.add_argument("--out-json", default="",
+                    help="also write the JSON report here")
+    args = ap.parse_args(argv)
+    if args.out_md and args.out_json and \
+            os.path.realpath(args.out_md) == \
+            os.path.realpath(args.out_json):
+        ap.error("--out-md and --out-json must be different files")
+    try:
+        report = benchmark.run_benchmark(
+            frames=args.frames, width=args.width, height=args.height,
+            speed_profile=args.speed_profile, device=args.device,
+            alpha_size=args.alpha_size, depth_size=args.depth_size,
+            keep_blinks=args.keep_blinks,
+            onnx_provider=args.onnx_provider,
+            onnx_fp16=args.onnx_fp16)
+    except ValueError as exc:
+        ap.error(str(exc))
+    markdown = benchmark.format_markdown(report)
+    text_json = json.dumps(report, indent=2)
+    for path, text in ((args.out_md, markdown),
+                       (args.out_json, text_json + "\n")):
+        if not path:
+            continue
+        try:
+            parent = os.path.dirname(os.path.abspath(path))
+            os.makedirs(parent, exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+        except OSError as exc:
+            ap.error(f"cannot write {path}: {exc}")
+    if args.json:
+        print(text_json)
+    else:
+        print(markdown, end="")
+    return 0
+
+
+def workspace_report_main(argv):
+    """python -m amvfx workspace-report [--json] [--dir DIR ...] --
+    read-only model-cache / incomplete-download / staging-orphan /
+    missing-history-job report. Deletes nothing."""
+    from . import workspace_report
+    ap = argparse.ArgumentParser(
+        prog="amvfx workspace-report",
+        description="Report what AMVFX holds on disk: model cache "
+                    "total and by model, stale/active incomplete "
+                    "downloads, orphaned .amvfx_export_* staging "
+                    "folders in known job/output folders, and "
+                    "history jobs missing on disk. Read-only: "
+                    "nothing is deleted (deletion is the separate "
+                    "confirmed workspace-cleanup command).")
+    ap.add_argument("--json", action="store_true",
+                    help="machine-readable report")
+    ap.add_argument("--dir", action="append", default=[],
+                    dest="dirs", metavar="DIR",
+                    help="extra folder to check for staging orphans "
+                         "(it and its immediate subfolders; "
+                         "repeatable)")
+    ap.add_argument("--cache-dir", default="",
+                    help="model cache folder (default: the HF cache)")
+    args = ap.parse_args(argv)
+    report = workspace_report.workspace_report(
+        cache_dir=args.cache_dir or None, extra_dirs=args.dirs)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(workspace_report.format_markdown(report), end="")
+    return 0
+
+
+def workspace_cleanup_main(argv):
+    """python -m amvfx workspace-cleanup [--confirm]
+    [--older-than-days N] [--dir DIR ...] [--json] -- delete ONLY
+    stale incomplete downloads + .amvfx_export_* staging orphans
+    older than N days (default 7). Dry-run by default: lists
+    candidates + bytes and deletes nothing until --confirm.
+    Active partial downloads, finished models and job folders
+    are always kept."""
+    from . import workspace_report
+    ap = argparse.ArgumentParser(
+        prog="amvfx workspace-cleanup",
+        description="Delete only stale incomplete downloads "
+                    "(finished blob already present) and orphaned "
+                    ".amvfx_export_* staging folders older than "
+                    "--older-than-days. Dry-run by default: "
+                    "nothing is deleted without --confirm. "
+                    "Active partial downloads, finished models "
+                    "and job folders are always kept.")
+    ap.add_argument("--confirm", action="store_true",
+                    help="actually delete the listed candidates "
+                         "(default: dry run, delete nothing)")
+    ap.add_argument("--older-than-days", type=float, default=7,
+                    metavar="N",
+                    help="only items older than N days are "
+                         "eligible (default 7)")
+    ap.add_argument("--json", action="store_true",
+                    help="machine-readable result")
+    ap.add_argument("--dir", action="append", default=[],
+                    dest="dirs", metavar="DIR",
+                    help="extra folder to check for staging "
+                         "orphans (repeatable)")
+    ap.add_argument("--cache-dir", default="",
+                    help="model cache folder (default: HF cache)")
+    args = ap.parse_args(argv)
+    if not math.isfinite(args.older_than_days) or \
+            not 0 <= args.older_than_days <= 3650:
+        ap.error("--older-than-days must be a number in "
+                 f"[0, 3650], got {args.older_than_days!r}")
+    result = workspace_report.cleanup_workspace(
+        cache_dir=args.cache_dir or None, extra_dirs=args.dirs,
+        older_than_seconds=args.older_than_days * 86400,
+        confirm=args.confirm)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(workspace_report.format_cleanup_markdown(result),
+              end="")
+    return 1 if result["errors"] else 0
+
+
+def diagnostics_main(argv):
+    """python -m amvfx diagnostics [--out FILE] [--app-dir DIR] --
+    opt-in diagnostics bundle JSON: version, system check,
+    sanitized settings (basenames only, no secrets), recent job
+    manifest summaries and the read-only host sync report.
+    Explicitly NO footage/frames. Prints JSON, or writes --out
+    and says so on stderr (stdout stays machine-readable)."""
+    import os
+
+    from . import diagnostics
+    ap = argparse.ArgumentParser(
+        prog="amvfx diagnostics",
+        description="Opt-in diagnostics bundle (JSON): version, "
+                    "system check, sanitized settings, recent "
+                    "job manifest summaries, host sync report. "
+                    "No footage or frames, paths as basenames "
+                    "only, secrets redacted. Nothing is sent "
+                    "anywhere -- review the file before sharing.")
+    ap.add_argument("--out", default="",
+                    help="write the bundle to this file instead "
+                         "of printing it")
+    ap.add_argument("--app-dir", default=None,
+                    help="AMVFX install folder (system-check disk "
+                         "drive + host payload; default: the "
+                         "folder this package is installed in)")
+    args = ap.parse_args(argv)
+    bundle = diagnostics.diagnostics_bundle(app_dir=args.app_dir)
+    text = json.dumps(bundle, indent=2) + "\n"
+    if args.out:
+        try:
+            parent = os.path.dirname(os.path.abspath(args.out))
+            os.makedirs(parent, exist_ok=True)
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as exc:
+            ap.error(f"cannot write {args.out}: {exc}")
+        print(f"diagnostics bundle written to {args.out} "
+              f"(no footage/frames; review before sharing)",
+              file=sys.stderr)
+    else:
+        print(text, end="")
+    return 0
+
+
+def model_licences_main(argv):
+    """python -m amvfx model-licences [--json] [--check] [--write]
+    -- the shipped licence manifest generated from the catalog.
+    --check exits 1 when the shipped files are stale or the
+    wired gate is violated; --write regenerates them."""
+    from . import model_licences
+    ap = argparse.ArgumentParser(
+        prog="amvfx model-licences",
+        description="Model licence manifest generated from the "
+                    "catalog: every model's weights licence, "
+                    "commercial class and wired state. A wired "
+                    "model must be permissive, or restricted "
+                    "with an explicit acknowledgement; wired "
+                    "non-commercial/unknown always fails.")
+    ap.add_argument("--json", action="store_true",
+                    help="print the JSON manifest instead of "
+                         "markdown")
+    ap.add_argument("--check", action="store_true",
+                    help="exit 1 if docs/MODEL_LICENCES.md or "
+                         "docs/models_licences.json is stale "
+                         "against the catalog, or the wired "
+                         "gate is violated")
+    ap.add_argument("--write", action="store_true",
+                    help="regenerate the shipped manifest files")
+    args = ap.parse_args(argv)
+    if args.write:
+        for path in model_licences.write_manifest():
+            print(f"wrote {path}", file=sys.stderr)
+        if not args.check and not args.json:
+            manifest = model_licences.licence_manifest()
+            return 1 if manifest["wired_gate"]["violations"] else 0
+    manifest = model_licences.licence_manifest()
+    violations = manifest["wired_gate"]["violations"]
+    stale = model_licences.stale_files()
+    if args.check:
+        for rel in stale:
+            print(f"stale: {rel} (regenerate with "
+                  f"python -m amvfx model-licences --write)",
+                  file=sys.stderr)
+        for violation in violations:
+            print(f"wired gate: {violation}", file=sys.stderr)
+        if stale or violations:
+            return 1
+        print("model licence manifest up to date; wired gate OK",
+              file=sys.stderr)
+        return 0
+    print(model_licences.render_json(manifest) if args.json
+          else model_licences.render_markdown(manifest), end="")
+    return 1 if violations else 0
+
+
 def main(argv=None):
-    import sys
+    # Resolve argv BEFORE the --version check: python -m amvfx
+    # calls main() with argv=None, so checking the parameter first
+    # let --version fall through to argparse, which demanded the
+    # required input/-o and exited 2.
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("--version", "-V"):
+        from . import __version__
+        print(f"amvfx {__version__}")
+        return 0
     if argv and argv[0] == "relight":
         return relight_main(argv[1:])
     if argv and argv[0] == "stage":
@@ -951,11 +1256,48 @@ def main(argv=None):
         return look_main(argv[1:])
     if argv and argv[0] == "plugins":
         return plugins_main(argv[1:])
+    if argv and argv[0] == "benchmark":
+        return benchmark_main(argv[1:])
+    if argv and argv[0] in ("workspace-report", "workspace"):
+        return workspace_report_main(argv[1:])
+    if argv and argv[0] == "workspace-cleanup":
+        return workspace_cleanup_main(argv[1:])
+    if argv and argv[0] == "diagnostics":
+        return diagnostics_main(argv[1:])
+    if argv and argv[0] in ("model-licences", "model-licenses"):
+        return model_licences_main(argv[1:])
     if argv and argv[0] == "system-check":
+        import argparse as _ap
         import json as _json
         from . import system_check
-        report = system_check.system_check()
-        if "--json" in argv[1:]:
+        _p = _ap.ArgumentParser(
+            prog="amvfx system-check",
+            description="Check GPU/VRAM/RAM/disk/FFmpeg/models "
+                        "readiness, with lite/gpu x speed-profile "
+                        "verdicts")
+        _p.add_argument("--json", action="store_true",
+                        help="machine-readable report")
+        _p.add_argument("--device", choices=["auto", "cpu", "gpu"],
+                        default="auto")
+        _p.add_argument("--onnx-provider",
+                        choices=["auto", "cuda", "directml",
+                                 "coreml", "cpu"], default="auto",
+                        help="ONNX provider preference to check "
+                             "(fallback named in the ONNX row)")
+        _p.add_argument("--onnx-fp16", action="store_true",
+                        help="check FP16 precision for the chosen "
+                             "provider")
+        _p.add_argument("--app-dir", default=None,
+                        help="AMVFX install folder whose drive is "
+                             "checked for free disk (default: the "
+                             "folder this package is installed in, "
+                             "never the current directory)")
+        _a = _p.parse_args(argv[1:])
+        report = system_check.system_check(
+            app_dir=_a.app_dir, device=_a.device,
+            provider_preference=_a.onnx_provider,
+            fp16=_a.onnx_fp16)
+        if _a.json:
             print(_json.dumps(report, indent=2))
         else:
             for r in report["rows"]:
@@ -963,12 +1305,21 @@ def main(argv=None):
                 if r["fix"]:
                     line += f"  -> {r['fix']}"
                 print(line)
+            # ok is True only with no warn/error rows; say the
+            # overall status out loud so a wall of warnings can
+            # never read as a pass.
+            print(f"Overall: {report['status']}"
+                  + ("" if report["ok"] else
+                     " -- see the warn/error rows above"))
         return 0 if report["ok"] else 1
     ap = argparse.ArgumentParser(
         prog="amvfx",
         description="Open-source VFX passes generator (Beeble-style): "
                     "turn an image or video into alpha, depth, normal, "
                     "base color, roughness, metallic and specular passes.")
+    from . import __version__ as _version
+    ap.add_argument("--version", "-V", action="version",
+                    version=f"amvfx {_version}")
     ap.add_argument("input", help="image or video file")
     ap.add_argument("-o", "--out", required=True, help="output directory")
     ap.add_argument("--profile", choices=["lite", "gpu"], default="lite",
@@ -982,12 +1333,38 @@ def main(argv=None):
                          "report one (CUDA/DirectML/CoreML/MPS), else "
                          "CPU with the reason printed; gpu = ask for "
                          "GPU, fall back to CPU loudly; cpu = force CPU")
+    ap.add_argument("--onnx-provider",
+                    choices=["auto", "cuda", "directml", "coreml",
+                             "cpu"], default="auto",
+                    help="ONNX provider preference for alpha/depth "
+                         "(auto = CUDA > DirectML > CoreML > CPU; "
+                         "a specific preference is tried first and "
+                         "any fallback is named in progress + "
+                         "manifest; cpu pins ONNX to CPU, "
+                         "--device cpu overrides a GPU preference)")
+    ap.add_argument("--onnx-fp16", action="store_true",
+                    help="opt-in FP16 where the provider supports "
+                         "it (CoreML low-precision option; "
+                         "CUDA/DirectML in-memory FP16 graph, IO "
+                         "kept FP32; CPU stays FP32) -- failures "
+                         "retry FP32 with the reason named; no "
+                         "speedup is claimed")
     ap.add_argument("--alpha-quality", action="store_true",
                     help="use full BiRefNet instead of BiRefNet-lite for alpha")
-    ap.add_argument("--alpha-backend", choices=["birefnet", "chroma"],
-                    default="birefnet",
-                    help="birefnet = AI matte (default); chroma = classic "
+    ap.add_argument("--alpha-source",
+                    choices=["auto", "input", "model", "chroma"],
+                    default=None,
+                    help="where the alpha pass comes from: auto "
+                         "(default) = a still's non-opaque embedded "
+                         "alpha passes through, else the AI matte; "
+                         "input = embedded-alpha passthrough, no "
+                         "model (stills only -- video is refused); "
+                         "model = BiRefNet matte; chroma = classic "
                          "green/blue-screen key, no model")
+    ap.add_argument("--alpha-backend", choices=["birefnet", "chroma"],
+                    default=None,
+                    help="legacy alias: birefnet = --alpha-source "
+                         "model; chroma = --alpha-source chroma")
     ap.add_argument("--key-color", choices=["green", "blue"], default="green",
                     help="screen colour for --alpha-backend chroma")
     ap.add_argument("--key-similarity", type=float, default=0.25,
@@ -1013,6 +1390,14 @@ def main(argv=None):
                     choices=[0, 512, 1024])
     ap.add_argument("--depth-size", type=int, default=0,
                     choices=[0, 196, 256, 384, 518])
+    ap.add_argument("--depth-polarity",
+                    choices=["near-white", "near-black"],
+                    default="near-white",
+                    help="exported depth pass convention: near-white "
+                         "= 1 is near (default); near-black flips "
+                         "the exported depth pass only (0 is near) "
+                         "for hosts expecting that -- normal/AO/"
+                         "relight keep internal 1=near depth")
     ap.add_argument("--encode-preset", default="",
                     help="x264 preset (ultrafast..veryslow); "
                          "empty = speed profile")
@@ -1052,6 +1437,33 @@ def main(argv=None):
                          "replaces only AMVFX-managed outputs (default; "
                          "unrelated files untouched), fail refuses, "
                          "version writes to a _2/_3 sibling")
+    ap.add_argument("--keep-blinks", dest="keep_blinks",
+                    action="store_true", default=True,
+                    help="character-region hold guard (default): "
+                         "blink-sized motion concentrated in one "
+                         "region breaks a held frame even when the "
+                         "full-frame diff is under the profile "
+                         "threshold")
+    ap.add_argument("--no-keep-blinks", dest="keep_blinks",
+                    action="store_false",
+                    help="legacy full-frame-only hold detection "
+                         "(faster reuse, but a small blink in a "
+                         "wide shot can be frozen)")
+    ap.add_argument("--settings-in-output-name",
+                    action="store_true",
+                    help="opt-in: job folder carries the effective "
+                         "settings, e.g. "
+                         "clip_amvfx_balanced_a512_d384 (speed "
+                         "profile + alpha/depth sizes) instead of "
+                         "clip_amvfx; default off")
+    ap.add_argument("--temporal-deflicker", type=float,
+                    default=0.0, metavar="STRENGTH",
+                    help="opt-in temporal deflicker for depth/"
+                         "normal: EMA strength 0-0.9 (0 = off, "
+                         "the default; e.g. 0.5 halves each "
+                         "frame's jump toward the new estimate). "
+                         "Resets at scene cuts; held frames stay "
+                         "exact")
     ap.add_argument("--no-resume", action="store_true",
                     help="regenerate even if the output folder already "
                          "holds this exact completed job (default: "
@@ -1074,6 +1486,21 @@ def main(argv=None):
             or not 0 <= args.export_fps <= 240:
         ap.error("--export-fps must be a number in [0, 240] "
                  f"(0 = source fps), got {args.export_fps!r}")
+    if not math.isfinite(args.temporal_deflicker) \
+            or not 0 <= args.temporal_deflicker <= 0.9:
+        ap.error("--temporal-deflicker must be a number in "
+                 "[0, 0.9] (0 = off), got "
+                 f"{args.temporal_deflicker!r}")
+    # --alpha-source wins; an explicitly conflicting legacy
+    # --alpha-backend is refused instead of silently ignored.
+    if args.alpha_source and args.alpha_backend and (
+            (args.alpha_source == "model"
+             and args.alpha_backend == "chroma")
+            or (args.alpha_source == "chroma"
+                and args.alpha_backend == "birefnet")):
+        ap.error(f"--alpha-source {args.alpha_source} conflicts "
+                 f"with --alpha-backend {args.alpha_backend} -- "
+                 "drop one of the two flags")
     passes = [p.strip() for p in args.passes.split(",") if p.strip()] or None
     try:
         manifest = run(args.input, args.out, profile=args.profile, passes=passes,
@@ -1082,11 +1509,13 @@ def main(argv=None):
                        speed_profile=args.speed_profile,
                        alpha_size=args.alpha_size,
                        depth_size=args.depth_size,
+                       depth_polarity=args.depth_polarity,
                        encode_preset=args.encode_preset,
                        marigold_steps=args.marigold_steps,
                        normal_format=args.normal_format,
                        normal_backend=args.normal_backend,
-                       alpha_backend=args.alpha_backend,
+                       alpha_backend=args.alpha_backend or "birefnet",
+                       alpha_source=args.alpha_source or "auto",
                        key_color=args.key_color,
                        key_similarity=args.key_similarity,
                        key_smoothness=args.key_smoothness,
@@ -1100,6 +1529,12 @@ def main(argv=None):
                        video_codec=args.video_codec,
                        video_crf=args.video_crf,
                        export_fps=args.export_fps,
+                       keep_blinks=args.keep_blinks,
+                       settings_in_output_name=
+                       args.settings_in_output_name,
+                       temporal_deflicker=args.temporal_deflicker,
+                       onnx_provider=args.onnx_provider,
+                       onnx_fp16=args.onnx_fp16,
                        collision_policy=args.collision,
                        resume=not args.no_resume,
                        # Progress goes to stderr: stdout carries the

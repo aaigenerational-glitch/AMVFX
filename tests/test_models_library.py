@@ -208,6 +208,24 @@ def test_catalog_licence_truth_and_commercial_classes():
     assert "ao" in tatami["pass"]
     assert "texture" in tatami["notes"]
     assert "no metallic" in tatami["notes"]
+    # Alpha discovery 2026-12-19: BEN3's open checkpoint is the
+    # multi-hypothesis generator only (the fusion stage behind
+    # the headline numbers is proprietary) and its bundled
+    # DINOv3 encoder keeps it restricted, never plain MIT;
+    # PixelMatte is Apache-2.0 trimap matting (the ViTMatte
+    # refinement slot without the non-commercial data caveat)
+    # but two large subfolder checkpoints + a trimap input keep
+    # it unwired until benchmarked on a user clip.
+    ben3 = ml.catalog_entry("alpha-ben3")
+    assert ben3["repo"] == "PramaLLC/BEN3"
+    assert ben3["wired"] is False
+    assert ml.commercial_use(ben3) == "restricted"
+    assert "generator" in ben3["notes"]
+    pixel = ml.catalog_entry("alpha-pixelmatte")
+    assert pixel["repo"] == "WhiteYC/PixelMatte"
+    assert pixel["wired"] is False
+    assert ml.commercial_use(pixel) == "yes"
+    assert "trimap" in pixel["notes"]
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():
@@ -259,7 +277,18 @@ def test_commercial_use_never_reads_silence_or_research_only_as_yes():
     for licence in ("openrail++", "cc-by-sa-4.0", "CC BY-SA 4.0",
                     "nvidia-open-model-license",
                     "NVIDIA Open Model License",
-                    "Stability AI Community License"):
+                    "Stability AI Community License",
+                    # Alpha discovery 2026-12-19 spellings: the
+                    # DINOv3 License allows commercial use with
+                    # use bans + same-terms redistribution, so a
+                    # checkpoint bundling the encoder under an
+                    # MIT tag (BEN3, BiRefNet-V2) is restricted,
+                    # never plain "yes"; the LTX-2.x Community
+                    # License is free only under its revenue cap.
+                    "DINOv3 License", "dinov3-license",
+                    "MIT; DINOv3 License (bundled encoder)",
+                    "LTX-2.x Community License Agreement",
+                    "ltx-2.x-community-license"):
         assert ml.commercial_use({"license": licence}) == \
             "restricted", licence
     stable = ml.catalog_entry("normal-stablenormal")
@@ -272,8 +301,25 @@ def test_discover_reports_commercial_class(monkeypatch):
         {"id": "a/nc", "downloads": 3, "tags": ["license:cc-by-nc-4.0"]},
         {"id": "a/silent", "downloads": 2, "tags": []},
         {"id": "a/free", "downloads": 1, "tags": ["license:mit"]},
+        # House licences tag license:other; the real name rides
+        # in cardData.license_name and must not read "unknown".
+        {"id": "a/house", "downloads": 4, "tags": ["license:other"],
+         "cardData": {"license": "other",
+                      "license_name": "dinov3-license"}},
     ])
     by_repo = {r["repo"]: r for r in ml.discover("alpha")}
     assert by_repo["a/nc"]["commercial"] == "non-commercial"
     assert by_repo["a/silent"]["commercial"] == "unknown"
     assert by_repo["a/free"]["commercial"] == "yes"
+    assert by_repo["a/house"]["license"] == "dinov3-license"
+    assert by_repo["a/house"]["commercial"] == "restricted"
+
+
+def test_verify_repo_reads_house_licence_name(monkeypatch):
+    _fake_hf(monkeypatch, {
+        "siblings": [{"rfilename": "model.safetensors"}],
+        "cardData": {"license": "other",
+                     "license_name": "ltx-2.x-community-license"}})
+    info = ml.verify_repo("a/b")
+    assert info["license"] == "ltx-2.x-community-license"
+    assert ml.commercial_use(info) == "restricted"

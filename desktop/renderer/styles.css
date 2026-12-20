@@ -196,3 +196,34 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none}
 .player-time{color:var(--muted);font-variant-numeric:tabular-nums;
   font-size:13px;min-width:210px}
 .player-controls select{padding:7px}
+
+/* Windows High Contrast / forced-colors: the browser replaces author
+   colours and drops gradient background-images + shadows, so state
+   shown only by the accent gradient (active nav, .on toggles, pill,
+   progress fill, installer bar) vanished. Restate meaning-bearing
+   fills/edges in system colours (MDN forced-colors); decorative hero
+   particles/artwork hide instead of fighting the user's palette.
+   Accent swatches keep their real colours (forced-color-adjust:none)
+   -- picking a colour you cannot see is meaningless -- with a
+   Highlight ring marking the chosen one. */
+@media (forced-colors: active){
+  #nav-items button.active,.pill.on,button.primary{
+    background:Highlight;color:HighlightText;
+    forced-color-adjust:none}
+  [data-nav].on,[data-density].on,#theme-row button.on{
+    border-color:Highlight;box-shadow:none;
+    outline:2px solid Highlight;outline-offset:-2px}
+  .swatch{forced-color-adjust:none;border:1px solid ButtonText}
+  .swatch.on{box-shadow:none;outline:3px solid Highlight;
+    outline-offset:2px}
+  .card,.panel,.hero,.player{border:1px solid CanvasText}
+  .progress-bar,.bar{border:1px solid CanvasText;background:Canvas}
+  .progress-fill,.bar>div{background:Highlight;
+    forced-color-adjust:none}
+  .progress-fill::after{display:none}
+  #hero-canvas,.hero-art{display:none}
+  .light-handle{border:2px solid ButtonText;box-shadow:none}
+  button:focus-visible,input:focus-visible,select:focus-visible,
+  .swatch:focus-visible{outline:2px solid Highlight}
+  button:disabled{color:GrayText}
+}

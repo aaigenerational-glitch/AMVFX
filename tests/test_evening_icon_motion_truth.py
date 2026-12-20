@@ -159,7 +159,7 @@ def test_scriptui_relight_builds_on_the_comp_it_built():
 
 def test_scriptui_exr_import_joins_the_comp():
     jsx = _read("AE", "AMVFX_Panel.jsx")
-    assert "layers.push(exrItem);" in jsx
+    assert 'layers.push({item: exrItem, name: "exr"});' in jsx
     assert "if (!first) first = exrItem;" in jsx
 
 

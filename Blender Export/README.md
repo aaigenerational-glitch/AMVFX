@@ -29,8 +29,22 @@ the tracked source folder is the GitHub copy.
 
 1. Generate passes with AMVFX (`python -m amvfx shot.mp4 --out job/`).
 2. In the 3D Viewport sidebar (**N**) open the **AMVFX** tab.
-3. Point **AMVFX Job Folder** at the job folder, choose MP4 or PNG
-   sequences, hit **Build AMVFX Plate**.
+3. Point **AMVFX Job Folder** at the job folder. The **Job
+   Status** header shows the job, its present/missing passes and
+   fps before anything is built. Hit **Build Everything** for the
+   one-step setup (plate, camera, ground, five-light rig, both
+   practical lamps, plus the EXR compositor when the job carries
+   a multi-layer EXR; an EXR-only job builds the compositor
+   alone), or **Build AMVFX Plate** for just the plate. A job
+   with no loadable passes leaves the previous plate untouched —
+   passes load before the old `AMVFX_PBR` group is replaced. Import is manifest-exclusive: a sequence job loads
+   only its declared image format, a video job only its declared
+   per-pass movie files/container, and stale output from an earlier
+   export in another mode never substitutes (a declared-but-missing
+   pass is named in the result). The per-pass-movies toggle only
+   breaks ties for legacy jobs with no declared mode. Building
+   also sets the scene frame rate from the manifest's effective
+   fps and the frame range to the job's frames.
 
 You get a plane in the source's aspect ratio and an **AMVFX_PBR** node
 group (on the `AMVFX_Plate` material) with everything connected:
@@ -45,10 +59,15 @@ group (on the `AMVFX_Plate` material) with everything connected:
 | Normal    | **Normal Map** node → Principled **Normal**           |
 | Alpha     | Principled **Alpha** (material set to transparent blend) |
 | Depth     | **Displacement** node → material Displacement output  |
+| Relit     | group **Relit** output (finished relight; not re-lit through the Principled BSDF) |
 
-Sequences and per-pass MP4s auto-play in sync (`frame_duration` set from
-the manifest). **Add Multi-Layer EXR to Compositor** drops the job's EXR
-sequence into the compositor with every layer available as sockets.
+Sequences and per-pass movies auto-play in sync (`frame_duration` set
+from the manifest). The relit pass follows `relight_settings.json`
+(declared sequence format or movie container only). **Add Multi-Layer
+EXR to Compositor** drops the job's EXR sequence into the compositor
+with every layer available as sockets, wired to a Viewer (and a
+Composite output when the tree has none of your own); clicking again
+replaces the AMVFX EXR nodes instead of stacking orphans.
 
 ## Z-Depth displacement
 

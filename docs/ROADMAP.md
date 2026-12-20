@@ -147,6 +147,8 @@ same piece twice in a day):
 ## Priority tracks (John, 2026-12-10 23:16 ET) — WIP until finished
 
 **Core-QA loop WIP (2026-12-11):** Output Module redesign started v0.117.0 (exclusive sequence/video/EXR primary, container/codec matrix, desktop dynamic controls, relight reads video/jpg/tif jobs). v0.118.0: output-folder collision policy (overwrite-managed-only/fail/version) + player reads JPEG/TIFF/video jobs. v0.119.0: Anime Relight streaming single-frame previews + bounded-memory render, exclusive sequence/video relight output at manifest fps. v0.120.0: Stage & Looks read generated jobs (source/alpha/depth per frame, sequence or video; Looks previews/apply on a job frame). v0.121.0: Models truth (partial-download detection, repair/resume, safe remove, profile readiness). v0.122.0: Generate resume/cache (request fingerprint in manifest; identical verified-complete job reused, desktop skips model installs on a hit; partial/changed/pre-fingerprint jobs regenerate with reason). v0.123.0: AE Library/import manifest-driven for every output mode (mov/webm/mkv, jpg/tif, EXR, relit.mp4; manifest fps conform). GPU alpha/device truth v0.115.0, preflight+cancel v0.116.0. v0.124.0: Windows/long-filename output naming (sanitised hash-disambiguated default job folders in desktop + AE panels, explicit output-path validation in preflight/pipeline, version-suffix length fit, exact output preview before generate, manifest job_folder). v0.125.0: Generate settings persistence (Output Module/profile choices saved on change + generate, restored at startup; CRF 0 honoured, numeric fields validated before preflight, corrupt settings repaired with surfaced warnings + restored-settings note). v0.126.0: odd-dimension video encode (H.264/H.265 pad to even, x265 min 16px, ProRes/VP9 exact; preflight padding warning + manifest video_resolution; real ffmpeg error in encode-failure messages). v0.128.0: stage placement bounds. v0.129.0: decode normalisation (variable-resolution frames, implausible fps fallback, aspect-true scaling). v0.130.0: model cache truth (blobs/ incomplete detection, stale-partial cleanup, hub cache-dir resolution, honest Remove freed-bytes). v0.131.0: desktop job history/library (desktop generate records history like Gradio, output mode + resumed recorded, locked unique-tmp writes, malformed-field-proof recorder, Recent jobs panel with on-disk availability + Open in Relight, /api/history + clear). v0.127.0: relight sequence integrity (corrupt frames held in-slot + named warnings, pass-length mismatch warnings, natural frame order past 9999, integrity block in relight record, player survives corrupt manifest, shared frame-index validation). v0.132.0: relight settings range-clamping (extreme imported/API/CLI values no longer NaN/crash/wash out; adjustments reported in desktop status + CLI). v0.133.0: Stage & Looks settings truth (huge-int OverflowError + string/bool coercion fixed in Character Stage; stage and look clamps reported in desktop status + CLI, saved look format unchanged). v0.134.0: Generate input truth (frames normalised/validated -- uint8/uint16 scaled, NaN/bool/text frames refused naming the frame; alpha_quality string no longer counts as true in pipeline/desktop/fingerprint; huge-int key/export-fps values fail cleanly instead of OverflowError; export_fps capped 240 and marigold_steps 100 in pipeline/CLI like desktop). v0.135.0: image depth truth (shared still normaliser: float TIFF loads at value in Generate/Stage/Relight instead of near-black/refused, 16-bit precision preserved, int32 TIFF clean error, preflight input_depth + float-clip warning). v0.136.0: desktop engine request guard (per-launch session token from Electron shell via env + X-AMVFX-Token header, query token only on /file, Host/Origin anti-rebinding/CSRF checks on all routes, api_security in status). v0.137.0: desktop job conflict guard (engine refuses Generate vs model-cache changes/second Generate, same-folder relight/preview/generate, model-job races, and update-apply under any job; legacy sync routes register as jobs; running_jobs in status). v0.138.0: relight atomic publish (cancel/failure leaves previous render + settings byte-identical; encode to temp then replace; output_published/previous_output_replaced in record; atomic relight_settings.json). v0.139.0: Generate atomic publish (exports staged + completeness-verified before replacing previous job; failed primary encode / EXR-primary-without-OpenEXR are errors, not hollow manifests; output_published/previous_job_replaced in manifest). v0.140.0: Stage & Looks sequence publish (stage/look sequences staged + verified before replacing the previous sequence, stale frames removed, input/output overlap and extra-frame mismatches refused, single exports refuse to overwrite their inputs in CLI + desktop, save_png atomic everywhere). v0.141.0: model completeness truth (install checks/records the HF repo file list; missing expected files = partial naming them, split snapshots never combine, legacy installs unverified not false-complete, verified-complete pill). v0.142.0: relight reads multi-layer EXR jobs (EXR-primary jobs preview/relit via layer fallback per pass, sequence/video still win over companion, corrupt EXR frame held in-slot, one decode per frame shared by all passes, input_format in record). v0.143.0: CLI Stage & Looks accept generated job folders (sequence/video/EXR character + plate jobs, alpha/depth auto-picked, explicit alpha/depth may be jobs, single-frame job writes one PNG, corrupt job frame fails without publishing; look grades a job's source pass). v0.144.0: relight Output Module parity (PNG/JPEG/TIFF sequence, container/codec/CRF video with matrix validation before render, exclusive publish across relit containers, desktop+CLI+AE import) + relight CLI sys NameError on clamped settings fixed v0.145.0: Blender add-on job-format parity (manifest-driven PNG/JPEG/TIFF sequences + MP4/MOV/MKV/WebM per-pass movies in plate/camera/depth-stage builders, video-only jobs load regardless of toggle, EXR-only jobs get an honest re-export message instead of an empty plate claiming manifest passes, natural frame order past 9999, loaded-not-claimed pass reporting). v0.146.0: DaVinci Resolve importer job-format parity (manifest-driven PNG/JPEG/TIFF sequences + MP4/MOV/MKV/WebM per-pass movies + EXR primary/companion + relit from relight_settings.json, stale-format/traversal rejection, named missing passes, gap/empty-first-frame warnings, existing-bin reuse, no-project and partial-import reporting). v0.147.0: Gradio Anime Relight parity (one-frame-per-pass bounded preview + honest missing-source error; exclusive sequence PNG/JPEG/TIFF OR video MP4/MOV/MKV/WebM output controls, ZIP = exactly the published output + settings, job-summary note names real sequence format). v0.148.0: Gradio Generate parity (real per-frame progress instead of pinned 10%, exclusive sequence/video/EXR output controls, one-frame previews). v0.149.0: desktop Relight animation-loop duplicate-id fix (ping-pong reachable again) + slider value readouts, live status regions, icon-button labels. v0.150.0: Fusion/Nuke layout job-format parity (manifest-driven PNG/JPEG/TIFF sequences + MP4/MOV/MKV/WebM per-pass movies + EXR primary/companion + relit from relight_settings.json, stale-format/traversal rejection, layout_plan with named missing passes, gap/empty-frame warnings, real Nuke first/last). v0.151.0: desktop Relight job-load truth (stale overlay/old clip cleared on switch or failed/empty/EXR load, out-of-order loads + stale live-relight responses dropped, job_frames manifest-strict with kind/format/warning, load summary in status). v0.148.0: Gradio Generate parity (real per-frame progress fraction instead of pinned 10%, exclusive sequence/video/EXR Output Module controls + EXR companion with pre-run validation, one-frame previews for video/EXR jobs). v0.152.0: desktop Stage & Looks stale-result truth (input changes/errors clear stale composite/strip, race guards + busy buttons, look thumbnails apply to the preview snapshot image/frame, status names it). v0.154.0: desktop Models busy/stale-result truth (action buttons disable during model jobs incl. filter re-renders, discovery search race guard + busy/Enter, discovery cards flip to Installed and sync on catalog remove, results headed by query+count). v0.153.0: desktop Generate stale-result truth (empty/unsupported input clears previous clip + names accepted types, input change clears old job previews, snapshot + busy button, finished-after-change job goes to Recent jobs unpainted, stale video errors dropped, BMP previews). v0.155.0: desktop player/preflight truth (timecode carry fix, explicit per-clip fps with approximate-frame labelling, Generate preflight-on-pick with early errors + output preview + true-fps frame stepping, Space-on-button double-toggle fix, progress-bar hide race). v0.156.0: desktop settings-apply truth (applySettings no longer clobbers a typed Relight job folder on every save; Generate device/alpha-quality/collision/resume + Relight output module persisted/restored, legacy GPU profile migrates high-quality alpha on with warning, empty Relight CRF refused instead of lossless). v0.157.0: desktop Stage & Looks preview-file truth (digest-named look previews, stale preview pruning). v0.158.0: desktop Generate trim/max-width controls wired (still-trim named in preflight). v0.159.0: desktop Models remove-button truth (malformed data-name outside the tag fixed — confirm named "undefined"; confirm now names model/state/size, per-model accessible names on all model actions). v0.160.0: desktop Relight render/preview busy + stale-result truth (busy-disabled Render/Save/previews/thumbnails, job snapshot with stale result/thumbnails dropped, previous result+thumbnails cleared on job load, live-relight errors surfaced once per job). v0.161.0: sync API route parity (legacy /api/generate, /api/relight, /api/preset-previews, /api/update/apply run the same job implementation as the async API — Output Module/trim/collision/resume/preflight no longer silently ignored on the sync surface; progress_log in sync responses). v0.162.0: custom preset/look delete truth (confirm-by-name + error-guarded desktop delete, backend refuses no-op deletes, extension-toggle crash guard) + Delete custom look button in Stage & Looks (API supported it, desktop never exposed it). v0.163.0: custom preset/look overwrite truth (confirm-by-stored-name before Relight render/save, preset/look import and look save replace a kept item; API saved/replaced reporting; stored-name status lines).
+ v0.240.0: evening forced-colors/motion/icon truth (desktop+installer+CEP forced-colors restates gradient-only state in Highlight/HighlightText, swatches keep real colours with Highlight ring, decorative hero/bg hide; OS reduced-motion toggle re-applies live on desktop+CEP without clobbering unsaved Customize edits; updater generated-icon restore list gains apple-touch-icon.png). Evening bundle today EST (small fix + research, afternoon bundle landed within the hour). Research: MDN forced-colors + CSS Color Adjustment spec (system colours, gradient/shadow dropping), Adobe CEP icon types cross-checked.
+ v0.239.0: afternoon long-job truth (installer update-apply + desktop FFmpeg install as polled async jobs with real progress instead of synchronous routes the shell's 120s socket-inactivity timeout killed mid-download while work continued; installer reports check/apply state flips truthfully; ffmpeg-install job kind non-cancellable, conflicts generate/second-install/update/cleanup; shell apiTimeoutMs route-aware for remaining long sync routes). Afternoon bundle today EST. Research: Node http docs (request.setTimeout = socket inactivity), cross-checked v22/v24.
  v0.212.0: evening hero/Blender/packaging truth (hero particle canvas DPR-aware capped 2x + resolution-query resize on monitor-scale change + accent style-recalc cached; Linux Blender detection honours XDG_CONFIG_HOME, version parse anchored above scripts/addons so dotted usernames no longer misroute legacy installs; CEP/Blender zip builders exclude *.tmp/OS junk, write atomically, CEP build requires the manifest panel icons; desktop accent swatches aria-labelled). Evening bundle #4 today EST. Research: Blender manual directory layout (XDG + <ver> above scripts/) and MDN devicePixelRatio canvas guidance, cross-checked. Backlog: BLENDER_USER_RESOURCES replaces the user dir itself, so its Blender version is not in the path -- detection there needs a version source before it can choose extensions vs legacy.
  v0.211.0: desktop window/player/installer truth (window size/position/maximized persist in ~/.amvfx with off-screen recentre — Electron 33 has no built-in persistence; sequence playback deadline-based instead of tick-counted so 2x/4x keep time, scrub re-anchors; held Space/M/L/F no longer flip-flop via key repeat; installer elapsed-time ticker instead of stale status at a milestone percent). Afternoon bundle #3 today EST.
  v0.210.0: import/update/stage/relight truth (settings import no longer wipes preferences on presets-only/wrong file; UTF-16 settings/presets load instead of corrupt-defaults-then-destroy; bad extension manifest skipped not 500; partial update archive refused + absent non-core payload kept not deleted; Character Stage premultiplied resize kills dark fringe, depth stays straight; specular F0 linear-consistent derived vs supplied; non-executable ffmpeg refused + honest encode error). Anchor bundle #2 today EST.
@@ -253,7 +255,118 @@ Evaluation rule for the pool: license first (weights must allow the
 use), then VRAM/CPU reality on a normal creator machine, then whether
 it fits the passes workflow - in that order.
 
+## Research queue status (2026-12-19 loop, closed out at v0.238.0)
+
+The 20-item prioritised queue in `docs/RESEARCH_2026-12-19.md`
+(EZFrames / Laminar / aescripts / Beeble clean-room research) is
+**done, items 1-20**, shipped across v0.220.0-v0.238.0 on top of
+the v0.219.0 AE-sync fix. Per item:
+
+1. Settings-truth audit + effective-settings manifest — DONE
+   v0.220.0 (alpha checkbox sync, live Will-run line, preflight
+   `effective_settings` + `ignored_overrides`).
+2. Benchmark harness — DONE v0.222.0 (fixed synthetic clip,
+   per-stage sec/fps, markdown/JSON; provider + precision added
+   v0.238.0; cached weights only, never downloads).
+3. System Check panel — DONE v0.229.0 (truthful ONNX/torch/GPU
+   rows, per-pass models, per-profile verdicts, CEP button).
+4. Suggest Settings — DONE v0.223.0 (structured suggestion +
+   Apply, never auto-applies) and v0.238.0 (sampling inside the
+   trim range, checked seeks, disjoint windows). Pass-set
+   suggestion was not built; the suggestion is speed profile +
+   hold ratio only.
+5. Held-frame report + keep-blinks — DONE v0.221.0
+   (`hold_report` in manifest/desktop/history) and v0.232.0
+   (keep-blinks default on, desktop/CLI/Suggest/benchmark).
+6. Character-region motion counting for holds — DONE v0.232.0
+   (32px grid + half-offset worst-cell guard, so blink-sized
+   concentrated motion breaks a hold).
+7. Hard-cut detection pre-pass — DONE v0.228.0 (scene cuts at
+   0.30 mean-abs-diff in the manifest, alpha temporal smoothing
+   resets at exactly those frames; deflicker reset v0.235.0).
+8. Depth white-near/far toggle + 16-bit EXR depth — DONE
+   v0.221.0 (`depth_polarity`, exported pass only, internal
+   depth unchanged) on the existing multi-layer EXR output
+   (HALF/16-bit float channels in `amvfx/io_utils.py`).
+9. Alpha passthrough — DONE v0.223.0 (`alpha_source`
+   auto/input/model/chroma; embedded matte passes through
+   exactly, no alpha model run).
+10. Pass-monitor contact sheet — DONE v0.228.0
+    (`contact_sheet.png` at publish, missing/empty/invalid
+    passes named, desktop + CEP display).
+11. Revert-after-restart + batch queue in AE — DONE v0.234.0
+    (CEP batch queue with per-job snapshots; relight revert
+    snapshots, newest 10, revert-again redoes).
+12. Split/Rejoin Scenes — DONE v0.235.0 (CEP + ScriptUI, one
+    comp per shot from manifest `scene_cuts`, master rejoin).
+13. Relight rig auto-build + read AE comp lights — DONE
+    v0.236.0 (CEP + ScriptUI; pure conversion helpers in
+    `amvfx/relight.py`, round-trip tested).
+14. Settings in output names + remembered panel settings —
+    DONE v0.227.0 (CEP remembered settings, versioned
+    sanitized schema) and v0.233.0 (opt-in
+    `settings_in_output_name`).
+15. Workspace cleanup with cache size — DONE v0.222.0
+    (read-only workspace report) and v0.233.0 (confirmed
+    cleanup, dry-run by default, explicit confirm required).
+16. Opt-in diagnostics export, no footage — DONE v0.231.0
+    (CLI/API/desktop; basenames only, secrets dropped).
+17. Model licence manifest + NC-weight check — DONE v0.231.0
+    (`docs/MODEL_LICENCES.md` + `models_licences.json`
+    generated from the catalog; stale/wired-NC/unknown/
+    unacknowledged-restricted fails tests).
+18. DirectML FP16 — DONE v0.238.0 as provider/precision truth,
+    not a speed claim (provider preference
+    auto/cuda/directml/coreml/cpu honoured with fallback
+    named; opt-in FP16 with FP32 retry named; no speedup
+    claimed without a benchmark on the user's machine).
+19. Temporal deflicker — DONE v0.235.0 (opt-in EMA 0-0.9,
+    default off; depth + Marigold normals, resets at scene
+    cuts, held frames exact).
+20. One-step Blender/Resolve import — DONE v0.237.0 (Blender
+    Build Everything + Job Status header; Resolve opt-in
+    timeline stack, default bin import unchanged).
+
+Supporting truth bundles in the same run: v0.224.0 Blender
+manifest-exclusive import, v0.225.0 AE render-queue safety,
+v0.226.0 Resolve import truth + CLI `--version`, v0.230.0 AE
+import truth + relight-controls honesty. Final verification
+and the stale-test-pin fixes are recorded in Done below; no
+version bump was needed for the closeout (test pins + docs
+only, no product code change), so the loop ends at v0.238.0.
+Still owed, unchanged: John's on-machine retest (GPU alpha /
+Fastest / AE panel / Blender / Resolve), and a GitHub push of
+the queued versions only on his approval for that exact range.
+
 ## Done
+
+- **2026-12-19 (v0.238.0, final loop closeout — verification +
+  research-queue status; no version bump)** - The 20-item
+  research queue is closed out above (items 1-20 done across
+  v0.220.0-v0.238.0, with the two honest caveats: no pass-set
+  suggestion in #4, no FP16 speedup claimed in #18). Final
+  verification: full pytest first run 1826 passed / 9 failed,
+  all 9 stale test pins, no product bug (Blender bl_info
+  already (0, 238, 0) while three tests still asserted
+  (0, 237, 0); v0.229.0/v0.230.0/v0.231.0 version tests never
+  re-pinned; CEP manifest check renamed `out` -> `job.out` in
+  the v0.234.0 batch queue; ScriptUI EXR layer push changed
+  shape in v0.230.0) — pins updated to the current truth,
+  9/9 re-run green, full suite re-run **1835 passed**
+  (test_blender_addon excluded, bpy absent). `node --check`
+  clean on all 7 tracked JS/JSX files (JSX via .js copies)
+  plus the installer.html inline script. App import OK with
+  sanitized no_proxy. No product code changed in the closeout
+  (test pins + docs only), so no v0.239.0 bump; the loop ends
+  at v0.238.0. Union push manifest prepared locally from
+  0e2b782 (v0.216.0) to HEAD, text files only, marketplace/
+  and .github/workflows/ excluded — NOT pushed; GitHub push
+  still needs John's approval for the exact queued range, and
+  his on-machine GPU/AE/Blender/Resolve retest is still owed.
+
+- **2026-12-19 (v0.218.0, anchor bundle — installer/resume/desktop/AE truth; bundle #2 today EST)** - Core-first audit (pipeline/CLI/Gradio, host integrations, desktop/installer/updater) + research (PyInstaller docs: --add-data DEST is a destination directory, "." for top-level files — cross-checked 2 doc versions; Blender manifest blender_version_max is exclusive, AMVFX declares none, permissions match actual file-only access; Resolve Folder.GetSubFolderList vs MediaStorage variant confirmed; AE app.effects matchName stable/localized displayName confirmed). Shipped: (1) installer build payload files dest "." (frozen bundle had app.py/app.py, VERSION/VERSION — offline installs broken), missing payload item fails build; strong install marker (version-like VERSION + amvfx/__init__.py + app.py) so a lone app.py no longer bypasses the non-install refusal; payload ancestor/descendant targets refused; core payload preflight (typed) before touching target; backup-dir swap with rollback; updater CORE check type-aware. (2) Resume fingerprint records hold_threshold (quality exact-only vs balanced tolerance resumed as identical); pass movies decode-probed (decodable/dims/frame count) before resume hit. (3) Desktop api() settles on res error/aborted (engine death mid-body hung job polling + poisoned settings-save chain). (4) Corrupt custom_presets/custom_looks named in status warnings + .bak before next save. (5) AE ScriptUI macOS tilde defaults expand (quoted ~/ never expands in sh), typed ~/ paths expand, empty-Source Import/Relight alerts instead of throwing; CEP light drag relative (rim/back 180 no longer snap to front, back-half azimuths reachable). (6) Resolve + host_layout partial/invalid relight_settings.json treated as legacy scan, relit no longer silently dropped. Checks: pytest 1594 passed (test_blender_addon excluded, bpy absent; changelog-version test re-run green after entry landed), app import OK (sanitized no_proxy), node --check desktop/main.js + CEP main.js + ScriptUI panel (syntax only, not run in AE), installer --dry-run OK. Push: GitHub still v0.208.0; approval covered v0.208.0 only, so v0.209.0-v0.218.0 queue locally in one union manifest awaiting John's tap. Next anchor candidates from audit: Blender add-on manifest-exclusive import (stale-mode substitution, the last host), AE selected-clip render-queue hazards, preflight speed validation, EXR companion manifest files truth.
+
+- **2026-12-19 (v0.217.0, morning model-discovery bundle — alpha; bundle #1 today EST)** - BEN3 (`PramaLLC/BEN3`, multi-hypothesis image+video background removal) and PixelMatte (`WhiteYC/PixelMatte`, Apache-2.0 trimap matting, one pixel-space DiT pass) catalogued unwired: BEN3's open checkpoint is the generator only (proprietary fusion stage behind the headline numbers not included, so those numbers do not describe it) and its bundled DINOv3 encoder makes it restricted, not plain MIT; PixelMatte is the ViTMatte refinement slot without the non-commercial training-data caveat, but two large subfolder checkpoints (HiDream-8B 2048px / PRX-7B 1024px) + authors' package + synthesised trimap keep it unwired until a user-clip benchmark vs BiRefNet HR-matting. Licence classifier: DINOv3 License and LTX-2.x Community License ($10M revenue cap) now restricted instead of yes/unknown; HF house licences (`license: other` + `license_name`) now surface the real name in discovery + verify_repo instead of unknown. Recorded in MODELS.md, not listed: BiRefNet-V2 (benchmark checkpoints only, no general/matting weights, author points at v1), LTX-2.5 Alpha Gen (gated LoRA on gated 22B base, revenue-capped, H100-class), MultiMatte (Apache tag on merged SAM 3 weights cannot override base terms). Checks: pytest 1577 passed (test_blender_addon excluded, bpy absent), app import OK (sanitized no_proxy). Push: GitHub still v0.208.0; approval covered v0.208.0 only, so v0.209.0-v0.217.0 queue locally in one union manifest awaiting John's tap. Next wiring evidence: BEN3 open checkpoint vs BiRefNet/BEN2 and PixelMatte trimap refinement vs BiRefNet HR-matting on a user clip.
 
 - **2026-12-18 (v0.216.0, evening bundle — AE import/icon truth; bundle #4 today EST)** - CEP host + ScriptUI panel import is manifest-exclusive (sequence = declared format only, video = declared file only with traversal names refused, EXR = exr/ layers only; stale other-mode output never substitutes, filesystem scan legacy/no-manifest only), only declared passes imported, missing declared passes named in the OK/status payload (EXR-primary/companion absence too). Relit import follows relight_settings.json declared mode/container in both panels, missing declared output named, sequence conforms at the record fps; ScriptUI relit status names the movie instead of "0 frame(s)". CEP client page gains favicon (existing IconDark.png) + theme-color. Research: Adobe ImportOptions sequence docs (developer.adobe.com) cross-checked with the scripting-guide mirror; internal host_layout.py is the declared-format reference. Push: GitHub still v0.208.0; approval covered v0.208.0 only, so v0.209.0-v0.216.0 queue locally in one union manifest awaiting John's tap. Real-AE import still unverified on John's machine.
 

@@ -17,6 +17,12 @@ Endpoints:
   POST /api/extension/toggle  {id, enabled}
   GET  /api/update/check      manual update check (+ model changes)
   POST /api/update/apply      apply update, preserving user data
+  GET  /api/system-check      readiness rows (+ workspace report)
+  GET  /api/workspace-report  read-only cache/orphan/history report
+  POST /api/workspace-cleanup dry-run by default; {confirm:true}
+                              deletes only stale incomplete
+                              downloads + old staging orphans
+  POST /api/benchmark         fixed-clip lite benchmark (no downloads)
 """
 import argparse
 import hashlib
@@ -125,6 +131,11 @@ _NON_CANCELLABLE_REASON = {
     "prune-model-incomplete": "cleaning up a partial download is "
                               "short and must finish so the cache "
                               "is never half-deleted",
+    "workspace-cleanup": "workspace cleanup is short and must "
+                         "finish so nothing is half-deleted",
+    "ffmpeg-install": "an FFmpeg install already downloading via "
+                      "pip must finish so the environment is never "
+                      "left half-installed",
 }
 _CANCELLED_STAGE = {
     "generate": "Cancelled — stopped at a frame checkpoint; "
@@ -186,7 +197,7 @@ def _refuse_same_file(out, inputs, what):
 # so conflicts are refused here with a plain reason.
 JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
              "install-model", "prune-model-incomplete", "remove-model",
-             "install-profile"}
+             "install-profile", "workspace-cleanup", "ffmpeg-install"}
 _MODEL_KINDS = {"install-model", "prune-model-incomplete",
                 "remove-model", "install-profile"}
 _DIR_KINDS = {"generate", "preset-previews", "relight"}
@@ -203,6 +214,24 @@ def _job_target(kind, body):
         if not out and isinstance(body.get("input"), str) \
                 and body["input"]:
             out = _default_out(body["input"])
+        if body.get("settings_in_output_name") is True and out:
+            # The conflict target is the suffixed folder Generate
+            # will write, not the unsuffixed name the caller sent.
+            # Best-effort: invalid speed fields are refused by the
+            # job itself; registration must not crash on them.
+            try:
+                from . import naming, speed as _speed
+                eff = _speed.resolve(
+                    body.get("speed_profile") or "balanced",
+                    alpha_quality=body.get("alpha_quality")
+                    if isinstance(body.get("alpha_quality"), bool)
+                    else None,
+                    alpha_size=body.get("alpha_size") or 0,
+                    depth_size=body.get("depth_size") or 0)
+                out = naming.apply_settings_suffix(
+                    out, naming.settings_suffix(eff))
+            except Exception:
+                pass
         return _norm_path(out)
     if kind in ("preset-previews", "relight"):
         return _norm_path(body.get("job_dir"))
@@ -248,6 +277,20 @@ def _job_conflict(kind, target, other):
         return None
     if "update-apply" in (kind, other_kind):
         return "an update replaces the app code in place"
+    if "workspace-cleanup" in (kind, other_kind):
+        # Cleanup deletes staging orphans + stale partials: a
+        # running generate/model job could be writing exactly
+        # those, and a job starting mid-cleanup could recreate
+        # them under the deleter. Conflicts with everything.
+        return ("workspace cleanup deletes stale partials/staging "
+                "the other job may be writing")
+    if "ffmpeg-install" in (kind, other_kind) and (
+            kind == other_kind or "generate" in (kind, other_kind)):
+        # pip installing imageio-ffmpeg into the environment a
+        # Generate is encoding from (or a second install racing the
+        # same pip) can swap the binary mid-encode.
+        return ("FFmpeg is being installed into the environment "
+                "the other job runs from")
     if kind in _MODEL_KINDS and other_kind in _MODEL_KINDS:
         return "both jobs change the local model cache"
     if "generate" in (kind, other_kind) and (
@@ -577,7 +620,71 @@ def _alpha_quality(body, profile):
     return value
 
 
-def _persist_generate_settings(profile, requested_mode, om, nums, body=None):
+def _onnx_provider(body):
+    """Strict ONNX provider preference (absent = auto)."""
+    from . import devices
+    return devices.validate_provider_preference(
+        (body or {}).get("onnx_provider"))
+
+
+def _onnx_fp16(body):
+    """Strict onnx_fp16 from a request body (absent = off).
+
+    A truthy string must never switch precision or persist the lie
+    into settings / the resume fingerprint."""
+    value = (body or {}).get("onnx_fp16", False)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"onnx_fp16 must be true or false, got {value!r}")
+    return value
+
+
+def _alpha_source(body):
+    """Strict alpha_source from a request body (absent = auto)."""
+    from .pipeline import validate_alpha_source
+    return validate_alpha_source((body or {}).get("alpha_source"))
+
+
+def _keep_blinks(body):
+    """Strict keep_blinks from a request body (absent = on).
+
+    The safe default is on; bool("false") switching the region
+    guard ON while the UI said off -- or a truthy string keeping
+    it on after the user unticked it -- would persist a lie into
+    settings and the resume fingerprint. Anything present must
+    be a real boolean."""
+    value = (body or {}).get("keep_blinks", True)
+    if not isinstance(value, bool):
+        raise ValueError("keep_blinks must be true or false, "
+                         f"got {value!r}")
+    return value
+
+
+def _settings_in_output_name(body):
+    """Strict settings_in_output_name from a request body
+    (absent = off, the default). A truthy string must never
+    silently rename the job folder or persist the lie."""
+    value = (body or {}).get("settings_in_output_name", False)
+    if not isinstance(value, bool):
+        raise ValueError(
+            "settings_in_output_name must be true or false, "
+            f"got {value!r}")
+    return value
+
+
+def _depth_polarity(body):
+    """Strict depth_polarity from a request body (absent = default)."""
+    from .pipeline import validate_depth_polarity
+    return validate_depth_polarity((body or {}).get("depth_polarity"))
+
+
+def _persist_generate_settings(profile, requested_mode, om, nums,
+                               body=None, device=None,
+                               alpha_quality=None,
+                               collision_policy=None, resume=None,
+                               keep_blinks=None,
+                               settings_in_output_name=None,
+                               onnx_provider=None, onnx_fp16=None):
     """Save the Generate choices so a restart restores them.
 
     settings.py has carried output_mode/container/codec/crf/fps
@@ -586,10 +693,21 @@ def _persist_generate_settings(profile, requested_mode, om, nums, body=None):
     launch silently reset to sequence/PNG/MP4/H.264/CRF18.
     ``requested_mode`` (not om["mode"]) is stored: a still image
     forces sequence for that job only and must not overwrite the
-    user's standing video preference.
+    user's standing video preference. Likewise ``profile`` is the
+    profile the user asked for, not the lite->gpu coercion a
+    GPU-only pass forced for one job.
+
+    Called only after validation + preflight accept the job
+    (v0.229.0): a failed job used to rewrite the standing defaults
+    before it was refused. device/alpha_quality/collision/resume
+    are part of the accepted choices now -- they were restored by
+    the renderer but never written here, so a generate-only change
+    to them silently reverted on restart. None = not part of this
+    request, leave the standing value alone; anything present is
+    validated strictly before it is stored.
     """
     from . import settings as user_settings
-    return user_settings.update_settings({
+    patch = {
         "profile": profile,
         "output_mode": requested_mode,
         "exr_companion": om["exr_companion"],
@@ -607,9 +725,53 @@ def _persist_generate_settings(profile, requested_mode, om, nums, body=None):
                          or "balanced",
         "alpha_size": nums.get("alpha_size", 0),
         "depth_size": nums.get("depth_size", 0),
+        "depth_polarity": _depth_polarity(body),
+        "alpha_source": _alpha_source(body),
         "marigold_steps": nums.get("marigold_steps", 0),
         "encode_preset": (body or {}).get("encode_preset") or "",
-    })
+    }
+    if device is not None:
+        from . import devices
+        patch["device"] = devices.validate_device(device)
+    if alpha_quality is not None:
+        if not isinstance(alpha_quality, bool):
+            raise ValueError(
+                "alpha_quality must be true or false, "
+                f"got {alpha_quality!r}")
+        patch["alpha_quality"] = alpha_quality
+    if collision_policy is not None:
+        from . import output_module
+        patch["collision_policy"] = \
+            output_module.validate_collision_policy(collision_policy)
+    if resume is not None:
+        if not isinstance(resume, bool):
+            raise ValueError(
+                f"resume must be true or false, got {resume!r}")
+        patch["resume"] = resume
+    if keep_blinks is not None:
+        if not isinstance(keep_blinks, bool):
+            raise ValueError(
+                f"keep_blinks must be true or false, "
+                f"got {keep_blinks!r}")
+        patch["keep_blinks"] = keep_blinks
+    if onnx_provider is not None:
+        from . import devices
+        patch["onnx_provider"] = \
+            devices.validate_provider_preference(onnx_provider)
+    if onnx_fp16 is not None:
+        if not isinstance(onnx_fp16, bool):
+            raise ValueError(
+                f"onnx_fp16 must be true or false, "
+                f"got {onnx_fp16!r}")
+        patch["onnx_fp16"] = onnx_fp16
+    if settings_in_output_name is not None:
+        if not isinstance(settings_in_output_name, bool):
+            raise ValueError(
+                "settings_in_output_name must be true or false, "
+                f"got {settings_in_output_name!r}")
+        patch["settings_in_output_name"] = \
+            settings_in_output_name
+    return user_settings.update_settings(patch)
 
 
 def _record_generate_history(src, profile, manifest, out):
@@ -629,7 +791,14 @@ def _record_generate_history(src, profile, manifest, out):
             src, profile, manifest.get("passes") or [], out,
             manifest.get("frames"), manifest.get("resolution"),
             output_mode=exports.get("output_mode") or "",
-            resumed=bool(manifest.get("resumed")))
+            resumed=bool(manifest.get("resumed")),
+            hold_report=manifest.get("hold_report"),
+            depth_convention=manifest.get("depth_convention") or "",
+            scene_cuts=manifest.get("scene_cuts"),
+            contact_sheet=((manifest.get("contact_sheet") or {})
+                           .get("path") or "")
+            if isinstance(manifest.get("contact_sheet"), dict)
+            else "")
     except Exception:
         entry = None
     try:
@@ -664,6 +833,29 @@ def _history_payload():
     return {"history": history.annotate_history(history.load_history())}
 
 
+def _install_ffmpeg(progress):
+    """Install/repair FFmpeg once, shared by the async job and the
+    legacy sync route. The pip download can run minutes (its own
+    timeout is 600s) -- far past the Electron shell's 120s socket
+    inactivity timeout on a synchronous request, which reported
+    "engine timed out" while the install kept running and a retry
+    then hit "already running". The desktop therefore starts this
+    as a polled job; the sync route stays for API clients."""
+    from . import ffmpeg_tools
+    if not _FFMPEG_INSTALL_LOCK.acquire(blocking=False):
+        raise RuntimeError(
+            "an FFmpeg install is already running -- wait for it "
+            "to finish")
+    try:
+        progress("Checking for FFmpeg…", 0.1)
+        path_found = ffmpeg_tools.ensure_ffmpeg(
+            progress=lambda m: progress(m, 0.5), app_dir=APP_DIR)
+    finally:
+        _FFMPEG_INSTALL_LOCK.release()
+    return {"installed": True, "path": path_found,
+            **ffmpeg_tools.ffmpeg_status(APP_DIR)}
+
+
 def _run_job(kind, body, progress, cancel_event=None):
     from . import relight, settings as user_settings, updater
     if kind == "generate":
@@ -671,31 +863,56 @@ def _run_job(kind, body, progress, cancel_event=None):
         from .pipeline import run, validate_request, _check_cancel
         src = body["input"]
         out = body.get("out") or _default_out(src)
-        profile = body.get("profile", "lite")
+        # The profile the user asked for is their standing
+        # preference; a lite->gpu coercion for GPU-only passes is
+        # this job only and must not be persisted over it.
+        requested_profile = body.get("profile", "lite")
+        profile = requested_profile
         # Preflight FIRST: before v0.116.0 a missing/undecodable input
         # or unwritable output was discovered only after profile models
-        # had been installed/downloaded.
+        # had been installed/downloaded. Settings persist only after
+        # validation + preflight accept the job (v0.229.0): a refused
+        # job used to rewrite the standing defaults on its way out.
         progress("Preflight: checking input, output, device, deps…", 0.01)
         profile, _note = _cohere_profile(profile, body.get("passes"))
         if _note:
             progress(_note, 0.012)
+        from . import devices as devices_mod
+        device = devices_mod.validate_device(
+            body.get("device", "auto"))
+        onnx_provider = _onnx_provider(body)
+        onnx_fp16 = _onnx_fp16(body)
         chosen = validate_request(
-            profile, body.get("passes"),
-            device=body.get("device", "auto"))
+            profile, body.get("passes"), device=device,
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
         # Output Module validated before preflight/model installs: an
         # invalid container/codec pair or video mode on a still must
         # fail in seconds, not after downloads + generation.
+        # exr_companion is strict: bool("false") used to switch the
+        # EXR companion ON and persist the lie.
+        exr_companion = body.get("exr_companion", False)
+        if not isinstance(exr_companion, bool):
+            raise ValueError(
+                "exr_companion must be true or false, "
+                f"got {exr_companion!r}")
         from . import output_module
         om = output_module.resolve(
             src, output_mode=body.get("output_mode") or "sequence",
-            exr_companion=bool(body.get("exr_companion")),
+            exr_companion=exr_companion,
             image_format=body.get("image_format", "png"),
             video_container=body.get("video_container", "mp4"),
             video_codec=body.get("video_codec", "h264"))
         nums = _generate_numbers(body)
-        saved_settings = _persist_generate_settings(
-            profile, body.get("output_mode") or "sequence", om, nums,
-            body)
+        depth_polarity = _depth_polarity(body)
+        alpha_source = _alpha_source(body)
+        keep_blinks = _keep_blinks(body)
+        settings_in_output_name = _settings_in_output_name(body)
+        # Effective source against the actual input (auto on an
+        # RGBA still = passthrough, no alpha model to install;
+        # input on video refuses here with the fix named).
+        from .pipeline import resolve_alpha_source_for_input
+        alpha_effective, _alpha_info = \
+            resolve_alpha_source_for_input(src, alpha_source)
         progress(output_module.summary(om, chosen), 0.015)
         # Collision policy before preflight/model installs: 'fail'
         # refuses an existing job folder and 'version' picks its _2
@@ -704,11 +921,35 @@ def _run_job(kind, body, progress, cancel_event=None):
         from .pipeline import ALL_PASSES
         collision_policy = output_module.validate_collision_policy(
             body.get("collision_policy") or "overwrite")
+        # alpha_quality resolved BEFORE preflight so its effective
+        # settings + time estimate describe the job that will run
+        # (it used to be read only after preflight, which therefore
+        # estimated a forced-1024 alpha at the profile's 512).
+        alpha_quality = _alpha_quality(body, profile)
+        # Opt-in settings suffix BEFORE the collision policy, so
+        # fail/version/resume/preflight all see the suffixed
+        # folder that will actually be written (version then picks
+        # <suffixed>_2, never a suffix stacked after _2).
+        from . import naming as _naming, speed as _speed_early
+        eff_early = _speed_early.resolve(
+            body.get("speed_profile") or "balanced",
+            alpha_quality=alpha_quality,
+            alpha_size=nums["alpha_size"],
+            depth_size=nums["depth_size"],
+            marigold_steps=nums["marigold_steps"],
+            encode_preset=body.get("encode_preset") or "",
+            keep_blinks=keep_blinks)
+        settings_suffix = (
+            _naming.settings_suffix(eff_early)
+            if settings_in_output_name else "")
+        if settings_suffix:
+            out = _naming.apply_settings_suffix(out,
+                                                settings_suffix)
         out = output_module.resolve_output_dir(
             out, collision_policy, ALL_PASSES)
         report = preflight.check_generate(
             src, out, profile=profile, passes=chosen,
-            device=body.get("device", "auto"),
+            device=device,
             export_video=om["mode"] == "video",
             export_exr=om["mode"] == "exr" or om["exr_companion"],
             start_frame=nums["start_frame"],
@@ -719,16 +960,16 @@ def _run_job(kind, body, progress, cancel_event=None):
             speed_profile=body.get("speed_profile") or "balanced",
             alpha_size=nums["alpha_size"],
             depth_size=nums["depth_size"],
-            marigold_steps=nums["marigold_steps"])
+            marigold_steps=nums["marigold_steps"],
+            alpha_quality=alpha_quality,
+            encode_preset=body.get("encode_preset") or "",
+            alpha_source=alpha_source, keep_blinks=keep_blinks,
+            settings_in_output_name=settings_in_output_name,
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
         if not report["ok"]:
             raise RuntimeError("preflight failed: "
                                + "; ".join(report["errors"]))
         progress(preflight.summary_line(report), 0.03)
-        # The gpu profile installs the 1024 alpha model; before
-        # v0.115.0 desktop generate never passed alpha_quality, so it
-        # was downloaded but never used. Default it on for gpu, let
-        # the UI override explicitly either way.
-        alpha_quality = _alpha_quality(body, profile)
         from . import speed as speed_mod
         eff_speed = speed_mod.resolve(
             body.get("speed_profile") or "balanced",
@@ -736,7 +977,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             alpha_size=nums["alpha_size"],
             depth_size=nums["depth_size"],
             marigold_steps=nums["marigold_steps"],
-            encode_preset=body.get("encode_preset") or "")
+            encode_preset=body.get("encode_preset") or "",
+            keep_blinks=keep_blinks)
         # Resume hit => no model installs either: re-checking/downloading
         # models for a job that will not run was pure waste (and could
         # fail an otherwise-complete job on a network hiccup).
@@ -744,6 +986,19 @@ def _run_job(kind, body, progress, cancel_event=None):
         if not isinstance(resume, bool):
             raise ValueError(f"resume must be true or false, "
                              f"got {resume!r}")
+        # Accepted: every field validated and preflight passed, so
+        # now -- and only now -- these choices become the standing
+        # defaults. The requested (uncoerced) profile is stored;
+        # device/alpha_quality/collision/resume ride along.
+        _check_cancel(cancel_event, "settings persist")
+        saved_settings = _persist_generate_settings(
+            requested_profile,
+            body.get("output_mode") or "sequence", om, nums, body,
+            device=device, alpha_quality=alpha_quality,
+            collision_policy=collision_policy, resume=resume,
+            keep_blinks=keep_blinks,
+            settings_in_output_name=settings_in_output_name,
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
         resumed = False
         if resume and collision_policy == "overwrite":
             from .pipeline import check_resume, request_fingerprint
@@ -752,7 +1007,9 @@ def _run_job(kind, body, progress, cancel_event=None):
                 alpha_quality=eff_speed["alpha_quality"],
                 marigold_steps=eff_speed["marigold_steps"],
                 normal_format="opengl", normal_backend="auto",
-                alpha_backend="birefnet", key_color="green",
+                alpha_backend="birefnet", alpha_source=alpha_source,
+                alpha_source_effective=alpha_effective,
+                key_color="green",
                 key_similarity=0.25, key_smoothness=0.15,
                 max_frames=nums["max_frames"],
                 max_width=nums["max_width"],
@@ -765,8 +1022,13 @@ def _run_job(kind, body, progress, cancel_event=None):
                 video_codec=om["video_codec"],
                 video_crf=nums["video_crf"],
                 export_fps=nums["export_fps"],
-                device=body.get("device", "auto"),
-                speed_settings=eff_speed)
+                device=device,
+                speed_settings=eff_speed,
+                depth_polarity=depth_polarity,
+                settings_in_output_name=settings_in_output_name,
+                settings_suffix=settings_suffix,
+                onnx_provider=onnx_provider,
+                onnx_fp16=onnx_fp16)
             cached, reason = check_resume(out, fingerprint)
             resumed = cached is not None
             if resumed:
@@ -775,9 +1037,15 @@ def _run_job(kind, body, progress, cancel_event=None):
         _check_cancel(cancel_event, "model check")
         if not resumed:
             progress("Checking models for this profile…", 0.02)
+            # Passthrough/chroma alpha needs no alpha model:
+            # installing BiRefNet for it would be pure waste (and
+            # a network failure could block a job that never
+            # runs the model).
+            model_passes = chosen if alpha_effective == "model" \
+                else [p for p in chosen if p != "alpha"]
             models_library.ensure_profile_ready(
                 profile, progress=progress,
-                cancel_event=cancel_event, passes=chosen,
+                cancel_event=cancel_event, passes=model_passes,
                 alpha_quality=eff_speed["alpha_quality"])
         _check_cancel(cancel_event, "generate start")
         manifest = run(src, out, profile=profile,
@@ -787,9 +1055,11 @@ def _run_job(kind, body, progress, cancel_event=None):
                        or "balanced",
                        alpha_size=nums["alpha_size"],
                        depth_size=nums["depth_size"],
+                       depth_polarity=depth_polarity,
+                       alpha_source=alpha_source,
                        marigold_steps=nums["marigold_steps"],
                        encode_preset=body.get("encode_preset") or "",
-                       device=body.get("device", "auto"),
+                       device=device,
                        max_frames=nums["max_frames"],
                        max_width=nums["max_width"],
                        start_frame=nums["start_frame"],
@@ -804,7 +1074,11 @@ def _run_job(kind, body, progress, cancel_event=None):
                        cancel_event=cancel_event,
                        preflight_report=report,
                        collision_policy=collision_policy,
-                       resume=resume,
+                       resume=resume, keep_blinks=keep_blinks,
+                       settings_in_output_name=
+                       settings_in_output_name,
+                       onnx_provider=onnx_provider,
+                       onnx_fp16=onnx_fp16,
                        progress=progress)
         out = manifest.get("output_dir") or out
         settings = user_settings.load_settings()
@@ -816,6 +1090,32 @@ def _run_job(kind, body, progress, cancel_event=None):
         previews, preview_warning = _preset_previews_best_effort(
             out, progress, cancel_event)
         result = {"job_dir": out, "manifest": manifest,
+                  # Top-level too: the renderer status line names
+                  # held frames + depth convention without digging
+                  # through the manifest.
+                  "hold_report": manifest.get("hold_report"),
+                  "depth_convention": manifest.get(
+                      "depth_convention"),
+                  "alpha_source_effective": manifest.get(
+                      "alpha_source_effective"),
+                  "settings_in_output_name":
+                      settings_in_output_name,
+                  "settings_suffix": settings_suffix,
+                  # Pass monitor + scene cuts top-level too: the
+                  # renderer shows the sheet and cut count in the
+                  # result without digging through the manifest.
+                  "contact_sheet": manifest.get("contact_sheet"),
+                  "scene_cuts": manifest.get("scene_cuts") or [],
+                  "scene_cut_count": len(
+                      manifest.get("scene_cuts") or []),
+                  "effective_settings": speed_mod.effective_settings(
+                      body.get("speed_profile") or "balanced",
+                      alpha_quality=alpha_quality,
+                      alpha_size=nums["alpha_size"],
+                      depth_size=nums["depth_size"],
+                      marigold_steps=nums["marigold_steps"],
+                      encode_preset=body.get("encode_preset") or "",
+                      keep_blinks=keep_blinks),
                   "settings": saved_settings,
                   "history_entry": history_entry, "history": recent,
                   "preset_previews": previews}
@@ -828,7 +1128,12 @@ def _run_job(kind, body, progress, cancel_event=None):
             cancel_event=cancel_event)}
     if kind == "relight":
         settings = None
-        if body.get("settings"):
+        if body.get("settings") and body.get("preset") and \
+                user_settings.existing_custom_preset_name(
+                    body["preset"]) is None:
+            settings = relight.merged_settings(
+                body["preset"], body["settings"])
+        elif body.get("settings"):
             settings = relight.RelightSettings.from_dict(body["settings"])
         elif body.get("preset"):
             # Custom presets resolve by stored name here: relight_job
@@ -854,10 +1159,13 @@ def _run_job(kind, body, progress, cancel_event=None):
             # Imported/API settings pulled into the renderable
             # range: say so in the status line instead of silently
             # rendering a different look than the numbers asked for.
-            record["warnings"] = (
+            seen_w = set()
+            record["warnings"] = [
+                w for w in
                 [f"settings adjusted: {a}"
                  for a in settings.adjustments]
-                + list(record.get("warnings") or []))
+                + list(record.get("warnings") or [])
+                if not (w in seen_w or seen_w.add(w))]
         if body.get("save_custom_preset"):
             _presets, saved_name, replaced = \
                 user_settings.save_custom_preset_reported(
@@ -895,6 +1203,8 @@ def _run_job(kind, body, progress, cancel_event=None):
                 "extensions_updated": update_extensions,
                 "extension_sync": result.get("extension_sync", []),
                 "model_changes": info.get("model_changes", [])}
+    if kind == "ffmpeg-install":
+        return _install_ffmpeg(progress)
     if kind == "install-model":
         from . import models_library
         return models_library.install_model(
@@ -913,6 +1223,37 @@ def _run_job(kind, body, progress, cancel_event=None):
         return models_library.ensure_profile_ready(
             body["profile"], progress=progress,
             cancel_event=cancel_event)
+    if kind == "workspace-cleanup":
+        # Async start of the same confirmed cleanup the sync
+        # route runs; confirm stays strict (absent = dry run,
+        # which deletes nothing even as a job).
+        from . import workspace_report
+        confirm = body.get("confirm", False)
+        if not isinstance(confirm, bool):
+            raise ValueError(
+                "confirm must be true or false -- cleanup is a "
+                "dry run unless confirm is exactly true")
+        days = body.get("older_than_days", 7)
+        if isinstance(days, bool) or \
+                not isinstance(days, (int, float)) or \
+                days != days or days in (float("inf"),
+                                         float("-inf")) or \
+                not 0 <= days <= 3650:
+            raise ValueError(
+                "older_than_days must be a number in [0, 3650], "
+                f"got {days!r}")
+        dirs = body.get("dirs") or []
+        if isinstance(dirs, str):
+            dirs = [dirs]
+        if not isinstance(dirs, list) or not all(
+                isinstance(d, str) for d in dirs):
+            raise ValueError("dirs must be a list of folder paths")
+        progress("Workspace cleanup: "
+                 + ("deleting confirmed candidates…"
+                    if confirm else "dry run, listing only…"), 0.5)
+        return workspace_report.cleanup_workspace(
+            extra_dirs=dirs, app_dir=APP_DIR,
+            older_than_seconds=days * 86400, confirm=confirm)
     raise ValueError(f"unknown job kind {kind!r}")
 
 
@@ -921,6 +1262,8 @@ def status_payload():
     from . import settings as user_settings
     settings, settings_warnings = \
         user_settings.load_settings_with_warnings()
+    settings_warnings = settings_warnings + \
+        user_settings.user_data_warnings()
     return {
         "version": __version__,
         "app_dir": APP_DIR,
@@ -933,7 +1276,11 @@ def status_payload():
         "models": models_library.library(),
         "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
-        "devices": devices.device_report(),
+        "devices": devices.device_report(
+            settings.get("device") or "auto",
+            provider_preference=settings.get("onnx_provider")
+            or "auto",
+            fp16=settings.get("onnx_fp16") is True),
         "ffmpeg": __import__("amvfx.ffmpeg_tools",
                              fromlist=["ffmpeg_status"]
                              ).ffmpeg_status(APP_DIR),
@@ -1122,6 +1469,8 @@ def relight_frame_preview(body):
             if arr.shape[:2] != source.shape[:2]:
                 import cv2
                 arr = cv2.resize(arr, (source.shape[1], source.shape[0]))
+            if name == "depth":
+                arr = relight.internal_depth_frame(job_dir, arr)
             passes[name] = arr
     img, comp = relight.relight_frame(source, passes, settings,
                                       return_components=True)
@@ -1376,7 +1725,11 @@ def stage_preview(body):
                     alpha, char.shape[0], char.shape[1])
         depth_arr, _, _ = _job_pass_frame(job_dir, "depth", clamped)
         if depth_arr is not None:
-            depth = depth_arr[:, :, 0]
+            # Stage placement/shadow read internal 1=near depth; a
+            # near-black export flips back (manifest polarity).
+            from . import relight as _relight_depth
+            depth = _relight_depth.internal_depth_frame(
+                job_dir, depth_arr)[:, :, 0]
             if depth.shape != char.shape[:2]:
                 warnings.append(
                     f"depth pass is {depth.shape[1]}x{depth.shape[0]} "
@@ -1509,6 +1862,10 @@ def _handle(method, path, body=None):
         flat_query = {k: v[0] for k, v in parse_qs(query).items() if v}
         body = {**flat_query, **body}
     if method == "POST" and path == "/api/job/start":
+        if body.get("kind") not in JOB_KINDS:
+            return 400, {"error": f"unknown job kind "
+                                  f"{body.get('kind')!r}; choose from "
+                                  f"{sorted(JOB_KINDS)}"}
         job_id = start_job(body["kind"], body)
         return 202, {"job_id": job_id, "kind": body["kind"],
                      "cancellable": body["kind"] in CANCELLABLE_KINDS}
@@ -1548,8 +1905,12 @@ def _handle(method, path, body=None):
         out = body.get("out") or _default_out(src)
         profile = body.get("profile", "lite")
         profile, _note = _cohere_profile(profile, body.get("passes"))
-        chosen = validate_request(profile, body.get("passes"),
-                                  device=body.get("device", "auto"))
+        onnx_provider = _onnx_provider(body)
+        onnx_fp16 = _onnx_fp16(body)
+        chosen = validate_request(
+            profile, body.get("passes"),
+            device=body.get("device", "auto"),
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
         # Resolve the Output Module + collision policy exactly as
         # generate will, so the preview names the real folder/files
         # (sanitised default, _2 version sibling) before anything runs.
@@ -1559,14 +1920,39 @@ def _handle(method, path, body=None):
             image_format=body.get("image_format", "png"),
             video_container=body.get("video_container", "mp4"),
             video_codec=body.get("video_codec", "h264"))
-        out = output_module.resolve_output_dir(
-            out, body.get("collision_policy") or "overwrite",
-            ALL_PASSES)
         # Same numeric validation as generate, so the pick-probe
         # estimates the trimmed/downscaled job that will actually
         # run -- not the whole clip at source width.
         nums = _generate_numbers(body)
-        return 200, preflight.check_generate(
+        # Predict Generate exactly: speed.resolve rejects bogus
+        # profile/alpha/depth/encode values Generate 400s on;
+        # preflight used to say ok:true for them (audit 2026-12-19).
+        from . import speed as _speed
+        # alpha_quality strict-validated exactly as generate does;
+        # the probe payload must equal the generate payload for the
+        # speed fields or Suggested/preflight describe another job.
+        alpha_quality = _alpha_quality(body, profile)
+        keep_blinks = _keep_blinks(body)
+        _eff = _speed.resolve(
+            body.get("speed_profile") or "balanced",
+            alpha_quality=alpha_quality,
+            alpha_size=nums["alpha_size"],
+            depth_size=nums["depth_size"],
+            marigold_steps=nums["marigold_steps"],
+            encode_preset=body.get("encode_preset") or "",
+            keep_blinks=keep_blinks)
+        # Opt-in settings suffix before the collision policy,
+        # exactly as Generate resolves it, so the preview names
+        # the real (suffixed, possibly _2-versioned) folder.
+        settings_in_output_name = _settings_in_output_name(body)
+        if settings_in_output_name:
+            from . import naming as _naming
+            out = _naming.apply_settings_suffix(
+                out, _naming.settings_suffix(_eff))
+        out = output_module.resolve_output_dir(
+            out, body.get("collision_policy") or "overwrite",
+            ALL_PASSES)
+        report = preflight.check_generate(
             src, out, profile=profile, passes=chosen,
             device=body.get("device", "auto"),
             export_video=om["mode"] == "video",
@@ -1579,7 +1965,29 @@ def _handle(method, path, body=None):
             speed_profile=body.get("speed_profile") or "balanced",
             alpha_size=nums["alpha_size"],
             depth_size=nums["depth_size"],
-            marigold_steps=nums["marigold_steps"])
+            marigold_steps=nums["marigold_steps"],
+            alpha_quality=alpha_quality,
+            encode_preset=body.get("encode_preset") or "",
+            alpha_source=_alpha_source(body),
+            keep_blinks=keep_blinks,
+            settings_in_output_name=settings_in_output_name,
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+        # Top-level mirrors so the renderer need not dig into
+        # info: effective settings, the structured Suggest
+        # Settings recommendation {speed_profile, reason,
+        # hold_ratio, ...} (Apply is a renderer button; nothing
+        # here ever auto-applies it), and the alpha source.
+        report["effective_settings"] = \
+            (report.get("info") or {}).get("effective_settings")
+        report["suggestion"] = \
+            (report.get("info") or {}).get("suggestion")
+        report["alpha_source"] = \
+            (report.get("info") or {}).get("alpha_source")
+        report["output_preview"] = \
+            (report.get("info") or {}).get("output_preview")
+        report["settings_suffix"] = \
+            (report.get("info") or {}).get("settings_suffix", "")
+        return 200, report
     if method == "GET" and path == "/api/job":
         with _JOBS_LOCK:
             job = JOBS.get(body.get("id", ""))
@@ -1653,6 +2061,11 @@ def _handle(method, path, body=None):
                      "saved": saved_name, "replaced": replaced,
                      "adjustments": adjustments}
     if method == "POST" and path == "/api/extension/toggle":
+        known = {e["id"] for e in
+                 user_settings.list_extensions(APP_DIR)}
+        if body.get("id") not in known:
+            return 400, {"error": f"unknown extension "
+                                  f"{body.get('id')!r}"}
         user_settings.set_extension_enabled(body["id"],
                                             body.get("enabled", True))
         return 200, {"extensions": user_settings.list_extensions(APP_DIR)}
@@ -1817,7 +2230,98 @@ def _handle(method, path, body=None):
         return 200, _run_sync("update-apply", body)
     if method == "GET" and path == "/api/system-check":
         from . import system_check
-        return 200, system_check.system_check(APP_DIR)
+        from . import settings as _user_settings
+        _stored = _user_settings.load_settings()
+        return 200, system_check.system_check(
+            APP_DIR, device=_stored.get("device") or "auto",
+            provider_preference=_stored.get("onnx_provider")
+            or "auto",
+            fp16=_stored.get("onnx_fp16") is True)
+    if method in ("GET", "POST") and path == "/api/diagnostics":
+        # Opt-in diagnostics bundle: built only on this explicit
+        # request (the Updates button), read-only, no
+        # footage/frames, paths as basenames, secrets redacted.
+        from . import diagnostics
+        return 200, diagnostics.diagnostics_bundle(APP_DIR)
+    if method == "GET" and path == "/api/workspace-report":
+        from . import workspace_report
+        dirs = body.get("dirs") or []
+        if isinstance(dirs, str):
+            dirs = [dirs]
+        if not isinstance(dirs, list) or not all(
+                isinstance(d, str) for d in dirs):
+            return 400, {"error": "dirs must be a list of folder "
+                                  "paths"}
+        return 200, workspace_report.workspace_report(
+            extra_dirs=dirs, app_dir=APP_DIR)
+    if method == "POST" and path == "/api/workspace-cleanup":
+        # Confirmed cleanup, dry-run by default: without an
+        # explicit confirm:true this only lists candidates +
+        # bytes. Deletion runs as a registered job so it
+        # conflicts with (and blocks) generate/model/update work
+        # that could be writing the staging/partials it removes.
+        # Only stale incomplete downloads + old .amvfx_export_*
+        # staging orphans are ever deleted; active partials,
+        # finished models and job folders are always kept
+        # (workspace_report.cleanup_workspace re-validates each
+        # candidate immediately before deleting it).
+        from . import workspace_report
+        confirm = body.get("confirm", False)
+        if not isinstance(confirm, bool):
+            return 400, {"error": "confirm must be true or false "
+                                  "-- cleanup is a dry run unless "
+                                  "confirm is exactly true"}
+        days = body.get("older_than_days", 7)
+        if isinstance(days, bool) or \
+                not isinstance(days, (int, float)) or \
+                days != days or days in (float("inf"),
+                                         float("-inf")) or \
+                not 0 <= days <= 3650:
+            return 400, {"error": "older_than_days must be a "
+                                  "number in [0, 3650], "
+                                  f"got {days!r}"}
+        dirs = body.get("dirs") or []
+        if isinstance(dirs, str):
+            dirs = [dirs]
+        if not isinstance(dirs, list) or not all(
+                isinstance(d, str) for d in dirs):
+            return 400, {"error": "dirs must be a list of folder "
+                                  "paths"}
+        if not confirm:
+            return 200, workspace_report.cleanup_workspace(
+                extra_dirs=dirs, app_dir=APP_DIR,
+                older_than_seconds=days * 86400, confirm=False)
+        with _sync_job("workspace-cleanup", body):
+            result = workspace_report.cleanup_workspace(
+                extra_dirs=dirs, app_dir=APP_DIR,
+                older_than_seconds=days * 86400, confirm=True)
+        return 200, result
+    if method == "POST" and path == "/api/benchmark":
+        from . import benchmark
+        # Bounded, cache-only, synchronous: the default clip is
+        # 12 frames at 320x180 and missing models use derived
+        # stand-ins, so this cannot turn into a download or a
+        # minutes-long job. Bad numbers are a clean 400 via
+        # run_benchmark's validation (handle() maps ValueError).
+        def _int_field(name, default):
+            value = body.get(name, default)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer, "
+                                 f"got {value!r}")
+            return value
+        report = benchmark.run_benchmark(
+            frames=_int_field("frames", 12),
+            width=_int_field("width", 320),
+            height=_int_field("height", 180),
+            speed_profile=body.get("speed_profile") or "balanced",
+            device=body.get("device") or "auto",
+            alpha_size=_int_field("alpha_size", 0),
+            depth_size=_int_field("depth_size", 0),
+            keep_blinks=_keep_blinks(body),
+            onnx_provider=_onnx_provider(body),
+            onnx_fp16=_onnx_fp16(body))
+        report["markdown"] = benchmark.format_markdown(report)
+        return 200, report
     if method == "GET" and path == "/api/ffmpeg/status":
         from . import ffmpeg_tools
         return 200, ffmpeg_tools.ffmpeg_status(APP_DIR)
@@ -1827,19 +2331,13 @@ def _handle(method, path, body=None):
         # install during update-apply wrote into a payload being
         # swapped. One at a time, never under an update.
         _refuse_job_folder_busy("install FFmpeg")
-        if not _FFMPEG_INSTALL_LOCK.acquire(blocking=False):
-            return 409, {"error": "an FFmpeg install is already "
-                                  "running -- wait for it to finish",
-                         **ffmpeg_tools.ffmpeg_status(APP_DIR)}
         try:
-            path_found = ffmpeg_tools.ensure_ffmpeg(app_dir=APP_DIR)
+            return 200, _install_ffmpeg(lambda m, f=None: None)
         except RuntimeError as exc:
-            return 502, {"error": str(exc),
-                         **ffmpeg_tools.ffmpeg_status(APP_DIR)}
-        finally:
-            _FFMPEG_INSTALL_LOCK.release()
-        return 200, {"installed": True, "path": path_found,
-                     **ffmpeg_tools.ffmpeg_status(APP_DIR)}
+            busy = "already running" in str(exc)
+            return (409 if busy else 502), {
+                "error": str(exc),
+                **ffmpeg_tools.ffmpeg_status(APP_DIR)}
     if method == "POST" and path == "/api/extensions/sync":
         from . import host_extensions
         # Syncing copies the payload an update-apply is replacing:

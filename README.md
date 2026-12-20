@@ -90,10 +90,46 @@ python -m amvfx still.jpg  -o out/ --profile gpu \
     --passes source,alpha,depth,normal,basecolor,roughness,metallic,specular
 # green/blue-screen footage: classic chroma key instead of the AI matte
 python -m amvfx greenscreen.mp4 -o out/ --alpha-backend chroma --key-color green
+# RGBA still: its embedded alpha passes through as the alpha pass
+# (--alpha-source auto, the default, does this whenever a still
+# carries a non-opaque matte; model/chroma force those instead)
+python -m amvfx cutout.png -o out/ --alpha-source input
 ```
 
 Every job writes `out/manifest.json` recording which model — or which
 deterministic derivation — produced each pass, so results are auditable.
+It also writes `out/contact_sheet.png`, a pass-monitor sheet (every pass
+× up to 3 keyframes, missing/empty passes named in the manifest's
+`contact_sheet` report), and records hard scene cuts top-level as
+`scene_cuts` (alpha temporal smoothing resets at exactly those frames).
+
+Measure this machine honestly (fixed synthetic clip, cached models
+only — never downloads; derived stand-ins are labelled
+uncalibrated/no model), and see what AMVFX holds on disk (read-only):
+
+```bash
+python -m amvfx benchmark            # per-stage sec/fps + settings,
+                                     # ONNX provider + precision
+                                     # (--onnx-provider directml
+                                     # --onnx-fp16 to measure FP16;
+                                     # no speedup is claimed)
+python -m amvfx workspace-report     # cache size, orphans, missing jobs
+python -m amvfx system-check         # chosen ONNX provider (+ any
+                                     # preference/FP16 fallback named),
+                                     # driver,
+                                     # per-pass models, lite/gpu x
+                                     # speed-profile ready/needs-X
+                                     # verdicts (exit 1 on warnings)
+python -m amvfx diagnostics          # opt-in bug-report bundle JSON:
+                                     # version, system check, settings,
+                                     # recent job summaries, host sync
+                                     # status — no footage/frames,
+                                     # paths as basenames, no secrets
+python -m amvfx model-licences       # every catalog model's weights
+                                     # licence + commercial class +
+                                     # wired state (also shipped as
+                                     # docs/MODEL_LICENCES.md)
+```
 
 What a lite job produces — one real run on `examples/test_portrait.jpg`
 (a concert shot), cycled as an animation and as a contact sheet:
@@ -186,7 +222,14 @@ zip it with `Blender Export/build_zip.py` for a one-file install; the
 zip itself is not in git): point it at a job folder and it builds a plate whose `AMVFX_PBR` node
 group wires every pass into the right Principled sockets — Base Color
 (×AO), Roughness, Metallic, Specular, Normal via a Normal Map node,
-Alpha, and Depth into a Displacement node — with an optional
+Alpha, and Depth into a Displacement node (the relit pass, when
+present, lands on the group's Relit output; import follows the
+manifest's declared mode/format/file exclusively, missing declared
+passes are named, and building sets the scene fps + frame range
+from the manifest; the panel header shows job/present/missing
+passes/fps up front and **Build Everything** builds plate, camera,
+ground, the five-light rig, both lamps and the EXR compositor in
+one validated click) — with an optional
 **Z-Displacement (Z-Depth)** checkbox plus matching Strength/Midlevel
 controls on the group node itself. The **Scene Planning** box in the
 same panel adds a camera matched to the plate, a ground plane at the

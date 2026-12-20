@@ -202,7 +202,7 @@ def test_sync_serialised(monkeypatch):
     assert max(peak) == 1
 
 
-def test_ae_per_user_fallback_once(tmp_path, monkeypatch):
+def test_ae_per_user_fallback_per_install_deduped(tmp_path, monkeypatch):
     app = tmp_path / "app"
     (app / "AE").mkdir(parents=True)
     (app / "AE" / "AMVFX_Panel.jsx").write_text("panel")
@@ -217,8 +217,9 @@ def test_ae_per_user_fallback_once(tmp_path, monkeypatch):
                         lambda: [])
     monkeypatch.setattr(host_extensions, "detect_ae_panel_dirs",
                         lambda: app_dirs)
-    monkeypatch.setattr(host_extensions, "detect_ae_user_panel_dirs",
-                        lambda dirs=None: [str(user_dir)])
+    monkeypatch.setattr(host_extensions, "detect_ae_user_panel_map",
+                        lambda dirs=None: {"2024": str(user_dir),
+                                           "2025": str(user_dir)})
     monkeypatch.setattr(host_extensions, "detect_cep_dir",
                         lambda: str(tmp_path / "nope" / "cep" / "ext"))
     monkeypatch.setattr(host_extensions, "detect_resolve_scripts_dir",
@@ -229,8 +230,11 @@ def test_ae_per_user_fallback_once(tmp_path, monkeypatch):
         str(app), log=lambda m: None, version="1.0")
     user_rows = [r for r in report
                  if str(user_dir) in r["destination"]]
+    # Per-install fallback (John 2026-12-19), deduped to one row
+    # per destination; no raw error row survives.
     assert len(user_rows) == 1
-    assert user_rows[0]["status"] == "updated"
+    assert user_rows[0]["status"] in ("updated", "current")
+    assert not [r for r in report if r["status"] == "error"]
 
 
 # --------------------------------------------------------------- updater
@@ -314,11 +318,23 @@ def test_install_app_removes_dropped_item_and_type_mismatch(
     inst = _installer()
     payload = tmp_path / "payload"
     payload.mkdir()
+    # Complete core payload + strong install marker (v0.218.0:
+    # a lone app.py no longer counts as an AMVFX install, and a
+    # payload missing core items refuses before touching target).
     (payload / "VERSION").write_text("1.0\n")
+    (payload / "app.py").write_text("# new\n")
+    (payload / "launch_amvfx.py").write_text("# new\n")
+    (payload / "requirements.txt").write_text("\n")
+    (payload / "amvfx").mkdir()
+    (payload / "amvfx" / "__init__.py").write_text("")
+    (payload / "installer").mkdir()
     (payload / "desktop").mkdir()
     target = tmp_path / "target"
     (target / "docs").mkdir(parents=True)
     (target / "app.py").write_text("# existing install\n")
+    (target / "VERSION").write_text("0.9\n")
+    (target / "amvfx").mkdir()
+    (target / "amvfx" / "__init__.py").write_text("")
     (target / "docs" / "old.md").write_text("stale")
     (target / "desktop").write_text("a file where a dir belongs")
     monkeypatch.setattr(inst, "PAYLOAD", str(payload))
@@ -390,7 +406,8 @@ def test_renderer_progress_and_honesty_pins():
     assert "Do NOT clear stageBusy" in js
     assert "Busy flags stay set" in js
     html = _src("desktop/renderer/index.html")
-    assert html.count('role="progressbar"') == 4
+    # generate/relight/models/updates + FFmpeg install (v0.239.0)
+    assert html.count('role="progressbar"') == 5
 
 
 def test_installer_html_init_and_sync_honesty_pins():

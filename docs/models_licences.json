@@ -1,0 +1,370 @@
+{
+  "schema": 1,
+  "generated_from": "amvfx.models_library.CATALOG",
+  "regenerate": "python -m amvfx model-licences --write",
+  "commercial_classes": {
+    "yes": "permissive weights licence",
+    "restricted": "commercially usable only under the licence's conditions (e.g. Open RAIL use restrictions)",
+    "non-commercial": "weights must not be used commercially",
+    "unknown": "no licence stated -- silence is not permission"
+  },
+  "summary": {
+    "models": 31,
+    "wired": 6,
+    "by_commercial_class": {
+      "non-commercial": 5,
+      "restricted": 6,
+      "yes": 20
+    }
+  },
+  "wired_gate": {
+    "rule": "a wired model must be permissive, or restricted with an explicit acknowledgement in amvfx/model_licences.py; wired non-commercial or unknown-licence models always fail",
+    "ok": true,
+    "violations": []
+  },
+  "models": [
+    {
+      "id": "depth",
+      "name": "Depth Anything V2 Small (ONNX)",
+      "pass": "depth",
+      "repo": "onnx-community/depth-anything-v2-small",
+      "profile": "lite",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": true,
+      "wired_state": "wired"
+    },
+    {
+      "id": "depth-base",
+      "name": "Depth Anything V2 Base",
+      "pass": "depth",
+      "repo": "depth-anything/Depth-Anything-V2-Base-hf",
+      "profile": "gpu",
+      "license": "CC-BY-NC-4.0 (non-commercial)",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-video",
+      "name": "Video Depth Anything (Small)",
+      "pass": "depth",
+      "repo": "depth-anything/Video-Depth-Anything-Small",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "moge2",
+      "name": "MoGe-2 ViT-L (metric depth+normal)",
+      "pass": "depth+normal",
+      "repo": "Ruicheng/moge-2-vitl-normal",
+      "profile": "gpu",
+      "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha",
+      "name": "BiRefNet 512 (ONNX)",
+      "pass": "alpha",
+      "repo": "onnx-community/BiRefNet_512x512-ONNX",
+      "profile": "lite",
+      "license": "MIT",
+      "commercial_class": "yes",
+      "wired": true,
+      "wired_state": "wired"
+    },
+    {
+      "id": "alpha-quality",
+      "name": "BiRefNet 1024 (ONNX)",
+      "pass": "alpha",
+      "repo": "onnx-community/BiRefNet-ONNX",
+      "profile": "gpu",
+      "license": "MIT",
+      "commercial_class": "yes",
+      "wired": true,
+      "wired_state": "wired"
+    },
+    {
+      "id": "normals",
+      "name": "Marigold Normals v1.1",
+      "pass": "normal",
+      "repo": "prs-eth/marigold-normals-v1-1",
+      "profile": "gpu",
+      "license": "CreativeML Open RAIL++-M",
+      "commercial_class": "restricted",
+      "wired": true,
+      "wired_state": "wired",
+      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile normal model since before this manifest; an Apache-2.0 normals replacement (Lotus Normal / TIPSv2 / Marigold V2 in the catalog) still needs a user-clip benchmark before it can displace it."
+    },
+    {
+      "id": "iid",
+      "name": "Marigold IID Appearance v1.1",
+      "pass": "basecolor+roughness+metallic",
+      "repo": "prs-eth/marigold-iid-appearance-v1-1",
+      "profile": "gpu",
+      "license": "CreativeML Open RAIL++-M",
+      "commercial_class": "restricted",
+      "wired": true,
+      "wired_state": "wired",
+      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head)."
+    },
+    {
+      "id": "depth-da3-small",
+      "name": "Depth Anything 3 Small",
+      "pass": "depth",
+      "repo": "depth-anything/DA3-SMALL",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-da3-mono",
+      "name": "Depth Anything 3 Mono Large",
+      "pass": "depth",
+      "repo": "depth-anything/DA3MONO-LARGE",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "lotus-depth",
+      "name": "Lotus Depth D v1.1",
+      "pass": "depth",
+      "repo": "jingheya/lotus-depth-d-v1-1",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "lotus-normal",
+      "name": "Lotus Normal D v1.1",
+      "pass": "normal",
+      "repo": "jingheya/lotus-normal-d-v1-1",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-ben2",
+      "name": "BEN2 Base (hair matting)",
+      "pass": "alpha",
+      "repo": "PramaLLC/BEN2",
+      "profile": "gpu",
+      "license": "MIT (base model)",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "normalcrafter",
+      "name": "NormalCrafter",
+      "pass": "normal",
+      "repo": "Yanrui95/NormalCrafter",
+      "profile": "gpu",
+      "license": "MIT (repo)",
+      "commercial_class": "yes",
+      "wired": true,
+      "wired_state": "wired"
+    },
+    {
+      "id": "depth-da3-base",
+      "name": "Depth Anything 3 Base",
+      "pass": "depth",
+      "repo": "depth-anything/DA3-BASE",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-da3-metric",
+      "name": "Depth Anything 3 Metric Large",
+      "pass": "depth",
+      "repo": "depth-anything/DA3METRIC-LARGE",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "iid-lighting",
+      "name": "Marigold IID Lighting v1.1",
+      "pass": "basecolor+shading",
+      "repo": "prs-eth/marigold-iid-lighting-v1-1",
+      "profile": "gpu",
+      "license": "CreativeML Open RAIL++-M",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-birefnet-hr-matting",
+      "name": "BiRefNet HR-matting (2048)",
+      "pass": "alpha",
+      "repo": "ZhengPeng7/BiRefNet_HR-matting",
+      "profile": "gpu",
+      "license": "MIT",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "moge3",
+      "name": "MoGe-3 ViT-L (metric depth+normal)",
+      "pass": "depth+normal",
+      "repo": "microsoft/moge-3-vitl",
+      "profile": "gpu",
+      "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "normal-stablenormal",
+      "name": "StableNormal v0.1 (stable + sharp normals)",
+      "pass": "normal",
+      "repo": "Stable-X/stable-normal-v0-1",
+      "profile": "gpu",
+      "license": "Apache-2.0; Stable Diffusion 2 base CreativeML Open RAIL++-M",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-mapanything",
+      "name": "MapAnything (Apache-2.0 variant, metric depth+pose)",
+      "pass": "depth",
+      "repo": "facebook/map-anything-apache",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "moge3-vitg",
+      "name": "MoGe-3 ViT-G (metric depth+normal, 1.25B)",
+      "pass": "depth+normal",
+      "repo": "microsoft/moge-3-vitg",
+      "profile": "gpu",
+      "license": "CC-BY-NC-SA-4.0 weights (non-commercial); code MIT",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-sam2",
+      "name": "SAM 2.1 Hiera Large (promptable video mask)",
+      "pass": "alpha",
+      "repo": "facebook/sam2.1-hiera-large",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-vitmatte",
+      "name": "ViTMatte Base (trimap matting refinement)",
+      "pass": "alpha",
+      "repo": "hustvl/vitmatte-base-composition-1k",
+      "profile": "gpu",
+      "license": "Apache-2.0 weights; Composition-1k (Adobe Deep Image Matting) training data non-commercial terms",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-modnet",
+      "name": "MODNet (ONNX, real-time portrait matting)",
+      "pass": "alpha",
+      "repo": "Xenova/modnet",
+      "profile": "lite",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "iid-material-anything",
+      "name": "Material Anything estimator (albedo/roughness/metallic/bump)",
+      "pass": "basecolor+roughness+metallic",
+      "repo": "xanderhuang/material_estimator",
+      "profile": "gpu",
+      "license": "Apache-2.0; Stable Diffusion 2.1 base CreativeML Open RAIL++-M",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-normal-tipsv2",
+      "name": "TIPSv2 L/14 DPT (depth+normals, one pass)",
+      "pass": "depth+normal",
+      "repo": "google/tipsv2-l14-dpt",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-normal-basecolor-marigold2",
+      "name": "Marigold V2 (depth/normals/albedo LoRAs)",
+      "pass": "depth+normal+basecolor",
+      "repo": "huawei-bayerlab/marigold-v2-0",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "pbr-comfy-tatami",
+      "name": "Comfy Tatami (texture PBR LoRAs, incl. AO)",
+      "pass": "basecolor+normal+roughness+ao",
+      "repo": "Comfy-Org/Comfy-Tatami",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-ben3",
+      "name": "BEN3 (multi-hypothesis background removal)",
+      "pass": "alpha",
+      "repo": "PramaLLC/BEN3",
+      "profile": "gpu",
+      "license": "MIT; DINOv3 License (bundled encoder)",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-pixelmatte",
+      "name": "PixelMatte (trimap matting, pixel-space DiT)",
+      "pass": "alpha",
+      "repo": "WhiteYC/PixelMatte",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    }
+  ]
+}

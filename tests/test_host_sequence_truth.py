@@ -293,7 +293,7 @@ def test_resolve_fps_applied_and_rerun_dedupes(tmp_path, monkeypatch,
     davinci = _load_resolve()
     job = _seq_job(tmp_path)
     assert davinci.job_import_plan(job)["fps"] == 23.976
-    folder = _Folder("AMVFX_job")
+    folder = _Folder(davinci.bin_name(job))
     pool = _Pool(folder)
     _fake_resolve(monkeypatch, pool)
     assert davinci.main(job) == 0

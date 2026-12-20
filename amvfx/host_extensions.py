@@ -129,32 +129,57 @@ def detect_ae_panel_dirs():
     return []
 
 
+def _ae_year(path):
+    """AE year from an app or per-user panel path, or None."""
+    for part in str(path).replace("\\", "/").split("/"):
+        for prefix in ("Adobe After Effects ", "After Effects "):
+            if part.startswith(prefix):
+                year = part[len(prefix):].strip()
+                if year.isdigit():
+                    return year
+    return None
+
+
+def detect_ae_user_panel_map(app_dirs=None):
+    """{year: per-user ScriptUI Panels dir} for every AE year seen.
+
+    Union of folders that already exist under Documents/Adobe and
+    folders derived from detected app installs. The old version
+    returned ONLY the existing folders when any existed, so with
+    AE 2025's user folder present and AE 2026 newly installed,
+    the 2026 per-user folder was never created and the 2026
+    Program Files copy kept failing with Errno 13 (John photo,
+    2026-12-19)."""
+    override = os.environ.get("AMVFX_AE_USER_PANEL_DIRS")
+    if override:
+        out = {}
+        for p in override.split(os.pathsep):
+            if p:
+                out[_ae_year(p) or p] = p
+        return out
+    home = os.path.expanduser("~")
+    docs = os.path.join(home, "Documents", "Adobe")
+    out = {}
+    for found in sorted(glob.glob(os.path.join(
+            docs, "After Effects *", "Scripts", "ScriptUI Panels"))):
+        out[_ae_year(found) or found] = found
+    for d in app_dirs or []:
+        year = _ae_year(d)
+        if year and year not in out:
+            out[year] = os.path.join(
+                docs, f"After Effects {year}", "Scripts",
+                "ScriptUI Panels")
+    return out
+
+
 def detect_ae_user_panel_dirs(app_dirs=None):
     """Per-user ScriptUI Panels folders AE also loads:
     Documents/Adobe/After Effects <year>/Scripts/ScriptUI Panels.
     The app folder under Program Files needs admin (Errno 13,
     John 2026-12-13); the per-user copy needs none and appears in
     the same Window menu."""
-    override = os.environ.get("AMVFX_AE_USER_PANEL_DIRS")
-    if override:
-        return [p for p in override.split(os.pathsep) if p]
-    home = os.path.expanduser("~")
-    docs = os.path.join(home, "Documents", "Adobe")
-    found = sorted(glob.glob(os.path.join(
-        docs, "After Effects *", "Scripts", "ScriptUI Panels")))
-    if found:
-        return found
-    # Derive the year(s) from detected app installs so the folder
-    # can be created for exactly the AE versions present.
-    out = []
-    for d in app_dirs or []:
-        for part in d.replace("\\", "/").split("/"):
-            if part.startswith("Adobe After Effects "):
-                year = part.rsplit(" ", 1)[-1]
-                out.append(os.path.join(
-                    docs, f"After Effects {year}", "Scripts",
-                    "ScriptUI Panels"))
-    return sorted(set(out))
+    return [detect_ae_user_panel_map(app_dirs)[k]
+            for k in sorted(detect_ae_user_panel_map(app_dirs))]
 
 
 def detect_cep_dir():
@@ -228,6 +253,13 @@ def blender_install_plan(addons_dirs):
     # BLENDER_USER_EXTENSIONS / BLENDER_USER_RESOURCES point.
     # Both copies are kept current by sync; whichever layout the
     # running Blender reads is the one that appears.
+    seen, unique = set(), []
+    for dest, module in plan:
+        key = os.path.normcase(os.path.abspath(dest))
+        if key not in seen:
+            seen.add(key)
+            unique.append((dest, module))
+    plan = unique
     if not os.environ.get("AMVFX_BLENDER_ADDONS_DIRS"):
         ext = _blender_env_extensions_dir()
         if ext:
@@ -436,6 +468,132 @@ def _ensure_cep_icons(app_dir, log):
             "next launches.")
 
 
+def host_sync_status(app_dir, version=None):
+    """Read-only host-extension sync report: same detection and
+    comparison as sync_host_extensions(), but writes nothing -- no
+    copies replaced, no version stamps, no CEP icons generated, no
+    PlayerDebugMode touched. Diagnostics export uses this: asking
+    for a report must never mutate the host apps' folders.
+
+    Rows: {name, destination, status, version?, detail?} with
+    status current (host copy matches the payload), stale (host
+    copy exists but differs), missing (host detected, no copy
+    there yet) or skipped (payload missing from the app folder).
+    Empty list = no host install detected."""
+    app_dir = os.path.abspath(app_dir)
+    version = version or app_version(app_dir)
+    report = []
+
+    def tree_row(name, src, dst):
+        if not os.path.isdir(src):
+            report.append({"name": name, "destination": dst,
+                           "status": "skipped",
+                           "detail": "payload missing from app "
+                                     "folder"})
+        elif _same_tree(src, dst):
+            report.append({"name": name, "destination": dst,
+                           "status": "current",
+                           "version": version})
+        elif os.path.isdir(dst):
+            report.append({"name": name, "destination": dst,
+                           "status": "stale",
+                           "detail": "host copy differs from the "
+                                     "app payload; Sync host "
+                                     "extensions replaces it"})
+        else:
+            report.append({"name": name, "destination": dst,
+                           "status": "missing",
+                           "detail": "no host copy there yet; "
+                                     "Sync host extensions "
+                                     "installs it"})
+
+    def file_row(name, src, dst):
+        if not os.path.isfile(src):
+            report.append({"name": name, "destination": dst,
+                           "status": "skipped",
+                           "detail": "payload missing from app "
+                                     "folder"})
+        elif _same_file(src, dst):
+            report.append({"name": name, "destination": dst,
+                           "status": "current",
+                           "version": version})
+        elif os.path.isfile(dst):
+            report.append({"name": name, "destination": dst,
+                           "status": "stale",
+                           "detail": "host copy differs from the "
+                                     "app payload; Sync host "
+                                     "extensions replaces it"})
+        else:
+            report.append({"name": name, "destination": dst,
+                           "status": "missing",
+                           "detail": "no host copy there yet; "
+                                     "Sync host extensions "
+                                     "installs it"})
+
+    for dst, _module in blender_install_plan(
+            detect_blender_addons_dirs()):
+        parts = [p for p in dst.replace("\\", "/").split("/") if p]
+        ver = next((p for p in parts
+                    if p[0].isdigit() and "." in p
+                    and all(b.isdigit() for b in p.split(".")[:2])),
+                   None)
+        tree_row(f"Blender add-on ({ver})" if ver
+                 else "Blender add-on",
+                 os.path.join(app_dir, "Blender Export",
+                              "amvfx_blender_export"),
+                 dst)
+
+    ae_src = os.path.join(app_dir, "AE", "AMVFX_Panel.jsx")
+    ae_app_dirs = detect_ae_panel_dirs()
+    for d in ae_app_dirs:
+        year = _ae_year(d)
+        file_row(f"After Effects panel ({year})" if year
+                 else "After Effects panel",
+                 ae_src, os.path.join(d, "AMVFX_Panel.jsx"))
+    # Per-user copies: report the ones that exist, plus -- when no
+    # app install was detected -- any existing per-user folder
+    # (mirrors where sync would write, without writing).
+    for year, ud in sorted(
+            detect_ae_user_panel_map(ae_app_dirs).items(),
+            key=lambda kv: str(kv[0])):
+        dst = os.path.join(ud, "AMVFX_Panel.jsx")
+        if not os.path.isfile(dst):
+            continue
+        label_year = year if str(year).isdigit() else _ae_year(ud)
+        file_row(f"After Effects panel ({label_year}, per-user)"
+                 if label_year else
+                 "After Effects panel (per-user)",
+                 ae_src, dst)
+
+    cep_base = detect_cep_dir()
+    if os.path.isdir(cep_base) or os.path.isdir(
+            os.path.dirname(cep_base)) or os.environ.get(
+            "AMVFX_CEP_DIR"):
+        tree_row("After Effects CEP extension",
+                 os.path.join(app_dir, "AE", "cep-extension"),
+                 os.path.join(cep_base, "com.amvfx.panel"))
+
+    resolve_dir = detect_resolve_scripts_dir()
+    if (os.path.isdir(resolve_dir)
+            or os.path.isdir(os.path.dirname(resolve_dir))
+            or os.environ.get("AMVFX_RESOLVE_SCRIPTS_DIR")):
+        file_row("DaVinci Resolve script",
+                 os.path.join(app_dir, "DaVinci",
+                              "AMVFX_Resolve.py"),
+                 os.path.join(resolve_dir, "AMVFX_Resolve.py"))
+
+    # One row per (name, destination), like the sync report.
+    seen, unique = set(), []
+    for row in report:
+        key = (row.get("name"),
+               os.path.normcase(os.path.abspath(
+                   row.get("destination", ""))))
+        if key not in seen:
+            seen.add(key)
+            unique.append(row)
+    return unique
+
+
 def sync_host_extensions(app_dir, log=print, version=None):
     """Replace every detected host copy that differs from the payload
     in app_dir. Returns a report list; never raises for one host's
@@ -452,18 +610,30 @@ def _sync_host_extensions(app_dir, log=print, version=None):
 
     for dst, _module in blender_install_plan(
             detect_blender_addons_dirs()):
-        _sync_tree("Blender add-on",
+        # Label by Blender version: four detected version folders
+        # used to render as four identical "Blender add-on:
+        # current" rows (John photo, 2026-12-19).
+        parts = [p for p in dst.replace("\\", "/").split("/") if p]
+        ver = next((p for p in parts
+                    if p[0].isdigit() and "." in p
+                    and all(b.isdigit() for b in p.split(".")[:2])),
+                   None)
+        _sync_tree(f"Blender add-on ({ver})" if ver
+                   else "Blender add-on",
                    os.path.join(app_dir, "Blender Export",
                                 "amvfx_blender_export"),
                    dst, version, log, report)
 
     ae_src = os.path.join(app_dir, "AE", "AMVFX_Panel.jsx")
     ae_app_dirs = detect_ae_panel_dirs()
-    ae_user_dirs = detect_ae_user_panel_dirs(ae_app_dirs)
-    ae_fallback_done = False
+    ae_user_map = detect_ae_user_panel_map(ae_app_dirs)
+    covered_user = set()
     for d in ae_app_dirs:
+        year = _ae_year(d)
+        label = (f"After Effects panel ({year})" if year
+                 else "After Effects panel")
         before = len(report)
-        _sync_file("After Effects panel", ae_src,
+        _sync_file(label, ae_src,
                    os.path.join(d, "AMVFX_Panel.jsx"),
                    version, log, report,
                    fix_hint="The Adobe Program Files folder needs "
@@ -471,38 +641,61 @@ def _sync_host_extensions(app_dir, log=print, version=None):
                             "administrator, or copy AE/AMVFX_Panel.jsx "
                             "there manually.")
         entry = report[before] if len(report) > before else None
-        if entry and entry["status"] == "error" and ae_user_dirs \
-                and not ae_fallback_done:
+        if entry and entry["status"] == "error":
             # Errno 13 on Program Files is expected without admin;
-            # the per-user copy is the one AE loads for this user.
-            # Once only: with two AE versions installed the fallback
-            # re-synced (and re-reported) every per-user folder for
-            # each app folder that failed.
-            ae_fallback_done = True
-            report.pop(before)
-            for ud in ae_user_dirs:
-                ub = len(report)
-                _sync_file("After Effects panel", ae_src,
-                           os.path.join(ud, "AMVFX_Panel.jsx"),
-                           version, log, report,
-                           fix_hint="Copy AE/AMVFX_Panel.jsx into "
-                                    "Documents/Adobe/After Effects "
-                                    "<year>/Scripts/ScriptUI Panels "
-                                    "manually, or re-run the AMVFX "
-                                    "installer as administrator.")
-                if len(report) > ub and \
-                        report[ub]["status"] in ("updated", "current"):
-                    report[ub]["detail"] = (
-                        "per-user copy (app folder needs admin); "
-                        "restart After Effects to load it")
-                    log("After Effects panel: per-user copy synced "
-                        f"({ud}); the Program Files copy needs "
-                        "admin and was left as-is.")
-    if not ae_app_dirs:
-        for ud in ae_user_dirs:
-            _sync_file("After Effects panel", ae_src,
-                       os.path.join(ud, "AMVFX_Panel.jsx"),
-                       version, log, report)
+            # the per-user copy for THIS AE year is the one AE
+            # loads. Fall back per install/year, every time: the
+            # old once-only fallback left later AE versions (2026
+            # in John's photo) as a raw Errno 13 row beside the
+            # per-user "current" rows.
+            ud = ae_user_map.get(year) if year else None
+            candidates = [ud] if ud else list(ae_user_map.values())
+            if candidates:
+                report.pop(before)
+                for cand in candidates:
+                    covered_user.add(os.path.normcase(
+                        os.path.abspath(cand)))
+                    ub = len(report)
+                    _sync_file(label, ae_src,
+                               os.path.join(cand, "AMVFX_Panel.jsx"),
+                               version, log, report,
+                               fix_hint="Copy AE/AMVFX_Panel.jsx into "
+                                        "Documents/Adobe/After Effects "
+                                        "<year>/Scripts/ScriptUI Panels "
+                                        "manually, or re-run the AMVFX "
+                                        "installer as administrator.")
+                    if len(report) > ub and \
+                            report[ub]["status"] in ("updated",
+                                                     "current"):
+                        report[ub]["detail"] = (
+                            "per-user copy (app folder needs "
+                            "admin); restart After Effects to "
+                            "load it")
+                        log(f"{label}: per-user copy synced "
+                            f"({cand}); the Program Files copy "
+                            "needs admin and was left as-is.")
+                    elif len(report) > ub:
+                        # Honest single row, never a bare Errno.
+                        report[ub]["detail"] = (
+                            "could not write the app-folder or "
+                            "per-user copy; copy AE/AMVFX_Panel.jsx "
+                            "into Documents/Adobe/After Effects "
+                            f"{year or '<year>'}/Scripts/ScriptUI "
+                            "Panels manually, or re-run the AMVFX "
+                            "installer as administrator")
+    # Existing per-user copies for years whose app copy synced (or
+    # with no app install) must not go stale and shadow the panel.
+    for year, ud in sorted(ae_user_map.items()):
+        if os.path.normcase(os.path.abspath(ud)) in covered_user:
+            continue
+        if ae_app_dirs and not os.path.isfile(
+                os.path.join(ud, "AMVFX_Panel.jsx")):
+            continue
+        label = (f"After Effects panel ({year})"
+                 if str(year).isdigit() else "After Effects panel")
+        _sync_file(label, ae_src,
+                   os.path.join(ud, "AMVFX_Panel.jsx"),
+                   version, log, report)
 
     cep_base = detect_cep_dir()
     cep_dst = os.path.join(cep_base, "com.amvfx.panel")
@@ -527,6 +720,22 @@ def _sync_host_extensions(app_dir, log=print, version=None):
                                 "AMVFX_Resolve.py"),
                    resolve_dst, version, log, report)
 
+    # One row per (name, destination): a destination synced twice
+    # in one run (two app folders falling back to one per-user
+    # folder) reported updated+current for the same file.
+    best, order = {}, []
+    rank = {"error": 0, "skipped": 1, "updated": 2, "current": 3}
+    for row in report:
+        key = (row.get("name"),
+               os.path.normcase(os.path.abspath(
+                   row.get("destination", ""))))
+        if key not in best:
+            order.append(key)
+            best[key] = row
+        elif rank.get(row.get("status"), 0) >= \
+                rank.get(best[key].get("status"), 0):
+            best[key] = row
+    report = [best[k] for k in order]
     if not report:
         log("Host extensions: no Blender / After Effects / Resolve "
             "install detected; nothing to sync.")

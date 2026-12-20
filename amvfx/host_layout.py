@@ -195,6 +195,7 @@ def layout_plan(job_dir):
     relight = _read_json(os.path.join(job_dir,
                                       "relight_settings.json"))
     relit_entry = None
+    rmode = ""
     if relight:
         rmode = str(relight.get("output_mode") or "").lower()
         if rmode == "sequence":
@@ -210,7 +211,10 @@ def layout_plan(job_dir):
                     relight.get("frames"))
         if relit_entry is None and rmode in ("sequence", "video"):
             missing.append("relit")
-    if relit_entry is None and not relight:
+    # Partial/invalid record (no valid output_mode) is legacy,
+    # not a declaration: it used to suppress this scan and the
+    # relit vanished with no missing/warning entry.
+    if relit_entry is None and rmode not in ("sequence", "video"):
         for ext in SEQUENCE_EXTS:
             relit_entry = _sequence_entry(job_dir, "relit", ext,
                                           warnings)

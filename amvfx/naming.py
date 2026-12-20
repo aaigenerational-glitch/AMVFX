@@ -180,6 +180,61 @@ def default_job_dir(input_path):
     return parent + sep + name
 
 
+def settings_suffix(effective):
+    """Opt-in settings suffix for a job folder, e.g.
+    ``_amvfx_balanced_a512_d384``: speed profile + the EFFECTIVE
+    alpha/depth sizes that will run (after overrides), so two
+    dialled-in variants of one clip sit in visibly different
+    folders. ``effective`` is a speed.resolve/effective_settings
+    dict. Components are validated, never trusted raw: a profile
+    name with path characters must not escape the folder name."""
+    eff = effective or {}
+    profile = str(eff.get("speed_profile") or "balanced").lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", profile):
+        raise ValueError(
+            f"speed_profile {profile!r} cannot go in a folder name")
+    try:
+        alpha = int(eff["alpha_size"])
+        depth = int(eff["depth_size"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(
+            "settings suffix needs effective alpha_size/depth_size, "
+            f"got {effective!r}") from None
+    if alpha <= 0 or depth <= 0:
+        raise ValueError(
+            "settings suffix sizes must be positive, got "
+            f"alpha {alpha} depth {depth}")
+    return f"_amvfx_{profile}_a{alpha}_d{depth}"
+
+
+def apply_settings_suffix(out_dir, suffix):
+    """``out_dir`` with the settings suffix on its final component.
+
+    A plain derived ``<stem>_amvfx`` becomes
+    ``<stem>_amvfx_balanced_a512_d384`` (the suffix replaces the
+    bare ``_amvfx`` marker, it does not stack after it); a custom
+    folder gets the suffix appended. Idempotent: a folder already
+    carrying this exact suffix -- including a version-policy
+    ``_2`` sibling of a suffixed folder, which desktop resolves
+    before pipeline.run sees it -- is returned unchanged, so the
+    suffix can never double. The result goes through
+    safe_component with the suffix kept, so a long/illegal stem is
+    truncated/hashed before the suffix, never past the limit."""
+    if not suffix:
+        return out_dir
+    parent, base = _split_path(out_dir)
+    if base.endswith(suffix) or re.search(
+            re.escape(suffix) + r"_\d+$", base):
+        return out_dir
+    core = base[:-len("_amvfx")] if base.endswith("_amvfx") else base
+    name = safe_component(core + suffix, keep_suffix=suffix)
+    if not parent:
+        return name
+    sep = "\\" if ("\\" in str(out_dir)
+                   and "/" not in str(out_dir)) else "/"
+    return parent + sep + name
+
+
 def default_look_path(image_path):
     """Safe "<stem>_look.png" beside the image (Stage & Looks)."""
     parent, base = _split_path(image_path)

@@ -114,12 +114,23 @@ def test_check_resume_video_mode_completeness(tmp_path):
                 "request": fp,
                 "exports": {"output_mode": "video",
                             "video_files": ["source.mp4"]}}
+    # Real 3-frame movies: resume now decode-probes pass movies
+    # (v0.218.0), so 1-byte placeholder files read as corrupt.
+    import cv2
+    def _movie(name):
+        writer = cv2.VideoWriter(
+            os.path.join(out, name),
+            cv2.VideoWriter_fourcc(*"mp4v"), 24, (16, 16))
+        assert writer.isOpened()
+        for _ in range(3):
+            writer.write(np.zeros((16, 16, 3), dtype=np.uint8))
+        writer.release()
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"))
-    open(os.path.join(out, "source.mp4"), "wb").write(b"x")
+    _movie("source.mp4")
     hit, reason = pipeline.check_resume(out, fp)
     assert hit is None and "1/2 pass movies" in reason
     manifest["exports"]["video_files"].append("depth.mp4")
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"))
-    open(os.path.join(out, "depth.mp4"), "wb").write(b"x")
+    _movie("depth.mp4")
     hit, reason = pipeline.check_resume(out, fp)
     assert hit is not None and "2 files verified" in reason

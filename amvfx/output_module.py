@@ -265,7 +265,8 @@ def summary(resolved, passes):
 COLLISION_POLICIES = ("overwrite", "fail", "version")
 _SEQ_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 _VIDEO_FILE_EXTS = (".mp4", ".mov", ".mkv", ".webm")
-_MANAGED_FILES = ("manifest.json", "relight_settings.json", "relit.mp4",
+_MANAGED_FILES = ("manifest.json", "contact_sheet.png",
+                  "relight_settings.json", "relit.mp4",
                   "relit.mov", "relit.mkv", "relit.webm",
                   "relit_preview.png",
                   # Fusion/Nuke layouts (host_layout.write_layouts)

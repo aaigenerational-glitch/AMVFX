@@ -379,12 +379,25 @@ function applySettings(s, forceKeys) {
   // GPU profile came back with high-quality alpha unchecked (no
   // change event fires here), silently using the lite alpha model.
   restoreSelect("gen-device", s.device, "auto");
+  restoreSelect("gen-onnx-provider", s.onnx_provider, "auto");
+  $("gen-onnx-fp16").checked = s.onnx_fp16 === true;
   $("gen-alpha-quality").checked = !!s.alpha_quality;
   restoreSelect("gen-speed-profile", s.speed_profile, "balanced");
   restoreSelect("gen-alpha-size", String(s.alpha_size ?? 0), "0");
   restoreSelect("gen-depth-size", String(s.depth_size ?? 0), "0");
+  restoreSelect("gen-depth-polarity", s.depth_polarity, "near-white");
+  restoreSelect("gen-alpha-source", s.alpha_source, "auto");
   $("gen-marigold-steps").value = s.marigold_steps ?? 0;
   restoreSelect("gen-encode-preset", s.encode_preset || "", "");
+  $("gen-keep-blinks").checked = s.keep_blinks !== false;
+  $("gen-settings-in-output-name").checked =
+    s.settings_in_output_name === true;
+  // Restored controls get a truthful Will run line immediately
+  // (no checkbox sync here: applySettings runs on every save, so
+  // syncing would uncheck a deliberate manual force; profile /
+  // alpha-size changes are what sync the box).
+  if (typeof renderEffectiveSettings === "function")
+    renderEffectiveSettings();
   restoreSelect("gen-collision", s.collision_policy, "overwrite");
   $("gen-resume").checked = s.resume !== false;
   restoreSelect("gen-output-mode", s.output_mode, "sequence");
@@ -438,6 +451,19 @@ function syncHeroVideo() {
   }
 }
 document.addEventListener("visibilitychange", syncHeroVideo);
+// OS reduced-motion can toggle while the app is open (Windows
+// accessibility settings, macOS Reduce Motion): motionReduced reads
+// the query live, but nothing re-applied it, so hero video/particles
+// kept moving (or stayed stopped) until the next settings save.
+// Re-apply from saved state only -- an empty force set, so unsaved
+// Customize edits are not clobbered.
+if (reducedMotionQuery.addEventListener)
+  reducedMotionQuery.addEventListener("change", () => {
+    if (state && state.settings &&
+        Object.keys(state.settings).length)
+      applySettings(state.settings, new Set());
+    syncHeroVideo();
+  });
 async function showHeroMedia(path) {
   const img = $("hero-media"), vid = $("hero-video");
   const seq = ++heroMediaSeq;
@@ -779,10 +805,22 @@ function renderHistory(entries) {
     const when = String(e.time || "").slice(0, 16).replace("T", " ");
     const mode = [e.output_mode, e.resumed ? "reused" : ""]
       .filter(Boolean).join(" · ");
+    const hr = e.hold_report;
+    const held = hr && Number(hr.count) > 0
+      ? `${hr.count}/${hr.frames} held frames reused` : "";
+    const cuts = Array.isArray(e.scene_cuts) ? e.scene_cuts : [];
+    const cutNote = cuts.length
+      ? `${cuts.length} scene cut(s) at frame(s) ` +
+        cuts.slice(0, 12).join(", ") : "";
     const detail = [when, e.profile, mode,
       e.frames ? e.frames + " frame(s)" : "", e.resolution,
-      Array.isArray(e.passes) ? e.passes.join(", ") : ""]
+      Array.isArray(e.passes) ? e.passes.join(", ") : "",
+      held, cutNote,
+      e.depth_convention ? "depth " + e.depth_convention : ""]
       .filter(Boolean).join(" · ");
+    const sheet = e.contact_sheet
+      ? `<img class="result-img" data-contact-sheet="${esc(e.contact_sheet)}" ` +
+        `alt="Pass-monitor contact sheet for ${esc(e.input || "job")}">` : "";
     const missing = Array.isArray(e.missing_passes)
       ? e.missing_passes : [];
     const avail = e.available
@@ -802,7 +840,7 @@ function renderHistory(entries) {
         }[e.status] || (e.output_exists
           ? "manifest missing" : "folder missing")}</span>`;
     return `<div class="card"><h3>${esc(e.input || "job")}</h3>` +
-      `<p>${esc(detail)}</p><p>${esc(e.output || "")}</p>${avail}</div>`;
+      `<p>${esc(detail)}</p><p>${esc(e.output || "")}</p>${sheet}${avail}</div>`;
   }).join("");
   el.querySelectorAll("[data-history-open]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -822,6 +860,13 @@ function renderHistory(entries) {
       $("stage-char").dispatchEvent(new Event("input"));
       goto("stage");
     }));
+  // Pass-monitor sheets load through the same tokened /file URL
+  // as preset thumbs; a sheet deleted since annotation just
+  // stays alt text instead of breaking the history list.
+  el.querySelectorAll("[data-contact-sheet]").forEach(async (img) => {
+    try { img.src = await fileUrl(img.dataset.contactSheet); }
+    catch (e) { /* alt text names the sheet */ }
+  });
 }
 let historyClearBusy = false;
 $("gen-history-clear").addEventListener("click", async () => {
@@ -860,25 +905,157 @@ $("gen-history-clear").addEventListener("click", async () => {
   }
 });
 
+// Pass-monitor contact sheet in the Generate result: shown only
+// for the job on screen (cleared with the old previews on a new
+// run / error / input change), caption naming scene cuts and any
+// missing/empty passes the sheet report found.
+async function renderContactSheet(result) {
+  const box = $("gen-contact-sheet");
+  if (!box) return;
+  const sheet = result && result.contact_sheet;
+  const cuts = Array.isArray(result && result.scene_cuts)
+    ? result.scene_cuts : [];
+  if (!sheet || !sheet.path) { box.hidden = true; return; }
+  const noted = [];
+  if (Array.isArray(sheet.missing_passes) && sheet.missing_passes.length)
+    noted.push("missing: " + sheet.missing_passes.join(", "));
+  if (Array.isArray(sheet.empty_passes) && sheet.empty_passes.length)
+    noted.push("empty (all-zero): " + sheet.empty_passes.join(", "));
+  $("gen-contact-sheet-caption").textContent =
+    `Pass monitor: ${sheet.path} — ` +
+    `${(sheet.passes || []).join(", ")} x frame(s) ` +
+    `${(sheet.keyframes || []).join(", ")}` +
+    (cuts.length ? ` · ${cuts.length} scene cut(s) at frame(s) ` +
+      cuts.slice(0, 12).join(", ") : " · no scene cuts") +
+    (noted.length ? ` · ${noted.join("; ")}` : "");
+  box.hidden = false;
+  try {
+    $("gen-contact-sheet-img").src =
+      (await fileUrl(sheet.path)) + "&t=" + Date.now();
+  } catch (e) { box.hidden = true; }
+}
+function clearContactSheet() {
+  const box = $("gen-contact-sheet");
+  if (box) box.hidden = true;
+  const img = $("gen-contact-sheet-img");
+  if (img) img.removeAttribute("src");
+}
+
 // ---- generate ----
-// Profile must NOT force alpha 1024 (John: fastest chosen, alpha
-// 1024 ran anyway). The speed profile owns alpha size; sync the
-// legacy checkbox to it so what the UI shows is what runs.
+// Effective-settings truth: mirror of amvfx/speed.py PROFILES +
+// resolve() so the "Will run" line is live on every control
+// change; the preflight probe's effective_settings (engine truth)
+// overwrites it when a probe returns. Keep the two in sync --
+// tests pin both against the same cases.
+const SPEED_PROFILES = {
+  ultra: { alpha_size: 512, depth_size: 196, marigold_steps: 1,
+    encode_preset: "ultrafast", max_width_cap: 1280 },
+  speed: { alpha_size: 512, depth_size: 256, marigold_steps: 2,
+    encode_preset: "veryfast", max_width_cap: 0 },
+  balanced: { alpha_size: 512, depth_size: 384, marigold_steps: 4,
+    encode_preset: "medium", max_width_cap: 0 },
+  quality: { alpha_size: 1024, depth_size: 518, marigold_steps: 8,
+    encode_preset: "slow", max_width_cap: 0 } };
+function computeEffectiveSettings(profile, alphaQuality, alphaSize,
+    depthSize, marigoldSteps, encodePreset, keepBlinks) {
+  const base = SPEED_PROFILES[profile] || SPEED_PROFILES.balanced;
+  const eff = { speed_profile: SPEED_PROFILES[profile] ? profile
+      : "balanced", alpha_size: base.alpha_size,
+    depth_size: base.depth_size,
+    marigold_steps: base.marigold_steps,
+    encode_preset: base.encode_preset,
+    max_width_cap: base.max_width_cap,
+    keep_blinks: keepBlinks !== false, ignored_overrides: [] };
+  if (alphaQuality && !alphaSize &&
+      (profile === "ultra" || profile === "speed"))
+    eff.ignored_overrides.push("alpha_quality");
+  else if (alphaQuality && !alphaSize) eff.alpha_size = 1024;
+  else if (!alphaQuality && !alphaSize && profile === "quality")
+    eff.alpha_size = 512;
+  else if (alphaSize && !!alphaQuality !== (alphaSize >= 1024))
+    eff.ignored_overrides.push("alpha_quality");
+  if (alphaSize) eff.alpha_size = alphaSize;
+  if (depthSize) eff.depth_size = depthSize;
+  if (marigoldSteps) eff.marigold_steps = marigoldSteps;
+  if (encodePreset) eff.encode_preset = encodePreset;
+  eff.alpha_quality = eff.alpha_size >= 1024;
+  return eff;
+}
+function renderEffectiveSettings(eff) {
+  const el = $("gen-effective-settings");
+  if (!el) return;
+  const stepsRaw = $("gen-marigold-steps").value;
+  if (!eff && (stepsRaw === "" ||
+      !Number.isInteger(Number(stepsRaw)) ||
+      Number(stepsRaw) < 0 || Number(stepsRaw) > 100)) {
+    el.textContent = "Will run: fix Marigold steps — a whole " +
+      "number 0-100 (0 = from speed profile).";
+    return;
+  }
+  eff = eff || computeEffectiveSettings(
+    $("gen-speed-profile").value, $("gen-alpha-quality").checked,
+    Number($("gen-alpha-size").value),
+    Number($("gen-depth-size").value), Number(stepsRaw),
+    $("gen-encode-preset").value,
+    $("gen-keep-blinks").checked);
+  el.textContent = `Will run: alpha ${eff.alpha_size} ` +
+    `(${$("gen-alpha-source").value} source) · depth ` +
+    `${eff.depth_size} · steps ${eff.marigold_steps} · encode ` +
+    `${eff.encode_preset} · keep-blinks ` +
+    `${eff.keep_blinks === false ? "OFF" : "on"}` +
+    ($("gen-settings-in-output-name").checked
+      ? ` · folder suffix _amvfx_${eff.speed_profile}` +
+        `_a${eff.alpha_size}_d${eff.depth_size}` : "") +
+    (eff.max_width_cap && !Number($("gen-max-width").value)
+      ? ` · width capped ${eff.max_width_cap}px` : "") +
+    ((eff.ignored_overrides || []).length
+      ? ` — ignored: ${eff.ignored_overrides.join(", ")} ` +
+        `(set Alpha size 1024 explicitly to force it)` : "") + ".";
+}
+// The speed profile owns alpha size; sync the legacy checkbox for
+// ALL profiles so what the UI shows is what runs. Quality ->
+// Balanced used to leave the box checked, so Balanced silently
+// ran alpha 1024 under a label promising 512. An explicit Alpha
+// size wins over the profile default either way. (Manually
+// re-checking the box afterwards is an explicit force: Balanced
+// honours it at 1024, Ultra/Speed ignore it -- the Will run line
+// says which.)
+function syncAlphaQualityCheckbox() {
+  const size = Number($("gen-alpha-size").value);
+  $("gen-alpha-quality").checked = size
+    ? size >= 1024
+    : $("gen-speed-profile").value === "quality";
+}
 $("gen-speed-profile").addEventListener("change", () => {
-  const sp = $("gen-speed-profile").value;
-  if (sp === "ultra" || sp === "speed")
-    $("gen-alpha-quality").checked = false;
-  else if (sp === "quality")
-    $("gen-alpha-quality").checked = true;
+  syncAlphaQualityCheckbox();
+  renderEffectiveSettings();
+  clearSuggestion();  // a manual pick supersedes the suggestion
 });
+$("gen-alpha-size").addEventListener("change", () => {
+  syncAlphaQualityCheckbox();
+  renderEffectiveSettings();
+});
+["gen-alpha-quality", "gen-depth-size", "gen-marigold-steps",
+ "gen-encode-preset", "gen-keep-blinks",
+ "gen-settings-in-output-name",
+ "gen-max-width"].forEach((id) => {
+  $(id).addEventListener("change", () => renderEffectiveSettings());
+  $(id).addEventListener("input", () => renderEffectiveSettings());
+});
+renderEffectiveSettings();
 function renderDeviceHint() {
   const d = state.devices;
   if (!d) return;
   const onnx = d.onnx || {}, torch = d.torch || {};
   $("gen-device-hint").textContent =
     `Detected: ONNX depth/alpha on ${onnx.provider || "?"} ` +
-    `(${onnx.device || "?"}) · Marigold torch on ${torch.device || "?"}` +
-    (onnx.fallback_reason ? ` — ${onnx.fallback_reason}` : "");
+    `(${onnx.device || "?"}, ${onnx.precision || "fp32"})` +
+    (onnx.provider_preference && onnx.provider_preference !== "auto"
+      ? ` · preference ${onnx.provider_preference}` : "") +
+    ` · Marigold torch on ${torch.device || "?"}` +
+    (onnx.fallback_reason ? ` — ${onnx.fallback_reason}` : "") +
+    (onnx.precision_fallback_reason
+      ? ` — ${onnx.precision_fallback_reason}` : "");
 }
 $("gen-pick").addEventListener("click", async () => {
   if (!window.amvfx) return;
@@ -920,7 +1097,7 @@ function renderOutputModule() {
     warn = " No alpha channel in this codec — alpha pass is a grayscale movie.";
   if (mode === "video")
     warn += " Still images force a sequence; video mode needs a video input.";
-  $("gen-om-hint").textContent = `Will produce: ${files}, manifest.json.${warn}`;
+  $("gen-om-hint").textContent = `Will produce: ${files}, contact_sheet.png (pass monitor), manifest.json.${warn}`;
 }
 ["gen-output-mode", "gen-exr-companion", "gen-imgfmt", "gen-container",
  "gen-codec"].forEach((id) =>
@@ -961,12 +1138,19 @@ function readGenerateRange() {
 function generateSettingsPatch() {
   return { profile: $("gen-profile").value,
     device: $("gen-device").value,
+    onnx_provider: $("gen-onnx-provider").value,
+    onnx_fp16: $("gen-onnx-fp16").checked,
     alpha_quality: $("gen-alpha-quality").checked,
     speed_profile: $("gen-speed-profile").value,
     alpha_size: Number($("gen-alpha-size").value),
     depth_size: Number($("gen-depth-size").value),
+    depth_polarity: $("gen-depth-polarity").value,
+    alpha_source: $("gen-alpha-source").value,
     marigold_steps: Number($("gen-marigold-steps").value),
     encode_preset: $("gen-encode-preset").value,
+    keep_blinks: $("gen-keep-blinks").checked,
+    settings_in_output_name:
+      $("gen-settings-in-output-name").checked,
     collision_policy: $("gen-collision").value,
     resume: $("gen-resume").checked,
     output_mode: $("gen-output-mode").value,
@@ -978,9 +1162,13 @@ function generateSettingsPatch() {
     export_fps: Number($("gen-fps").value),
     max_width: Number($("gen-max-width").value) };
 }
-["gen-profile", "gen-device", "gen-alpha-quality", "gen-speed-profile",
- "gen-alpha-size", "gen-depth-size", "gen-marigold-steps",
- "gen-encode-preset", "gen-collision",
+["gen-profile", "gen-device", "gen-onnx-provider", "gen-onnx-fp16",
+ "gen-alpha-quality", "gen-speed-profile",
+ "gen-alpha-size", "gen-depth-size", "gen-depth-polarity",
+ "gen-alpha-source",
+ "gen-marigold-steps",
+ "gen-encode-preset", "gen-keep-blinks",
+ "gen-settings-in-output-name", "gen-collision",
  "gen-resume", "gen-output-mode", "gen-exr-companion", "gen-imgfmt",
  "gen-container", "gen-codec", "gen-crf", "gen-fps",
  "gen-max-width"].forEach((id) =>
@@ -1016,10 +1204,17 @@ function renderSettingsNote() {
     : mode === "exr" ? "multi-layer EXR"
     : `${(s.image_format || "png").toUpperCase()} sequence`;
   const warnings = state.settings_warnings || [];
+  // Effective alpha, not the raw legacy checkbox: balanced with a
+  // stale checked box runs 1024, ultra with one runs 512 -- the
+  // note must say the size that will actually run.
+  const effAlpha = computeEffectiveSettings(
+    s.speed_profile || "balanced", !!s.alpha_quality,
+    Number(s.alpha_size) || 0, Number(s.depth_size) || 0,
+    Number(s.marigold_steps) || 0,
+    s.encode_preset || "").alpha_size;
   $("gen-settings-note").textContent =
     `Restored Generate settings: ${s.profile || "lite"} profile · ` +
-    `device ${s.device || "auto"} · alpha ` +
-    `${s.alpha_quality ? "high-quality (1024)" : "lite"} · ` +
+    `device ${s.device || "auto"} · alpha ${effAlpha} · ` +
     `${mode} · ${detail}` +
     (s.max_width ? ` · max width ${s.max_width}px` : "") +
     (s.exr_companion && mode !== "exr" ? " · + EXR companion" : "") +
@@ -1062,6 +1257,7 @@ $("gen-run").addEventListener("click", async () => {
   if (!input) {
     genResultInput = null;
     $("gen-previews").innerHTML = "";
+    clearContactSheet();
     $("gen-status").textContent =
       "Error: pick an image or video first (Browse… or drop a file).";
     return;
@@ -1069,18 +1265,26 @@ $("gen-run").addEventListener("click", async () => {
   $("gen-run").disabled = true;
   genResultInput = null;
   $("gen-previews").innerHTML = ""; // old job's thumbs are not this run's
+  clearContactSheet(); // nor is its pass-monitor sheet
   $("gen-status").textContent =
     "Generating passes locally for " + input.split(/[\\/]/).pop() + "…";
   try {
     const r = await runJob("generate", {
       input: input, profile: $("gen-profile").value,
       device: $("gen-device").value,
+      onnx_provider: $("gen-onnx-provider").value,
+      onnx_fp16: $("gen-onnx-fp16").checked,
       alpha_quality: $("gen-alpha-quality").checked,
       speed_profile: $("gen-speed-profile").value,
       alpha_size: Number($("gen-alpha-size").value),
       depth_size: Number($("gen-depth-size").value),
+      depth_polarity: $("gen-depth-polarity").value,
+      alpha_source: $("gen-alpha-source").value,
       marigold_steps: Number($("gen-marigold-steps").value),
       encode_preset: $("gen-encode-preset").value,
+      keep_blinks: $("gen-keep-blinks").checked,
+      settings_in_output_name:
+        $("gen-settings-in-output-name").checked,
       output_mode: $("gen-output-mode").value,
       exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
@@ -1113,8 +1317,22 @@ $("gen-run").addEventListener("click", async () => {
     $("gen-status").textContent = (r.manifest && r.manifest.resumed
       ? `Reused completed job: ${r.job_dir} (${r.manifest.resume_reason || "identical settings"}) — presets below are rendered on YOUR clip.`
       : `Done: ${r.job_dir} — presets below are rendered on YOUR clip.`) +
+      (r.hold_report && Number(r.hold_report.count) > 0
+        ? ` ${r.hold_report.count}/${r.hold_report.frames} held ` +
+          `frames reused (threshold ${r.hold_report.threshold}).`
+        : "") +
+      (r.depth_convention
+        ? ` Depth: ${r.depth_convention}.` : "") +
+      (r.alpha_source_effective === "input"
+        ? " Alpha: embedded input alpha passthrough (no model)."
+        : r.alpha_source_effective === "chroma"
+          ? " Alpha: chroma key." : "") +
+      (Array.isArray(r.scene_cuts) && r.scene_cuts.length
+        ? ` ${r.scene_cuts.length} scene cut(s) at frame(s) ` +
+          `${r.scene_cuts.slice(0, 12).join(", ")}.` : "") +
       ((r.warnings || []).length
         ? ` ⚠ ${r.warnings.join("; ")}` : "");
+    renderContactSheet(r);
     renderThumbs($("gen-previews"), r.preset_previews, (p) => {
       goto("relight"); renderRelight(p.preset);
     });
@@ -1122,6 +1340,7 @@ $("gen-run").addEventListener("click", async () => {
   } catch (e) {
     genResultInput = null;
     $("gen-previews").innerHTML = "";
+    clearContactSheet();
     $("gen-status").textContent = "Error: " + e.message;
   } finally { $("gen-run").disabled = false; }
 });
@@ -1431,8 +1650,14 @@ $("gen-ffmpeg-install").addEventListener("click", async () => {
   btn.disabled = true;
   $("gen-ffmpeg-status").textContent = "Installing FFmpeg…";
   try {
-    const r = await api("POST", "/api/ffmpeg/install", {});
-    if (r.error) throw new Error(r.error);
+    // Polled job, not the synchronous route: the pip download can
+    // run minutes (600s pip timeout) but the shell kills a silent
+    // socket at 120s, which reported failure while the install
+    // kept running. The job also gives a real progress bar.
+    const r = await runJob("ffmpeg-install", {},
+                           "gen-ffmpeg-progress");
+    if (!r || r.error) throw new Error((r && r.error) ||
+                                       "no reply from the engine");
     renderFfmpegStatus(r);
   } catch (e) {
     $("gen-ffmpeg-status").textContent =
@@ -1441,15 +1666,93 @@ $("gen-ffmpeg-install").addEventListener("click", async () => {
 });
 $("system-check").addEventListener("click", async () => {
   const out = $("system-check-out");
-  out.textContent = "Checking GPU, memory, disk, FFmpeg…";
+  out.textContent = "Checking GPU, memory, disk, FFmpeg, models…";
   try {
     const r = await api("GET", "/api/system-check");
-    out.textContent = (r.rows || []).map((row) =>
-      row.name + ": " + row.detail +
-      (row.fix ? " -> " + row.fix : "")).join(" · ");
+    // Honour the engine's status: ok is true only with no
+    // warn/error rows, and the headline says so -- a check full
+    // of warnings must never read as a pass. Verdicts first
+    // (lite/gpu x speed profile ready / needs X), then every row
+    // with its status marker.
+    const status = r.status ||
+      (r.ok ? "ok" : "warn");
+    const headline = status === "ok"
+      ? "System Check: OK — everything ready."
+      : status === "error"
+        ? "System Check: ERRORS — see [error] rows below."
+        : "System Check: WARNINGS — not everything is ready; " +
+          "see [warn] rows below.";
+    const verdicts = (r.verdicts || []).map((v) =>
+      v.profile + "/" + v.speed_profile + ": " +
+      (v.ready ? "ready"
+               : "needs " + (v.needs || []).join("; ")));
+    const rows = (r.rows || []).map((row) =>
+      "[" + row.status + "] " + row.name + ": " + row.detail +
+      (row.fix ? " -> " + row.fix : ""));
+    out.textContent = [headline, ...verdicts, ...rows].join(" · ");
   } catch (e) {
     out.textContent = "System Check failed: " + e.message;
   }
+});
+$("diagnostics-export").addEventListener("click", async () => {
+  const btn = $("diagnostics-export");
+  const out = $("diagnostics-out");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  out.textContent = "Building diagnostics bundle (no footage)…";
+  try {
+    const r = await api("POST", "/api/diagnostics", {});
+    if (!r || r.error || !r.amvfx_diagnostics)
+      throw new Error((r && r.error) || "no reply from the engine");
+    downloadJson(r, "amvfx-diagnostics-" +
+      (r.version || "unknown") + ".json");
+    out.textContent = "Diagnostics downloaded — no footage or " +
+      "frames, paths as file names only. Review it before " +
+      "sharing.";
+  } catch (e) {
+    out.textContent = "Diagnostics export failed: " + e.message;
+  } finally { btn.disabled = false; }
+});
+$("workspace-cleanup").addEventListener("click", async () => {
+  const btn = $("workspace-cleanup");
+  const out = $("workspace-cleanup-out");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    // Dry run first, always: the confirm dialog names exactly
+    // what would be deleted and how many bytes, and only an
+    // explicit OK sends confirm:true. Active partial downloads,
+    // finished models and job folders are never candidates.
+    out.textContent = "Checking for stale partials and staging " +
+      "orphans (dry run, nothing deleted)…";
+    const plan = await api("POST", "/api/workspace-cleanup",
+      { confirm: false, older_than_days: 7 });
+    if (!plan || plan.error)
+      throw new Error((plan && plan.error) ||
+        "no reply from the engine");
+    if (!plan.candidate_count) {
+      out.textContent = "Workspace cleanup: " + plan.summary;
+      return;
+    }
+    const listing = (plan.candidates || []).map((c) =>
+      `${c.kind}: ${c.size_bytes} bytes — ${c.path}`).join("\n");
+    if (!confirm(`Delete ${plan.candidate_count} item(s), ` +
+        `${plan.candidate_bytes} bytes total?\n\n${listing}` +
+        "\n\nActive partial downloads, finished models and " +
+        "job folders are kept. This cannot be undone."))
+    {
+      out.textContent = "Workspace cleanup cancelled — " +
+        plan.summary;
+      return;
+    }
+    const r = await api("POST", "/api/workspace-cleanup",
+      { confirm: true, older_than_days: 7 });
+    if (!r || r.error)
+      throw new Error((r && r.error) || "no reply from the engine");
+    out.textContent = "Workspace cleanup: " + r.summary;
+  } catch (e) {
+    out.textContent = "Workspace cleanup failed: " + e.message;
+  } finally { btn.disabled = false; }
 });
 $("sync-extensions").addEventListener("click", async () => {
   const btn = $("sync-extensions");
@@ -2430,6 +2733,65 @@ $("rel-live").addEventListener("change", () => {
 // on pick -- not after clicking Generate -- and the preview player
 // steps frames at the source's real fps instead of a guess.
 let genProbeSeq = 0;
+// Suggest Settings Apply: preflight returns a structured
+// suggestion {speed_profile, reason, hold_ratio}; it is shown
+// with an Apply button and NEVER auto-applied -- only the click
+// sets the speed-profile control, saves, and re-probes.
+let pendingSuggestion = null;
+function clearSuggestion() {
+  pendingSuggestion = null;
+  const btn = $("gen-apply-suggestion");
+  if (btn) btn.hidden = true;
+}
+function renderSuggestion(sug, path) {
+  const btn = $("gen-apply-suggestion");
+  if (!btn || !sug || !SPEED_PROFILES[sug.speed_profile] ||
+      (sug.speed_profile === $("gen-speed-profile").value &&
+       (sug.keep_blinks !== false) ===
+         $("gen-keep-blinks").checked)) {
+    clearSuggestion();
+    return;
+  }
+  pendingSuggestion = { profile: sug.speed_profile,
+    reason: sug.reason || "",
+    keepBlinks: sug.keep_blinks !== false,
+    holdRatio: Number(sug.hold_ratio) || 0, path };
+  const label = sug.speed_profile[0].toUpperCase() +
+    sug.speed_profile.slice(1);
+  btn.textContent = `Apply suggested profile: ${label} ` +
+    `(${Math.round(pendingSuggestion.holdRatio * 100)}% ` +
+    "held frames" +
+    (pendingSuggestion.keepBlinks !==
+       $("gen-keep-blinks").checked
+      ? `, keep-blinks ${pendingSuggestion.keepBlinks
+          ? "on" : "off"}` : "") + ")";
+  btn.hidden = false;
+}
+$("gen-apply-suggestion").addEventListener("click", async () => {
+  if (!pendingSuggestion) return;
+  const { profile, path, keepBlinks } = pendingSuggestion;
+  if ($("gen-input").value.trim() !== path) {
+    clearSuggestion();  // suggestion belonged to the old clip
+    return;
+  }
+  $("gen-speed-profile").value = profile;
+  $("gen-keep-blinks").checked = keepBlinks !== false;
+  syncAlphaQualityCheckbox();
+  renderEffectiveSettings();
+  clearSuggestion();
+  try {
+    await saveSettings(generateSettingsPatch());
+  } catch (e) {
+    $("gen-status").textContent =
+      "Applied suggested profile " + profile +
+      " but could not save it: " + e.message;
+    return;
+  }
+  if ($("gen-input").value.trim() !== path) return;
+  $("gen-status").textContent =
+    "Applied suggested profile " + profile + " — re-checking…";
+  probeGenerateInput(path, "");
+});
 async function probeGenerateInput(path, note) {
   const seq = ++genProbeSeq;
   // The status line claims readiness for the request Generate will
@@ -2449,6 +2811,7 @@ async function probeGenerateInput(path, note) {
           "before generating."
         : "");
   if (invalid) {
+    clearSuggestion();
     if (!$("gen-run").disabled &&
         $("gen-input").value.trim() === path)
       $("gen-status").textContent =
@@ -2461,6 +2824,22 @@ async function probeGenerateInput(path, note) {
     r = await api("POST", "/api/preflight", {
       input: path, profile: $("gen-profile").value,
       device: $("gen-device").value,
+      onnx_provider: $("gen-onnx-provider").value,
+      onnx_fp16: $("gen-onnx-fp16").checked,
+      // Speed fields identical to the Generate payload: omitting
+      // them probed balanced/512 whatever was dialled in, so
+      // Suggested/preflight/estimates described another job.
+      alpha_quality: $("gen-alpha-quality").checked,
+      speed_profile: $("gen-speed-profile").value,
+      alpha_size: Number($("gen-alpha-size").value),
+      depth_size: Number($("gen-depth-size").value),
+      depth_polarity: $("gen-depth-polarity").value,
+      alpha_source: $("gen-alpha-source").value,
+      marigold_steps: Number($("gen-marigold-steps").value),
+      encode_preset: $("gen-encode-preset").value,
+      keep_blinks: $("gen-keep-blinks").checked,
+      settings_in_output_name:
+        $("gen-settings-in-output-name").checked,
       output_mode: $("gen-output-mode").value,
       exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
@@ -2474,6 +2853,10 @@ async function probeGenerateInput(path, note) {
   if (seq !== genProbeSeq || $("gen-input").value.trim() !== path)
     return;  // a newer pick won; never paint the old probe
   const info = (r && r.info) || {};
+  // Engine truth overwrites the client-mirror Will run line.
+  const effSettings = info.effective_settings ||
+    (r && r.effective_settings);
+  if (effSettings) renderEffectiveSettings(effSettings);
   if (genPlayer.mode === "video" && info.fps) {
     genPlayer.fps = info.fps;
     genPlayer.fpsKnown = !info.fps_fallback;
@@ -2482,6 +2865,7 @@ async function probeGenerateInput(path, note) {
   if ($("gen-run").disabled) return;  // a generate owns the status line
   const name = path.split(/[\\/]/).pop();
   if (r && r.error) {
+    clearSuggestion();
     // A refused probe (e.g. invalid trim) must not paint
     // "preflight OK" over a request Generate would reject.
     $("gen-status").textContent =
@@ -2489,6 +2873,7 @@ async function probeGenerateInput(path, note) {
     return;
   }
   if (r && r.errors && r.errors.length) {
+    clearSuggestion();
     $("gen-status").textContent =
       "Previewing " + name + " — preflight: " + r.errors.join("; ") +
       note;
@@ -2513,9 +2898,15 @@ async function probeGenerateInput(path, note) {
     bits.push("output -> " + preview.output_dir);
   const warn = (r && r.warnings && r.warnings.length)
     ? " Warning: " + r.warnings.join("; ") : "";
-  const sug = info.suggestion;
+  const sug = info.suggestion || (r && r.suggestion);
+  renderSuggestion(sug, path);
   const sugTxt = sug
-    ? " Suggested: " + sug.speed_profile + " (" + sug.reason + ")."
+    ? " Suggested: " + sug.speed_profile + " (" + sug.reason + ")" +
+      (sug.speed_profile === $("gen-speed-profile").value &&
+         (sug.keep_blinks !== false) ===
+           $("gen-keep-blinks").checked
+        ? " — already selected."
+        : " — Apply button below, nothing changed yet.")
     : "";
   $("gen-status").textContent =
     "Previewing " + name +
@@ -2526,6 +2917,7 @@ async function probeGenerateInput(path, note) {
 // generate: preview chosen clip immediately (browse, type, or drop)
 let genPreviewPath = null;
 function previewChosenClip(path) {
+  clearSuggestion();
   path = (path || "").trim();
   const cleared = invalidateGenerateResult(path);
   let note = cleared
@@ -2598,9 +2990,16 @@ function scheduleGenerateReprobe() {
       probeGenerateInput(genPreviewPath, "");
   }, 400);
 }
-["gen-profile", "gen-device", "gen-output-mode", "gen-exr-companion",
+["gen-profile", "gen-device", "gen-onnx-provider", "gen-onnx-fp16",
+ "gen-output-mode", "gen-exr-companion",
  "gen-imgfmt", "gen-container", "gen-codec", "gen-crf", "gen-fps",
- "gen-max-width", "gen-collision", "gen-start", "gen-end"]
+ "gen-max-width", "gen-collision", "gen-start", "gen-end",
+ // Speed controls feed the probe payload too: without these,
+ // changing profile/alpha/depth/steps/encode left Suggested and
+ // the preflight estimate describing the previous settings.
+ "gen-alpha-quality", "gen-speed-profile", "gen-alpha-size",
+ "gen-depth-size", "gen-depth-polarity", "gen-alpha-source",
+ "gen-marigold-steps", "gen-encode-preset"]
   .forEach((id) => {
     $(id).addEventListener("change", scheduleGenerateReprobe);
     $(id).addEventListener("input", scheduleGenerateReprobe);

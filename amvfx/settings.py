@@ -60,12 +60,19 @@ DEFAULT_SETTINGS = {
     "last_job_dir": "",
     "profile": "lite",
     "device": "auto",             # auto | gpu | cpu
+    "onnx_provider": "auto",      # auto | cuda | directml | coreml | cpu
+    "onnx_fp16": False,           # opt-in FP16 where the provider supports it
     "alpha_quality": False,       # legacy: force BiRefNet 1024 alpha
     "speed_profile": "balanced",  # ultra | speed | balanced | quality
     "alpha_size": 0,              # 0=profile | 512 | 1024
     "depth_size": 0,              # 0=profile | 256 | 384 | 518
+    "depth_polarity": "near-white",  # near-white (1=near) | near-black (exported depth only)
+    "alpha_source": "auto",       # auto | input (still passthrough) | model | chroma
     "marigold_steps": 0,          # 0=profile | 1-100
     "encode_preset": "",          # ''=profile | x264 preset name
+    "keep_blinks": True,          # region guard: blink-sized motion breaks a hold
+    "settings_in_output_name": False,  # opt-in: _amvfx_<profile>_a<alpha>_d<depth> job folder
+    "temporal_deflicker": 0.0,    # opt-in EMA strength 0-0.9 for depth/normal (0=off)
     "collision_policy": "overwrite",  # overwrite | version | fail
     "resume": True,               # reuse verified identical job
     "output_mode": "sequence",    # sequence | video | exr (exclusive)
@@ -93,11 +100,14 @@ _ENUMS = {
     "density": {"comfortable", "compact"},
     "motion": {"system", "full", "reduced"},
     "profile": {"lite", "gpu"},
+    "depth_polarity": {"near-white", "near-black"},
+    "alpha_source": {"auto", "input", "model", "chroma"},
     "speed_profile": {"ultra", "speed", "balanced", "quality"},
     "encode_preset": {"", "ultrafast", "superfast", "veryfast",
                       "faster", "fast", "medium", "slow", "slower",
                       "veryslow"},
     "device": {"auto", "gpu", "cpu"},
+    "onnx_provider": {"auto", "cuda", "directml", "coreml", "cpu"},
     "collision_policy": {"overwrite", "version", "fail"},
     "relight_output_mode": {"sequence", "video"},
     "relight_image_format": {"png", "jpeg", "tiff"},
@@ -109,13 +119,17 @@ _ENUMS = {
     "video_codec": {"h264", "h265", "prores", "vp9"},
 }
 _BOOL_KEYS = {"animations", "auto_update", "exr_companion",
-              "alpha_quality", "resume"}
+              "alpha_quality", "resume", "keep_blinks",
+              "settings_in_output_name", "onnx_fp16"}
 # export_fps is a float end to end (23.976 / 29.97 are standard
 # rates; pipeline + API accept them).  It used to sit in
 # _INT_RANGES, so a stored 23.976 silently truncated to 23 and the
 # restored Generate tab exported at the wrong rate.
 _FLOAT_RANGES = {  # key: (min, max)
     "export_fps": (0, 240),
+    # Mirrors pipeline.TEMPORAL_DEFLICKER_MAX: 1.0 would freeze
+    # the depth/normal at frame 0 for the whole shot.
+    "temporal_deflicker": (0, 0.9),
 }
 _INT_RANGES = {  # key: (min, max)
     "update_interval_hours": (1, 24 * 30),
@@ -214,6 +228,14 @@ def validate_settings(data, warnings=None):
                 continue
             lo, hi = _INT_RANGES[key]
             out[key] = max(lo, min(hi, num))
+            _SIZE_ENUMS = {"alpha_size": (0, 512, 1024),
+                      "depth_size": (0, 196, 256, 384, 518)}
+            if key in _SIZE_ENUMS and out[key] not in _SIZE_ENUMS[key]:
+                # Persisting alpha_size=777 made Generate reject a
+                # settings file the app itself saved (audit).
+                warn(f"{key}={num} is not one of "
+                     f"{list(_SIZE_ENUMS[key])} -- using 0 (profile)")
+                out[key] = 0
             if fnum != num:
                 # A stored 18.5 CRF used to truncate to 18 with no
                 # warning, while the API rejects fractional CRF.
@@ -356,6 +378,67 @@ def _existing_raw_settings(path):
         f.flush()
         os.fsync(f.fileno())
     return None
+
+
+def _user_file_corrupt(path, schema_key, inner_key):
+    """Raw bytes of a corrupt custom presets/looks file, else None.
+
+    Corrupt = unparseable, not an object, or a schema wrapper
+    whose inner collection is not an object. load_custom_* maps
+    all of those to {} (indistinguishable from "none yet"), so
+    without this check the next save rewrote the file from the
+    empty base and destroyed the only copy -- settings.json got
+    .bak protection, the Custom Presets Forever files did not.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return b""
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(data, dict):
+        return raw
+    if schema_key in data and not isinstance(data.get(inner_key),
+                                             dict):
+        return raw
+    return None
+
+
+def _preserve_corrupt_user_file(path, schema_key, inner_key):
+    """Back a corrupt presets/looks file up to <path>.bak before
+    a write replaces it. Backup failure raises, writing nothing."""
+    raw = _user_file_corrupt(path, schema_key, inner_key)
+    if raw is None:
+        return
+    with open(path + ".bak", "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def user_data_warnings():
+    """Plain-language warnings for corrupt presets/looks files,
+    surfaced in /api/status instead of silently showing none."""
+    out = []
+    for name, schema_key, inner_key, label in (
+            ("custom_presets.json", "amvfx_presets_schema",
+             "presets", "custom presets"),
+            ("custom_looks.json", "amvfx_looks_schema",
+             "looks", "custom looks")):
+        path = _path(name)
+        if _user_file_corrupt(path, schema_key, inner_key) \
+                is not None:
+            out.append(
+                f"Your {label} file ({path}) is corrupt and "
+                f"could not be read, so no {label} are shown. "
+                "Saving a new one first backs the corrupt file "
+                f"up to {name}.bak so nothing is lost.")
+    return out
 
 
 def load_settings():
@@ -599,6 +682,8 @@ def _json_safe_settings(value, _seen=None, _depth=0):
 
 
 def _write_custom_presets(presets):
+    _preserve_corrupt_user_file(_path("custom_presets.json"),
+                                "amvfx_presets_schema", "presets")
     _atomic_write_json(_path("custom_presets.json"),
                        {"amvfx_presets_schema": PRESET_SCHEMA,
                         "presets": presets})
@@ -802,6 +887,8 @@ def load_custom_looks():
 
 
 def _write_custom_looks(looks):
+    _preserve_corrupt_user_file(_path("custom_looks.json"),
+                                "amvfx_looks_schema", "looks")
     _atomic_write_json(_path("custom_looks.json"),
                        {"amvfx_looks_schema": LOOKS_SCHEMA,
                         "looks": looks})

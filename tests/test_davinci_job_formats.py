@@ -243,11 +243,11 @@ def fake_resolve(monkeypatch, pool, project=True):
 def test_resolve_reuses_existing_bin(davinci, tmp_path, monkeypatch, capsys):
     job = str(tmp_path / "job")
     write(f"{job}/source.mov")
-    pool = _Pool(existing=["AMVFX_job"])
+    pool = _Pool(existing=[davinci.bin_name(job)])
     fake_resolve(monkeypatch, pool)
     assert davinci.main(job) == 0
     assert pool.added == []  # reused, not duplicated
-    assert pool.current.GetName() == "AMVFX_job"
+    assert pool.current.GetName() == davinci.bin_name(job)
     assert "imported 1/1" in capsys.readouterr().out
 
 

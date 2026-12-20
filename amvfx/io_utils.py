@@ -503,15 +503,25 @@ def load_image(path: str, max_width: int = 0) -> np.ndarray:
     return np.ascontiguousarray(rgb, dtype=np.float32)
 
 
-def load_image_rgba(path: str):
+def load_image_rgba(path: str, max_width: int = 0):
     """Load an image keeping its alpha channel: returns (rgb, alpha)
     float32 in [0, 1]. An image with no alpha channel (JPEG, plain
     RGB PNG) gets a fully opaque alpha instead of an error, so
     Character Stage can accept either an RGBA cut-out or a plain
-    character image plus a separate alpha pass."""
+    character image plus a separate alpha pass. ``max_width``
+    downscales rgb AND alpha together (same rounding as
+    load_image), so an alpha-passthrough still lines up with the
+    capped source/depth passes."""
+    import cv2
     raw, _orientation = _read_image_raw(path)
     rgb, alpha, _depth = normalise_decoded(raw, path)
-    return rgb, alpha
+    target = scaled_dimensions(rgb.shape[1], rgb.shape[0], max_width)
+    if target != (rgb.shape[1], rgb.shape[0]):
+        rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
+        alpha = cv2.resize(alpha, target,
+                           interpolation=cv2.INTER_AREA)
+    return (np.ascontiguousarray(rgb, dtype=np.float32),
+            np.ascontiguousarray(alpha, dtype=np.float32))
 
 
 def probe_video_fidelity(path: str) -> dict:
@@ -589,7 +599,9 @@ def probe_video_fidelity(path: str) -> dict:
         warnings.append(
             f"input video carries an embedded alpha channel "
             f"({info['pix_fmt']}) — decode drops it; the alpha pass "
-            "comes from the selected alpha backend, not the file")
+            "comes from the model/chroma alpha source, not the "
+            "file (alpha_source=input is stills-only: export an "
+            "RGBA still or image sequence to pass alpha through)")
     if info["hdr_transfer"] or (info["bit_depth"] or 8) > 8:
         detail = info["hdr_transfer"] or f"{info['bit_depth']}-bit"
         warnings.append(

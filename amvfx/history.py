@@ -80,6 +80,15 @@ def _pass_present(folder, name, exr_present):
     return exr_present
 
 
+def _clean_scene_cuts(value):
+    """[int frame indices] from a manifest/history value, else []."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [int(c) for c in value
+            if isinstance(c, int) and not isinstance(c, bool)
+            and c >= 0]
+
+
 def annotate_history(entries):
     """Copy entries with on-disk truth: does the output folder still
     hold a usable job? Existence of manifest.json alone used to read
@@ -103,6 +112,11 @@ def annotate_history(entries):
         row["manifest_valid"] = False
         row["source_present"] = False
         row["missing_passes"] = []
+        row["scene_cuts"] = _clean_scene_cuts(row.get("scene_cuts"))
+        # Contact-sheet path is only trusted once verified on
+        # disk below; a recorded path to a deleted sheet must not
+        # render a broken monitor image in Recent jobs.
+        row["contact_sheet"] = ""
         if not row["output_exists"]:
             row["status"] = "folder_missing"
         elif not row["manifest_exists"]:
@@ -128,6 +142,32 @@ def annotate_history(entries):
                         for f in os.listdir(exr_dir))
                 except OSError:
                     exr_present = False
+                if not isinstance(row.get("hold_report"), dict):
+                    hr = manifest.get("hold_report")
+                    row["hold_report"] = hr if isinstance(
+                        hr, dict) else None
+                if not row.get("depth_convention"):
+                    row["depth_convention"] = str(
+                        manifest.get("depth_convention") or "")
+                if not row["scene_cuts"]:
+                    row["scene_cuts"] = _clean_scene_cuts(
+                        manifest.get("scene_cuts"))
+                sheet = manifest.get("contact_sheet")
+                sheet_name = (sheet.get("file")
+                              if isinstance(sheet, dict) else None)
+                # Basename only, inside the job folder: a crafted
+                # manifest must not point Recent jobs elsewhere.
+                if (isinstance(sheet_name, str)
+                        and sheet_name
+                        and sheet_name == os.path.basename(sheet_name)
+                        and _nonempty_file(
+                            os.path.join(folder, sheet_name))):
+                    row["contact_sheet"] = os.path.join(
+                        folder, sheet_name)
+                elif _nonempty_file(os.path.join(
+                        folder, "contact_sheet.png")):
+                    row["contact_sheet"] = os.path.join(
+                        folder, "contact_sheet.png")
                 row["missing_passes"] = [
                     p for p in passes
                     if not _pass_present(folder, p, exr_present)]
@@ -146,7 +186,9 @@ def annotate_history(entries):
 
 def record_job(input_name, profile, passes, output_dir, frames,
                resolution, zip_path=None, path=None, when=None,
-               output_mode="", resumed=False):
+               output_mode="", resumed=False, hold_report=None,
+               depth_convention="", scene_cuts=None,
+               contact_sheet=""):
     """Append one job to the history file (newest kept, capped at
     MAX_ENTRIES). Returns the entry dict, or None if it could not be
     written. Never raises: history is best-effort and must not break
@@ -185,6 +227,15 @@ def record_job(input_name, profile, passes, output_dir, frames,
             "zip": str(zip_path or ""),
             "output_mode": str(output_mode or ""),
             "resumed": bool(resumed),
+            # Held-frame/depth truth rides into Recent jobs; older
+            # entries get it backfilled from the manifest in
+            # annotate_history.
+            "hold_report": (dict(hold_report)
+                            if isinstance(hold_report, dict)
+                            else None),
+            "depth_convention": str(depth_convention or ""),
+            "scene_cuts": _clean_scene_cuts(scene_cuts),
+            "contact_sheet": str(contact_sheet or ""),
         }
     except Exception:
         return None

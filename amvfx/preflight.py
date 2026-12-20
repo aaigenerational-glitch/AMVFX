@@ -162,7 +162,11 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                    start_frame=0, end_frame=0, max_frames=0,
                    max_width=0, output=None, speed_profile="balanced",
                    alpha_size=0, depth_size=0, marigold_steps=0,
-                   normal_backend="auto"):
+                   normal_backend="auto", alpha_quality=None,
+                   encode_preset="", alpha_source="auto",
+                   keep_blinks=True,
+                   settings_in_output_name=False,
+                   onnx_provider="auto", onnx_fp16=False):
     """Probe a generate request. Returns {ok, errors, warnings, info}.
 
     ``passes`` is the already-validated pass list (pipeline.validate_request);
@@ -175,6 +179,79 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         from .pipeline import LITE_PASSES, GPU_PASSES
         passes = list(LITE_PASSES if profile == "lite" else GPU_PASSES)
     info["passes"] = list(passes)
+    # Alpha source: requested now, effective once the input is
+    # probed (auto on a non-opaque RGBA still = input passthrough;
+    # explicit input on video / an alpha-less still is an error
+    # here, not a silent model substitution at generate time).
+    from .pipeline import validate_alpha_source
+    try:
+        alpha_source = validate_alpha_source(alpha_source)
+    except ValueError as exc:
+        errors.append(str(exc))
+        alpha_source = "auto"
+    info["alpha_source"] = {"requested": alpha_source,
+                            "effective": None}
+    try:
+        onnx_provider = devices.validate_provider_preference(
+            onnx_provider)
+    except ValueError as exc:
+        errors.append(str(exc))
+        onnx_provider = "auto"
+    try:
+        onnx_fp16 = devices.validate_fp16(onnx_fp16)
+    except ValueError as exc:
+        errors.append(str(exc))
+        onnx_fp16 = False
+    info["onnx_provider"] = onnx_provider
+    info["onnx_fp16"] = onnx_fp16
+    # Effective speed settings: what will actually run after the
+    # profile + per-pass overrides + legacy alpha_quality resolve,
+    # including overrides that get ignored. Computed up front (not
+    # only inside the estimate block) so it is present even when
+    # the input probe fails; an invalid speed value is a preflight
+    # error here, matching what Generate would reject.
+    from . import speed as _speed_early
+    try:
+        info["effective_settings"] = _speed_early.effective_settings(
+            speed_profile, alpha_quality=alpha_quality,
+            alpha_size=alpha_size, depth_size=depth_size,
+            marigold_steps=marigold_steps,
+            encode_preset=encode_preset,
+            keep_blinks=keep_blinks)
+    except ValueError as exc:
+        errors.append(str(exc))
+        info["effective_settings"] = None
+    if info["effective_settings"] and \
+            info["effective_settings"]["ignored_overrides"]:
+        warnings.append(
+            "ignored override(s): "
+            + ", ".join(info["effective_settings"]
+                        ["ignored_overrides"])
+            + f" — {info['effective_settings']['speed_profile']} "
+            f"runs alpha {info['effective_settings']['alpha_size']}; "
+            "set Alpha size explicitly to force 1024")
+
+    # Opt-in settings-in-output-name: the preview (and every check
+    # below -- naming, writability, disk, previous job) must name
+    # the suffixed folder Generate will actually write, e.g.
+    # clip_amvfx_balanced_a512_d384, never the unsuffixed folder
+    # the caller passed. apply_settings_suffix is idempotent, so
+    # a caller that already suffixed (desktop, before its
+    # collision-policy resolution) previews the same folder.
+    if not isinstance(settings_in_output_name, bool):
+        errors.append(
+            "settings_in_output_name must be true or false, "
+            f"got {settings_in_output_name!r}")
+        settings_in_output_name = False
+    settings_suffix = ""
+    if settings_in_output_name and info["effective_settings"]:
+        settings_suffix = naming.settings_suffix(
+            info["effective_settings"])
+        out_dir = naming.apply_settings_suffix(out_dir,
+                                               settings_suffix)
+        info["out_dir"] = str(out_dir)
+    info["settings_in_output_name"] = settings_in_output_name
+    info["settings_suffix"] = settings_suffix
 
     if input_inside_output(input_path, out_dir):
         errors.append(
@@ -280,13 +357,32 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                             probe.get("alpha_nonopaque"),
                         "exif_orientation":
                             probe.get("exif_orientation")}
-                    if probe.get("alpha_nonopaque"):
+                    from .pipeline import resolve_alpha_source
+                    try:
+                        info["alpha_source"]["effective"] = \
+                            resolve_alpha_source(
+                                alpha_source, alpha_backend,
+                                has_alpha_channel=bool(
+                                    probe.get("has_alpha")),
+                                alpha_nonopaque=bool(
+                                    probe.get("alpha_nonopaque")))
+                    except ValueError as exc:
+                        errors.append(str(exc))
+                        info["alpha_source"]["effective"] = "model"
+                    if probe.get("alpha_nonopaque") and \
+                            info["alpha_source"]["effective"] \
+                            != "input":
                         warnings.append(
                             "input image has a non-opaque embedded "
-                            "alpha channel — decode drops it; the "
-                            "source pass is opaque and the alpha "
-                            "pass comes from the selected alpha "
-                            "backend, not the file")
+                            "alpha channel, but "
+                            f"alpha_source={alpha_source} resolves "
+                            "to "
+                            f"{info['alpha_source']['effective']}, "
+                            "so the alpha pass does not come from "
+                            "the file (transparent pixels are "
+                            "neutral-filled before models) — set "
+                            "alpha_source=input (or auto) to pass "
+                            "the embedded matte through")
                     if probe.get("exif_orientation") not in (None, 1):
                         warnings.append(
                             f"EXIF orientation "
@@ -326,6 +422,23 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         fidelity = _io.probe_video_fidelity(str(input_path))
         info["input_fidelity"] = fidelity
         warnings.extend(fidelity.get("warnings") or [])
+        from .pipeline import resolve_alpha_source
+        try:
+            info["alpha_source"]["effective"] = \
+                resolve_alpha_source(alpha_source, alpha_backend,
+                                     is_video=True)
+        except ValueError as exc:
+            # alpha_source=input on video: refused, fix named in
+            # the error; the fidelity warning above already says
+            # embedded video alpha is dropped by decode.
+            errors.append(str(exc))
+            info["alpha_source"]["effective"] = "model"
+    if info["alpha_source"]["effective"] is None:
+        # Input missing/undecodable: tentative backend resolution
+        # (the missing-input error above is the real blocker).
+        from .pipeline import resolve_alpha_source
+        info["alpha_source"]["effective"] = resolve_alpha_source(
+            alpha_source, alpha_backend)
 
     # ---- NormalCrafter availability (fail before generate) -----------
     if normal_backend == "normalcrafter":
@@ -354,7 +467,10 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
     # and example filenames, before any model install/generate, so a
     # sanitised/truncated/versioned name is never a surprise.
     preview = {"output_dir": str(out_dir),
-               "job_folder": naming.folder_name(out_dir)}
+               "job_folder": naming.folder_name(out_dir),
+               "settings_in_output_name":
+                   info["settings_in_output_name"],
+               "settings_suffix": info["settings_suffix"]}
     if output is not None:
         from . import io_utils, output_module
         # H.264/H.265 movies pad odd dimensions up by one row/column;
@@ -437,7 +553,9 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
     # gpu normal-only job used to block on a model it never runs.
     needs_onnx = (any(p in passes for p in ("depth", "ao"))
                   or ("normal" in passes and profile != "gpu")
-                  or ("alpha" in passes and alpha_backend == "birefnet"))
+                  or ("alpha" in passes
+                      and info["alpha_source"]["effective"]
+                      == "model"))
     if needs_onnx:
         for dep, fix in (("onnxruntime", "pip install onnxruntime "
                           "(or onnxruntime-gpu / -directml for GPU)"),
@@ -457,12 +575,20 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
 
     # ---- device truth (warning, mirrors v0.115.0 fallback reasons) ----
     try:
-        report = devices.device_report(device)
+        report = devices.device_report(
+            device, provider_preference=onnx_provider,
+            fp16=onnx_fp16)
         info["devices"] = report
         for leg in ("onnx", "torch"):
             reason = (report.get(leg) or {}).get("fallback_reason")
-            if reason and str(device).lower() == "gpu":
+            if reason and (str(device).lower() == "gpu"
+                           or (leg == "onnx"
+                               and onnx_provider != "auto")):
                 warnings.append(reason)
+        precision_reason = (report.get("onnx") or {}).get(
+            "precision_fallback_reason")
+        if precision_reason:
+            warnings.append(precision_reason)
     except ValueError as exc:
         errors.append(str(exc))
 
@@ -531,24 +657,45 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         if is_video:
             try:
                 from . import suggest as suggest_mod
+                # Measured with the same keep-blinks guard the
+                # job will run, or the hold ratio (and the time
+                # estimates fed by it) describe a different job.
                 info["suggestion"] = suggest_mod.suggest_for_clip(
                     input_path,
                     info.get("frames_estimate") or 1,
-                    out_res[0], out_res[1], gpu=gpu)
+                    out_res[0], out_res[1], gpu=gpu,
+                    keep_blinks=keep_blinks,
+                    # Sample inside the trim the job will process,
+                    # never the whole clip (audit #5 remainder).
+                    start_frame=start_frame, end_frame=end_frame,
+                    max_frames=max_frames)
             except Exception:
                 info["suggestion"] = None
         hold_ratio = (info["suggestion"] or {}).get(
             "hold_ratio") or 0.0
-        info["time_estimates"] = {
-            name: speed_mod.estimate_seconds(
-                info.get("frames_estimate") or 1,
-                out_res[0], out_res[1], passes, profile=profile,
-                speed_profile=name, alpha_size=alpha_size,
-                depth_size=depth_size,
-                marigold_steps=marigold_steps, gpu=gpu,
-                hold_ratio=hold_ratio)
-            for name in ("ultra", "speed", "balanced", "quality")}
-        info["speed_profile"] = speed_profile
+        # The chosen profile is estimated at its EFFECTIVE settings
+        # (overrides + legacy alpha_quality, so a forced 1024 alpha
+        # costs ~4x the alpha term); the other profiles are pure
+        # profile estimates. Applying the user's overrides to every
+        # profile flattened the comparison the estimates exist for
+        # (explicit alpha 1024 made Ultra look like Quality).
+        chosen_profile = (info.get("effective_settings") or {}).get(
+            "speed_profile") or str(speed_profile or "balanced").lower()
+        info["time_estimates"] = {}
+        for name in ("ultra", "speed", "balanced", "quality"):
+            overrides = {}
+            if name == chosen_profile:
+                overrides = {"alpha_size": alpha_size,
+                             "depth_size": depth_size,
+                             "marigold_steps": marigold_steps,
+                             "alpha_quality": alpha_quality}
+            info["time_estimates"][name] = \
+                speed_mod.estimate_seconds(
+                    info.get("frames_estimate") or 1,
+                    out_res[0], out_res[1], passes, profile=profile,
+                    speed_profile=name, gpu=gpu,
+                    hold_ratio=hold_ratio, **overrides)
+        info["speed_profile"] = chosen_profile
     except Exception:
         info["time_estimates"] = {}
     if export_exr and not info["exr_available"]:
@@ -576,8 +723,35 @@ def summary_line(report):
     if est:
         bits.append(f"~{est:.0f}s estimated "
                     f"({info.get('speed_profile') or 'balanced'})")
+    onnx = ((info.get("devices") or {}).get("onnx") or {})
+    if onnx.get("provider"):
+        bits.append(
+            f"ONNX {onnx['provider']} "
+            f"{onnx.get('precision', 'fp32')}"
+            + (f" (preference {onnx['provider_preference']})"
+               if onnx.get("provider_preference") not in
+               (None, "auto") else ""))
+    alpha_src = (info.get("alpha_source") or {}).get("effective")
+    if alpha_src and alpha_src != "model":
+        bits.append(f"alpha {alpha_src}"
+                    + (" passthrough" if alpha_src == "input"
+                       else " key"))
+    eff = info.get("effective_settings") or {}
+    if eff:
+        bits.append(f"will run alpha {eff['alpha_size']} · depth "
+                    f"{eff['depth_size']} · steps "
+                    f"{eff['marigold_steps']}"
+                    + (" · keep-blinks on"
+                       if eff.get("keep_blinks", True)
+                       else " · keep-blinks OFF")
+                    + (f" · ignored: "
+                       f"{', '.join(eff['ignored_overrides'])}"
+                       if eff.get("ignored_overrides") else ""))
     head = "Preflight OK" + (f" ({', '.join(bits)})" if bits else "")
     preview = info.get("output_preview") or {}
+    if preview.get("settings_suffix"):
+        bits.append("settings in folder name "
+                    f"({preview['settings_suffix']})")
     if preview.get("output_dir"):
         head += f" -> {preview['output_dir']}"
         examples = preview.get("example_files") or []

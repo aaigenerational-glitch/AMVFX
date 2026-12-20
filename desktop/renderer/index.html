@@ -143,6 +143,17 @@
           <option value="auto">Auto (GPU when available, else CPU)</option>
           <option value="gpu">GPU (fall back to CPU with reason shown)</option>
           <option value="cpu">CPU only</option></select>
+        <label for="gen-onnx-provider">ONNX provider (alpha/depth)</label>
+        <select id="gen-onnx-provider">
+          <option value="auto">Auto (CUDA &gt; DirectML &gt; CoreML &gt; CPU)</option>
+          <option value="cuda">CUDA (NVIDIA)</option>
+          <option value="directml">DirectML (Windows GPU)</option>
+          <option value="coreml">CoreML (macOS)</option>
+          <option value="cpu">CPU only for ONNX</option></select>
+        <label class="check"><input type="checkbox" id="gen-onnx-fp16">
+          FP16 where the provider supports it (CoreML low-precision;
+          CUDA/DirectML FP16 graph; CPU stays FP32 — any fallback is
+          named, no speedup promised)</label>
         <label for="gen-speed-profile">Speed vs quality</label>
         <select id="gen-speed-profile">
           <option value="ultra">Ultra Fast (alpha 512, depth 196, Marigold 1 step, duplicate-frame reuse, 1280px cap, ultrafast encode)</option>
@@ -162,6 +173,16 @@
               <option value="256">256 — fast</option>
               <option value="384">384 — balanced</option>
               <option value="518">518 — quality</option></select></label>
+          <label>Alpha source
+            <select id="gen-alpha-source">
+              <option value="auto">Auto (still's embedded alpha passes through, else AI matte)</option>
+              <option value="input">Input alpha passthrough (RGBA still, no model)</option>
+              <option value="model">AI matte (BiRefNet model)</option>
+              <option value="chroma">Chroma key (green screen, no model)</option></select></label>
+          <label>Depth polarity (exported pass)
+            <select id="gen-depth-polarity">
+              <option value="near-white">Near = white (1 = near)</option>
+              <option value="near-black">Near = black (0 = near)</option></select></label>
           <label>Marigold steps (0 = profile)
             <input type="number" id="gen-marigold-steps" min="0" max="100" step="1" value="0"></label>
           <label>Encode preset (video)
@@ -176,6 +197,15 @@
         </div>
         <label class="check"><input type="checkbox" id="gen-alpha-quality">
           Force high-quality alpha (BiRefNet 1024 — slower, finer edges)</label>
+        <label class="check"><input type="checkbox" id="gen-keep-blinks" checked>
+          Keep blinks: blink-sized motion in one character region
+          breaks a held frame (untick for legacy full-frame-only
+          hold detection — faster reuse, small blinks can freeze)</label>
+        <label class="check"><input type="checkbox" id="gen-settings-in-output-name">
+          Settings in output name: job folder carries the effective
+          settings (e.g. clip_amvfx_balanced_a512_d384) instead of
+          clip_amvfx — off by default</label>
+        <p class="hint" id="gen-effective-settings" aria-live="polite"></p>
         <p class="hint" id="gen-device-hint"></p>
 
         <div class="sliders">
@@ -230,6 +260,10 @@
         <p class="hint" id="gen-om-hint"></p>
         <p class="hint" id="gen-ffmpeg-status">FFmpeg: checking…</p>
         <button id="gen-ffmpeg-install" type="button">Install / repair FFmpeg</button>
+        <div class="progress" id="gen-ffmpeg-progress" hidden role="progressbar" aria-label="FFmpeg install progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+          <div class="progress-bar"><div class="progress-fill"></div></div>
+        </div>
         <p class="hint" id="gen-settings-note"></p>
         <p class="hint">Missing models for the profile install
           automatically when you generate.</p>
@@ -239,6 +273,12 @@
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
         <p class="hint" id="gen-status" role="status" aria-live="polite"></p>
+        <button id="gen-apply-suggestion" type="button" hidden>Apply suggested profile</button>
+        <div id="gen-contact-sheet" hidden>
+          <p class="hint" id="gen-contact-sheet-caption"></p>
+          <img id="gen-contact-sheet-img" class="result-img"
+               alt="Pass-monitor contact sheet: every generated pass at up to three keyframes">
+        </div>
         <div id="gen-previews" class="thumb-grid"></div>
       </div>
       <div class="panel">
@@ -491,8 +531,18 @@
           <button id="open-installer">Open installer GUI</button>
           <button id="sync-extensions">Sync host extensions</button>
           <button id="system-check">System Check</button>
+          <button id="diagnostics-export">Download diagnostics</button>
+          <button id="workspace-cleanup">Workspace cleanup…</button>
         </div>
         <p class="hint" id="system-check-out"></p>
+        <p class="hint">Diagnostics is opt-in and stays on your
+          machine until you share the downloaded file: version,
+          system check, settings, recent job summaries and host
+          sync status — explicitly no footage or frames, paths as
+          file names only, secrets removed. Review it before
+          sending it to anyone.</p>
+        <p class="hint" id="diagnostics-out"></p>
+        <p class="hint" id="workspace-cleanup-out"></p>
         <label class="check"><input type="checkbox" id="upd-auto"> Auto-update</label>
         <label>Check every (hours)
           <input type="number" id="upd-interval" min="1" max="720" value="24"></label>

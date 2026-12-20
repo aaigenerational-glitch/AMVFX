@@ -54,10 +54,14 @@ Both panels offer two source modes:
 - **Use Selected Clip** — the layer selected in the active comp's
   timeline becomes the source:
   - a **footage layer** resolves to its file on disk;
-  - a **composition / precomp layer** is first rendered to a temp
-    movie through the render queue (H.264 template when available,
-    otherwise Lossless; the whole render queue renders), and that
-    movie becomes the source;
+  - a **composition / precomp layer** is first rendered to a unique
+    temp movie through the render queue (H.264 template when
+    available, otherwise Lossless; your other queued items are
+    unqueued first and re-queued afterwards, so only the selected
+    precomp renders — and the note warns that H.264 flattens
+    alpha, multi-select uses only the first layer, and effects on
+    the selected layer itself are not included), and that movie
+    becomes the source;
   - anything else (solid, text, shape, camera, footage with no file)
     reports a plain-language error instead of guessing.
 
@@ -123,6 +127,13 @@ specular, AO, shadows and line-art preserve, then:
   and imports the relit sequence on top. Settings are saved as
   `relight_settings.json` in the job folder and are interchangeable
   with the web app's Anime Relight panel.
+- **Read comp lights / Build rig** — Read scans the active comp's AE
+  light layers (position/colour/intensity/type at the playhead) into
+  the relight controls; Build creates labelled AE light layers
+  (`AMVFX key`, …) + the controls null in the active comp from the
+  current settings, replacing the previous AMVFX rig. AE lights
+  mirror the panel for AE 3D work; re-rendering changes the AMVFX
+  look.
 
 Note: AE has no native PBR shader for pass layers, so the exact math
 renders through the local AMVFX engine; the controls null records the

@@ -23,6 +23,30 @@ sys.path.insert(0, HERE)
 from install import PAYLOAD_ITEMS  # noqa: E402
 
 
+def payload_args(root=ROOT, sep=None):
+    """PyInstaller --add-data args for the payload.
+
+    DEST is a destination DIRECTORY (PyInstaller docs): a top-level
+    file needs dest "." or it lands at _MEIPASS/<item>/<item> --
+    which is exactly what the old f"{src}{sep}{item}" did to every
+    payload file (app.py, VERSION, requirements.txt, ...), so an
+    offline frozen install copied directories named app.py etc.
+    A missing payload item fails the build instead of silently
+    shipping an installer without it.
+    """
+    if sep is None:
+        sep = ";" if platform.system() == "Windows" else ":"
+    args = []
+    for item in PAYLOAD_ITEMS:
+        src = os.path.join(root, item)
+        if not os.path.exists(src):
+            raise SystemExit(
+                f"AMVFX installer build: payload item missing: {src}")
+        dest = item if os.path.isdir(src) else "."
+        args.append(f"--add-data={src}{sep}{dest}")
+    return args
+
+
 def main():
     try:
         import PyInstaller.__main__
@@ -41,10 +65,7 @@ def main():
     ]
     if platform.system() in ("Windows", "Darwin"):
         args.append("--windowed")  # GUI-first; no console window
-    for item in PAYLOAD_ITEMS:
-        src = os.path.join(ROOT, item)
-        if os.path.exists(src):
-            args.append(f"--add-data={src}{sep}{item}")
+    args.extend(payload_args(ROOT, sep))
     print("PyInstaller args:", " ".join(args))
     PyInstaller.__main__.run(args)
     out = os.path.join(ROOT, "dist",

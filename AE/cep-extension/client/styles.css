@@ -86,6 +86,19 @@ button:disabled{opacity:.45;cursor:wait}
 .passTag{padding:3px 8px;border-radius:999px;background:var(--panel2);
   border:1px solid var(--line);color:var(--muted)}
 .passTag.found{color:var(--ok);border-color:var(--ok)}
+.pluginReportMeta{flex-basis:100%}
+#queueList{flex-direction:column;flex-wrap:nowrap}
+.queueRow{display:flex;gap:7px;align-items:center;padding:6px 8px;
+  border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+.queueRow .qName{flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.queueRow .qStatus{font-weight:700;text-transform:capitalize}
+.queueRow[data-status="running"] .qStatus{color:var(--accent2)}
+.queueRow[data-status="done"] .qStatus{color:var(--ok)}
+.queueRow[data-status="failed"] .qStatus,
+.queueRow[data-status="cancelled"] .qStatus{color:var(--err)}
+.queueRow .qRemove{width:auto;margin:0;padding:2px 7px}
+button:disabled{opacity:.55;cursor:wait}
 .libraryGrid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .libCard{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
   overflow:hidden;cursor:pointer;transition:transform .15s,border-color .15s}
@@ -129,3 +142,26 @@ button:focus-visible,input:focus-visible,select:focus-visible,
   outline:2px solid var(--accent2);outline-offset:2px}
 .swatch.on{border-color:#fff;transform:scale(1.12)}
 ::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+
+/* Forced-colors (Windows High Contrast) parity with the desktop:
+   gradient-only state (active tab, chip.on, primary button, progress
+   fill) is dropped by the browser in this mode, and the decorative
+   panel background would sit under system-coloured text. Restate
+   state in Highlight/HighlightText; swatches keep real colours. */
+@media (forced-colors: active){
+  #tabs button.active,.chip.on,button.primary{
+    background:Highlight;color:HighlightText;
+    forced-color-adjust:none}
+  .swatch{forced-color-adjust:none;border:1px solid ButtonText}
+  .swatch.on{border-color:Highlight;outline:3px solid Highlight;
+    outline-offset:2px;transform:none}
+  #bgMedia{display:none}
+  .status,.libCard,.lightCard,.stage{border:1px solid CanvasText}
+  #progressWrap{border:1px solid CanvasText;background:Canvas}
+  #progressBar{background:Highlight;forced-color-adjust:none}
+  .handle{border:2px solid ButtonText;box-shadow:none}
+  button:focus-visible,input:focus-visible,select:focus-visible,
+  .chip:focus-visible,.libCard:focus-visible{
+    outline:2px solid Highlight}
+  button:disabled{color:GrayText}
+}

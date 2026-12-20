@@ -107,4 +107,4 @@ def test_cep_panel_structure_and_fixes():
     # verify the manifest; import/relight fall back to picker.
     assert "DONE_NO_MANIFEST" not in js and "DONE_NO_MANIFEST" not in host
     assert "amvfxJobDir" in js and "ensureJobDir" in js
-    assert 'exists(out + "/manifest.json")' in js
+    assert 'exists(job.out + "/manifest.json")' in js

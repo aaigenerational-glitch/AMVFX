@@ -694,16 +694,456 @@ def preset_names():
 
 def preset_label(name):
     if name not in PRESETS:
-        raise KeyError(f"unknown relight preset {name!r}; "
+        raise ValueError(f"unknown relight preset {name!r}; "
                        f"choose from {sorted(PRESETS)}")
     return PRESETS[name][0]
 
 
 def preset_settings(name):
     if name not in PRESETS:
-        raise KeyError(f"unknown relight preset {name!r}; "
+        raise ValueError(f"unknown relight preset {name!r}; "
                        f"choose from {sorted(PRESETS)}")
     return PRESETS[name][1]()
+
+
+def merged_settings(preset, data):
+    """Preset + settings overlay: settings fields win, the rest
+    of the preset survives. Replacing the preset wholesale while
+    still recording its name rendered Studio lights under a
+    "sunset" record (simulation audit, 2026-12-19)."""
+    base = preset_settings(preset).to_dict() if preset else {}
+    if isinstance(data, dict):
+        base.update(data.get("settings", data)
+                    if isinstance(data.get("settings", data), dict)
+                    else {})
+    return RelightSettings.from_dict(base)
+
+
+# ------------------------------------------------- AE comp-light rig
+#
+# Research #13: read the light layers already in an AE comp into
+# AMVFX relight settings, and build an AE light rig back from
+# relight settings, so a look can move between AE's 3D lights and
+# Relight Studio. The JSX hosts mirror these exact formulas (they
+# cannot import Python); this module is the canonical, tested
+# version.
+#
+# Coordinate mapping (the one place it is defined):
+#   * AE comp pixels, origin top-left, x right, y DOWN, z INTO the
+#     screen (away from the camera).
+#   * AMVFX plate units (Light.position): x right, y UP, z TOWARD
+#     the camera (azimuth 0 = front/camera side, 90 = right,
+#     180 = behind the plate); the plate spans y in [-1, 1].
+#   * Scale: half the comp height = 1 plate unit, so a light one
+#     comp-height above centre is elevation ~63 at distance ~2.24
+#     before z is counted. Position is taken relative to the comp
+#     centre [width/2, height/2, 0]:
+#         px = (ae_x - width/2) / (height/2)
+#         py = (height/2 - ae_y) / (height/2)     (y flips)
+#         pz = -ae_z / (height/2)                  (z flips)
+#         distance  = |(px, py, pz)|
+#         elevation = asin(py / distance)
+#         azimuth   = atan2(px, pz)   (0 front, 90 right, 180 back)
+#     and the inverse places the AE light at centre +
+#     [px, -py, -pz] * (height/2) from Light.position(), so the
+#     drag offsets (x/y) are baked into the AE position and read
+#     back as azimuth/elevation with x/y = 0.
+#   * Intensity: AE percent / 100 (AE's default 100% = AMVFX 1.0;
+#     the default key 1.6 builds as 160%). Negative AE intensity
+#     ("nonlight") has no AMVFX equivalent: clamped to 0, noted.
+#   * Type: AE point -> point, spot -> spot (AE cone angle is the
+#     FULL cone, AMVFX cone_angle is the half-angle, so it halves;
+#     cone feather percent / 100 = cone_softness), parallel ->
+#     point (direction approximated by position, noted), ambient
+#     -> ambient_color/ambient_intensity, environment/unknown ->
+#     skipped, noted. AMVFX rim has no AE type: it builds as a
+#     point light whose layer comment records kind=rim, and
+#     reading that comment restores kind=rim.
+#   * Radius: AE falloff-start radius in pixels / (height/2) =
+#     AMVFX radius, when the host reports one; otherwise the
+#     AMVFX default radius. Wrap has no AE property either: a
+#     built rig records it in the layer comment (kind=.. wrap=..)
+#     and reading parses it back; hand-made lights get the
+#     per-kind default wrap.
+#   * Names: a built rig layer is "AMVFX <name>"; reading strips
+#     that prefix, so key/fill/rim/back survive the round trip.
+#     Other names are sanitised to the panel's safe alphabet and
+#     de-duplicated; at most 12 lights (the panel cap) are read.
+
+AE_INTENSITY_PER_AMVFX = 100.0
+AE_RIG_MAX_LIGHTS = 12
+_AE_TYPES = ("point", "spot", "parallel", "ambient", "environment")
+
+
+def _ae_comp_dims(comp_width, comp_height):
+    dims = []
+    for label, value in (("comp_width", comp_width),
+                         ("comp_height", comp_height)):
+        num = _finite_float(value, None)
+        if num is None or num <= 0:
+            raise ValueError(
+                f"{label} must be a positive number of pixels, "
+                f"got {value!r}")
+        dims.append(float(num))
+    return dims
+
+
+def _ae_number(value, fallback, notes, label):
+    num = _finite_float(value, None)
+    if num is None:
+        notes.append(f"{label} {value!r:.40} is not a number; "
+                     f"using {fallback:g}")
+        return float(fallback)
+    return float(num)
+
+
+def _ae_colour_hex(value, notes, label):
+    try:
+        return rgb_to_hex(hex_to_rgb(value))
+    except (TypeError, ValueError):
+        notes.append(f"{label} colour {value!r:.40} is not a "
+                     "colour; using #ffffff")
+        return "#ffffff"
+
+
+def _ae_clean_name(raw, index, seen, notes):
+    name = str(raw or "").strip()
+    if name.lower().startswith("amvfx "):
+        name = name[6:].strip()
+    name = re.sub(r"[^A-Za-z0-9 _-]", "", name).strip()[:32]
+    if not name:
+        name = f"light{index + 1}"
+        notes.append(f"light {index + 1} has no usable name; "
+                     f"calling it {name!r}")
+    base, suffix = name, 2
+    while name in seen:
+        name = f"{base}-{suffix}"[:32]
+        suffix += 1
+    if name != base:
+        notes.append(f"duplicate light name {base!r} renamed "
+                     f"to {name!r}")
+    seen.add(name)
+    return name
+
+
+def _ae_comment_wrap(comment, kind):
+    """Wrap has no AE light property; a built rig records it in
+    the layer comment so the round trip keeps it. Hand-made AE
+    lights get the per-kind default."""
+    match = re.search(r"wrap=([0-9]*\.?[0-9]+)",
+                      str(comment or "").lower())
+    if match:
+        return _clamped(float(match.group(1)), _LIGHT_RANGES,
+                        "wrap", "wrap", None)
+    return 0.15 if kind == "rim" else Light().wrap
+
+
+def ae_light_to_amvfx(light, comp_width, comp_height, index=0,
+                      seen=None):
+    """One scanned AE light dict -> (amvfx light dict | None,
+    notes). ``light`` is what the JSX host scans: {name, type,
+    position [x, y, z] px, color [r, g, b] 0..1 (or hex),
+    intensity percent, enabled, cone_angle (full, spot),
+    cone_feather percent, radius px (falloff start),
+    point_of_interest [x, y, z], parented, comment}. Ambient
+    lights return None here; ae_lights_to_relight_settings maps
+    them onto the ambient settings. Pure: no AE, no I/O."""
+    width, height = _ae_comp_dims(comp_width, comp_height)
+    notes = []
+    if not isinstance(light, dict):
+        return None, [f"light {index + 1} is not an object; "
+                      "ignored"]
+    seen = seen if seen is not None else set()
+    name = _ae_clean_name(light.get("name"), index, seen, notes)
+    raw_type = str(light.get("type") or "").strip().lower()
+    comment = str(light.get("comment") or "")
+    if raw_type == "ambient":
+        return None, notes
+    if raw_type not in ("point", "spot", "parallel"):
+        notes.append(
+            f"{name}: AE light type {raw_type or 'unknown'!r} has "
+            "no AMVFX equivalent; skipped")
+        return None, notes
+    kind = "spot" if raw_type == "spot" else "point"
+    if "kind=rim" in comment.replace(" ", "").lower():
+        kind = "rim"
+    if raw_type == "parallel":
+        notes.append(
+            f"{name}: AE parallel light read as a point light at "
+            "its layer position (AMVFX has no parallel kind)")
+    half_h = height / 2.0
+    pos = light.get("position")
+    if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+        notes.append(f"{name}: no usable position; placed at the "
+                     "comp centre, front")
+        pos = [width / 2.0, height / 2.0, 0.0]
+    ae_x = _ae_number(pos[0], width / 2.0, notes, f"{name} x")
+    ae_y = _ae_number(pos[1], height / 2.0, notes, f"{name} y")
+    ae_z = _ae_number(pos[2] if len(pos) > 2 else 0.0, 0.0,
+                      notes, f"{name} z")
+    px = (ae_x - width / 2.0) / half_h
+    py = (height / 2.0 - ae_y) / half_h
+    pz = -ae_z / half_h
+    distance = math.sqrt(px * px + py * py + pz * pz)
+    if distance < 1e-6:
+        azimuth, elevation = 0.0, 0.0
+        notes.append(
+            f"{name}: light sits at the comp centre, so its "
+            "direction is undefined; read as front (azimuth 0, "
+            "elevation 0)")
+        distance = _LIGHT_RANGES["distance"][0]
+    else:
+        azimuth = math.degrees(math.atan2(px, pz)) % 360.0
+        elevation = math.degrees(
+            math.asin(max(-1.0, min(1.0, py / distance))))
+    clamped = _clamped(distance, _LIGHT_RANGES, "distance",
+                       f"{name} distance", notes)
+    intensity_pct = _ae_number(light.get("intensity"), 100.0,
+                               notes, f"{name} intensity")
+    intensity = intensity_pct / AE_INTENSITY_PER_AMVFX
+    if intensity < 0:
+        notes.append(
+            f"{name}: negative AE intensity ({intensity_pct:g}%, "
+            "'nonlight') has no AMVFX equivalent; clamped to 0")
+        intensity = 0.0
+    intensity = _clamped(intensity, _LIGHT_RANGES, "intensity",
+                         f"{name} intensity", notes)
+    out = {
+        "name": name,
+        "enabled": light.get("enabled") is not False,
+        "azimuth": azimuth,
+        "elevation": elevation,
+        "distance": clamped,
+        "radius": Light().radius,
+        "color": _ae_colour_hex(light.get("color"), notes, name),
+        "intensity": intensity,
+        "wrap": _ae_comment_wrap(comment, kind),
+        "kind": kind,
+        "x": 0.0, "y": 0.0,
+        "cone_angle": Light().cone_angle,
+        "cone_softness": Light().cone_softness,
+    }
+    if light.get("radius") is not None:
+        radius_px = _finite_float(light.get("radius"), None)
+        if radius_px is not None and radius_px > 0:
+            out["radius"] = _clamped(
+                radius_px / half_h, _LIGHT_RANGES, "radius",
+                f"{name} radius", notes)
+    if kind == "spot":
+        if light.get("cone_angle") is not None:
+            cone = _ae_number(light.get("cone_angle"),
+                              Light().cone_angle * 2, notes,
+                              f"{name} cone angle")
+            out["cone_angle"] = _clamped(
+                cone / 2.0, _LIGHT_RANGES, "cone_angle",
+                f"{name} cone_angle", notes)
+        if light.get("cone_feather") is not None:
+            feather = _ae_number(light.get("cone_feather"), 40.0,
+                                 notes, f"{name} cone feather")
+            out["cone_softness"] = _clamped(
+                feather / 100.0, _LIGHT_RANGES, "cone_softness",
+                f"{name} cone_softness", notes)
+        poi = light.get("point_of_interest")
+        if isinstance(poi, (list, tuple)) and len(poi) >= 2:
+            poi_x = _finite_float(poi[0], None)
+            poi_y = _finite_float(poi[1], None)
+            if poi_x is not None and poi_y is not None and (
+                    abs(poi_x - width / 2.0) > 1.0
+                    or abs(poi_y - height / 2.0) > 1.0):
+                notes.append(
+                    f"{name}: spot aims at ({poi_x:g}, {poi_y:g}), "
+                    "not the comp centre; AMVFX spots aim at the "
+                    "plate centre, so the cone is re-aimed there")
+    if light.get("parented"):
+        notes.append(
+            f"{name}: light is parented, so its position is "
+            "parent-relative; the read direction assumes the "
+            "parent sits at the comp origin")
+    return out, notes
+
+
+def _rig_settings_dict(data):
+    """Settings dict cleaned like from_dict, but WITHOUT its
+    canonical-light completion: a rig with one light must stay
+    one light (from_dict would resurrect fill/rim/back defaults
+    the user deleted, and reading a comp with two hand-made
+    lights would invent the other two)."""
+    cleaned = RelightSettings.from_dict(data)
+    out = cleaned.to_dict()
+    raw = data.get("lights") if isinstance(data, dict) else None
+    if isinstance(raw, (list, tuple)):
+        lights, seen = [], set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            light = _clean_light(item)
+            if light.name in seen:
+                continue
+            seen.add(light.name)
+            lights.append(asdict(light))
+        out["lights"] = lights
+    return out
+
+
+def ae_lights_to_relight_settings(lights, comp_width, comp_height,
+                                  base=None):
+    """Scanned AE lights -> (settings dict, notes).
+
+    The settings dict is a full relight settings JSON object (the
+    shape RelightSettings.from_dict / the CEP panel consume):
+    lights from the comp replace the base lights, an AE ambient
+    light sets ambient_color/ambient_intensity, and every other
+    look field comes from ``base`` (a settings dict / object, or
+    the defaults). No usable lights raises ValueError naming the
+    problem instead of silently returning the default rig."""
+    width, height = _ae_comp_dims(comp_width, comp_height)
+    if not isinstance(lights, (list, tuple)):
+        raise ValueError(
+            f"lights must be a list of scanned AE lights, "
+            f"got {type(lights).__name__}")
+    if base is None:
+        settings = RelightSettings().to_dict()
+    elif isinstance(base, RelightSettings):
+        settings = base.to_dict()
+    elif isinstance(base, dict):
+        settings = _rig_settings_dict(base)
+    else:
+        raise ValueError(
+            f"base must be relight settings or a dict, "
+            f"got {type(base).__name__}")
+    notes, seen, converted, ambient = [], set(), [], None
+    for index, light in enumerate(lights):
+        if isinstance(light, dict) and str(
+                light.get("type") or "").strip().lower() \
+                == "ambient":
+            name = _ae_clean_name(light.get("name"), index,
+                                  seen, notes)
+            if ambient is not None:
+                notes.append(
+                    f"{name}: extra AE ambient light ignored "
+                    "(the first ambient wins)")
+                continue
+            pct = _ae_number(light.get("intensity"), 100.0,
+                             notes, f"{name} intensity")
+            ambient = {
+                "ambient_color": _ae_colour_hex(
+                    light.get("color"), notes, name),
+                "ambient_intensity": _clamped(
+                    max(0.0, pct) / AE_INTENSITY_PER_AMVFX,
+                    _SETTING_RANGES, "ambient_intensity",
+                    f"{name} ambient_intensity", notes),
+            }
+            if pct < 0:
+                notes.append(
+                    f"{name}: negative AE ambient intensity "
+                    f"({pct:g}%) clamped to 0")
+            continue
+        if len(converted) >= AE_RIG_MAX_LIGHTS:
+            notes.append(
+                f"more than {AE_RIG_MAX_LIGHTS} lights in the "
+                "comp; the rest were not read")
+            break
+        out, light_notes = ae_light_to_amvfx(
+            light, width, height, index=index, seen=seen)
+        notes.extend(light_notes)
+        if out is not None:
+            converted.append(out)
+    if not converted and ambient is None:
+        raise ValueError(
+            "no usable light layers in the comp (point/spot/"
+            "parallel/ambient) -- add a light layer in After "
+            "Effects first; relight settings were not changed")
+    if converted:
+        settings["lights"] = converted
+    if ambient is not None:
+        settings.update(ambient)
+    # No from_dict round-trip here: it would resurrect the
+    # canonical fill/rim/back lights a comp read just replaced.
+    # Converted lights are already cleaned field by field and
+    # the base look came through the sanitiser above.
+    return settings, notes
+
+
+def amvfx_light_to_ae(light, comp_width, comp_height):
+    """One AMVFX light (Light or dict) -> AE rig light dict:
+    {name (layer name), type point/spot, position [x, y, z] px,
+    point_of_interest (comp centre), color [r, g, b], intensity
+    percent, enabled, cone_angle full (spot), cone_feather
+    percent, radius px, comment}. Inverse of ae_light_to_amvfx."""
+    width, height = _ae_comp_dims(comp_width, comp_height)
+    if isinstance(light, dict):
+        light = _clean_light(light)
+    if not isinstance(light, Light):
+        raise ValueError(
+            f"light must be a Light or a dict, "
+            f"got {type(light).__name__}")
+    half_h = height / 2.0
+    px, py, pz = (float(v) for v in light.position())
+    name = re.sub(r"[^A-Za-z0-9 _-]", "",
+                  str(light.name or "light")).strip()[:32] \
+        or "light"
+    return {
+        "name": f"AMVFX {name}",
+        "type": "spot" if light.kind == "spot" else "point",
+        "kind": light.kind,
+        "position": [width / 2.0 + px * half_h,
+                     height / 2.0 - py * half_h,
+                     -pz * half_h],
+        "point_of_interest": [width / 2.0, height / 2.0, 0.0],
+        "color": list(hex_to_rgb(light.color)),
+        "intensity": float(light.intensity)
+        * AE_INTENSITY_PER_AMVFX,
+        "enabled": bool(light.enabled),
+        "cone_angle": min(180.0, float(light.cone_angle) * 2.0),
+        "cone_feather": float(light.cone_softness) * 100.0,
+        "radius": float(light.radius) * half_h,
+        "comment": (f"AMVFX relight rig: kind={light.kind} "
+                    f"wrap={float(light.wrap):g}"),
+    }
+
+
+def relight_settings_to_ae_lights(settings, comp_width,
+                                  comp_height):
+    """Relight settings (object or dict) -> AE rig light dicts
+    for every light, plus an ambient light when ambient_intensity
+    > 0 so the ambient look is represented in the comp too (and
+    reads back as ambient). At most AE_RIG_MAX_LIGHTS rig lights
+    + ambient, matching what reading accepts."""
+    width, height = _ae_comp_dims(comp_width, comp_height)
+    if isinstance(settings, dict):
+        # No canonical-light completion (see _rig_settings_dict):
+        # building a one-light rig must not invent three more.
+        data = _rig_settings_dict(settings)
+        lights = data["lights"]
+        ambient_intensity = data["ambient_intensity"]
+        ambient_color = data["ambient_color"]
+    elif isinstance(settings, RelightSettings):
+        lights = settings.lights
+        ambient_intensity = settings.ambient_intensity
+        ambient_color = settings.ambient_color
+    else:
+        raise ValueError(
+            f"settings must be RelightSettings or a dict, "
+            f"got {type(settings).__name__}")
+    out = [amvfx_light_to_ae(light, width, height)
+           for light in lights[:AE_RIG_MAX_LIGHTS]]
+    if float(ambient_intensity) > 0:
+        out.append({
+            "name": "AMVFX ambient",
+            "type": "ambient",
+            "kind": "ambient",
+            "position": [width / 2.0, height / 2.0, 0.0],
+            "point_of_interest": [width / 2.0, height / 2.0, 0.0],
+            "color": list(hex_to_rgb(ambient_color)),
+            "intensity": float(ambient_intensity)
+            * AE_INTENSITY_PER_AMVFX,
+            "enabled": True,
+            "cone_angle": 90.0,
+            "cone_feather": 40.0,
+            "radius": 0.0,
+            "comment": "AMVFX relight rig: ambient",
+        })
+    return out
 
 
 # ---------------------------------------------------------------- math
@@ -1296,6 +1736,32 @@ def _manifest(job_dir):
         return {}
 
 
+def job_depth_polarity(job_dir):
+    """Exported-depth polarity of a job (manifest, else request).
+
+    Pre-v0.221.0 jobs have neither field and are near-white by
+    construction. Unknown values read as near-white, never a
+    guessed flip."""
+    manifest = _manifest(job_dir)
+    value = manifest.get("depth_polarity")
+    if not value and isinstance(manifest.get("request"), dict):
+        value = manifest["request"].get("depth_polarity")
+    return value if value in ("near-white", "near-black") \
+        else "near-white"
+
+
+def internal_depth_frame(job_dir, frame):
+    """Exported depth frame -> internal 1=near for relight/stage.
+
+    A near-black export flips back here so relighting that job is
+    identical to relighting the near-white one; the file on disk
+    (and host imports/previews of it) keeps the chosen polarity."""
+    if frame is None or job_depth_polarity(job_dir) != "near-black":
+        return frame
+    from .pipeline import internal_depth
+    return internal_depth(frame, "near-black")
+
+
 def job_fps(job_dir, default=24.0):
     """Effective job fps, sanitised (NaN/inf/<=0/absurd -> default).
 
@@ -1460,6 +1926,243 @@ class _HoldLast:
 
 _RELIT_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 
+# --- relight revert snapshots (research #11) -----------------------
+# Re-rendering a relight used to destroy the previous look: publish
+# replaced relit/ (or relit.<container>) and relight_settings.json
+# with no way back. Before a publish overwrites anything, the
+# previous output + its relight_settings.json are copied into
+# <out>/relight_snapshots/v<N>/ (relit/ frames and/or relit.<ext>
+# inside, plus snapshot.json describing them). revert_relight()
+# restores a snapshot (latest by default); it snapshots the current
+# output first, so reverting again redoes -- nothing is ever lost
+# by reverting. Only the newest _SNAPSHOT_KEEP versions are kept
+# (frames are big); older ones are pruned after a new snapshot.
+SNAPSHOT_DIRNAME = "relight_snapshots"
+_SNAPSHOT_KEEP = 10
+_SNAPSHOT_RE = re.compile(r"^v(\d+)$")
+
+
+def _relit_output_files(out_dir):
+    """(sequence frame basenames, video basenames) of the current
+    relit output in out_dir. Frame files only -- notes the user
+    keeps in relit/ are not output and are never snapshotted,
+    moved or deleted. Symlinked files/folders are not followed."""
+    frames, videos = [], []
+    relit_dir = os.path.join(out_dir, "relit")
+    if os.path.isdir(relit_dir) and not os.path.islink(relit_dir):
+        for fn in sorted(os.listdir(relit_dir), key=natural_key):
+            path = os.path.join(relit_dir, fn)
+            if fn.startswith("frame_") and \
+                    fn.lower().endswith(_SEQ_EXTS) and \
+                    os.path.isfile(path) and not os.path.islink(path):
+                frames.append(fn)
+    for ext in _RELIT_VIDEO_EXTS:
+        path = os.path.join(out_dir, "relit" + ext)
+        if os.path.isfile(path) and not os.path.islink(path):
+            videos.append("relit" + ext)
+    return frames, videos
+
+
+def _snapshot_root(out_dir, create=False):
+    root = os.path.join(out_dir, SNAPSHOT_DIRNAME)
+    if os.path.islink(root):
+        raise RuntimeError(
+            f"{root} is a symlink - refusing to snapshot/revert "
+            "through it; replace it with a real folder")
+    if create:
+        os.makedirs(root, exist_ok=True)
+    return root
+
+
+def list_relight_snapshots(out_dir):
+    """Snapshot versions available in out_dir, oldest first:
+    [{"version": N, "dir": path, "output_mode": ..., "frames": n,
+      "videos": [...], "has_settings": bool}, ...]. Folders that
+    are not v<N> or are symlinks are ignored, never followed."""
+    root = os.path.join(out_dir, SNAPSHOT_DIRNAME)
+    if os.path.islink(root) or not os.path.isdir(root):
+        return []
+    out = []
+    for name in os.listdir(root):
+        m = _SNAPSHOT_RE.match(name)
+        path = os.path.join(root, name)
+        if not m or os.path.islink(path) or not os.path.isdir(path):
+            continue
+        meta = {}
+        try:
+            with open(os.path.join(path, "snapshot.json")) as f:
+                meta = json.load(f)
+            if not isinstance(meta, dict):
+                meta = {}
+        except (OSError, ValueError):
+            meta = {}
+        frames, videos = _relit_output_files(path)
+        out.append({
+            "version": int(m.group(1)), "dir": path,
+            "output_mode": meta.get("output_mode") or (
+                "video" if videos and not frames else "sequence"),
+            "frames": len(frames), "videos": videos,
+            "has_settings": os.path.isfile(
+                os.path.join(path, "relight_settings.json")),
+        })
+    return sorted(out, key=lambda s: s["version"])
+
+
+def snapshot_previous_relight(out_dir, keep=_SNAPSHOT_KEEP):
+    """Copy the current relit output + relight_settings.json in
+    out_dir into relight_snapshots/v<N+1>/. Returns the snapshot
+    dict (see list_relight_snapshots), or None when there is no
+    previous output and no settings record to preserve (first
+    render). Built in a temp folder and renamed into place, so a
+    failed copy never leaves a half snapshot that revert would
+    restore. Raises on copy failure -- callers about to overwrite
+    must abort rather than destroy the only copy of the old look.
+    """
+    import shutil
+    import tempfile
+    frames, videos = _relit_output_files(out_dir)
+    settings_path = os.path.join(out_dir, "relight_settings.json")
+    has_settings = os.path.isfile(settings_path) and \
+        not os.path.islink(settings_path)
+    if not frames and not videos and not has_settings:
+        return None
+    root = _snapshot_root(out_dir, create=True)
+    existing = list_relight_snapshots(out_dir)
+    version = (existing[-1]["version"] + 1) if existing else 1
+    tmp = tempfile.mkdtemp(prefix=".snapshot_tmp_", dir=root)
+    try:
+        if frames:
+            os.makedirs(os.path.join(tmp, "relit"))
+            for fn in frames:
+                shutil.copy2(os.path.join(out_dir, "relit", fn),
+                             os.path.join(tmp, "relit", fn))
+        for fn in videos:
+            shutil.copy2(os.path.join(out_dir, fn),
+                         os.path.join(tmp, fn))
+        if has_settings:
+            shutil.copy2(settings_path,
+                         os.path.join(tmp, "relight_settings.json"))
+        meta = {"version": version,
+                "output_mode": "video" if videos and not frames
+                               else "sequence",
+                "frames": len(frames), "videos": videos,
+                "has_settings": has_settings}
+        with open(os.path.join(tmp, "snapshot.json"), "w") as f:
+            json.dump(meta, f, indent=2)
+        dest = os.path.join(root, f"v{version}")
+        if os.path.lexists(dest):  # raced another snapshot
+            raise RuntimeError(
+                f"snapshot {dest} already exists - retry the render")
+        os.replace(tmp, dest)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    # Prune oldest beyond keep (never the one just written).
+    if keep and keep > 0:
+        snaps = list_relight_snapshots(out_dir)
+        for old in snaps[:-keep]:
+            if old["version"] != version:
+                shutil.rmtree(old["dir"], ignore_errors=True)
+    return {"version": version,
+            "dir": os.path.join(root, f"v{version}"),
+            "output_mode": meta["output_mode"],
+            "frames": len(frames), "videos": videos,
+            "has_settings": has_settings}
+
+
+def revert_relight(out_dir, version=None):
+    """Restore a relight snapshot (latest, or `version`) as the
+    current relit output + relight_settings.json in out_dir.
+
+    The current output is snapshotted first (returned as
+    "replaced_snapshot"), so reverting again redoes the look just
+    replaced. The snapshot is validated (files present, no
+    symlinks) and staged before anything current is touched; a
+    snapshot with no settings record restores that too (the
+    current relight_settings.json is removed, matching the legacy
+    state it came from). Non-frame files in relit/ are untouched.
+    Returns a record dict; raises RuntimeError when there is no
+    snapshot to restore."""
+    import shutil
+    import tempfile
+    snaps = list_relight_snapshots(out_dir)
+    if version is not None:
+        if isinstance(version, bool) or not isinstance(version, int) \
+                or version < 1:
+            raise ValueError(
+                f"snapshot version must be a positive integer, "
+                f"got {version!r}")
+        snaps = [s for s in snaps if s["version"] == version]
+    if not snaps:
+        raise RuntimeError(
+            f"no relight snapshot to revert to in {out_dir}"
+            + (f" (version {version})" if version else "")
+            + " - snapshots are taken automatically before a "
+              "re-render overwrites the previous relit output")
+    target = snaps[-1]
+    frames, videos = _relit_output_files(target["dir"])
+    settings_src = os.path.join(target["dir"],
+                                "relight_settings.json")
+    has_settings = os.path.isfile(settings_src) and \
+        not os.path.islink(settings_src)
+    if not frames and not videos and not has_settings:
+        raise RuntimeError(
+            f"relight snapshot v{target['version']} in "
+            f"{target['dir']} is empty - nothing to restore")
+    # Snapshot the look being replaced first: revert must never be
+    # the operation that destroys a render.
+    replaced = snapshot_previous_relight(out_dir)
+    # Stage the restore beside the output, then publish.
+    stage = tempfile.mkdtemp(prefix=".relit_revert_", dir=out_dir)
+    try:
+        if frames:
+            os.makedirs(os.path.join(stage, "relit"))
+            for fn in frames:
+                shutil.copy2(os.path.join(target["dir"], "relit", fn),
+                             os.path.join(stage, "relit", fn))
+        for fn in videos:
+            shutil.copy2(os.path.join(target["dir"], fn),
+                         os.path.join(stage, fn))
+        if has_settings:
+            shutil.copy2(settings_src,
+                         os.path.join(stage, "relight_settings.json"))
+        # Publish exclusive, like a render: drop current frames /
+        # movies the snapshot does not contain.
+        cur_frames, cur_videos = _relit_output_files(out_dir)
+        relit_dir = os.path.join(out_dir, "relit")
+        if frames:
+            os.makedirs(relit_dir, exist_ok=True)
+            for fn in frames:
+                os.replace(os.path.join(stage, "relit", fn),
+                           os.path.join(relit_dir, fn))
+        for fn in cur_frames:
+            if fn not in frames:
+                os.remove(os.path.join(relit_dir, fn))
+        for fn in videos:
+            os.replace(os.path.join(stage, fn),
+                       os.path.join(out_dir, fn))
+        for fn in cur_videos:
+            if fn not in videos:
+                os.remove(os.path.join(out_dir, fn))
+        settings_dst = os.path.join(out_dir, "relight_settings.json")
+        if has_settings:
+            os.replace(os.path.join(stage, "relight_settings.json"),
+                       settings_dst)
+        elif os.path.isfile(settings_dst) and \
+                not os.path.islink(settings_dst):
+            os.remove(settings_dst)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {"reverted_to_version": target["version"],
+            "snapshot_dir": target["dir"],
+            "output_mode": "video" if videos and not frames
+                           else "sequence",
+            "frames": len(frames), "videos": videos,
+            "has_settings": has_settings,
+            "replaced_snapshot": replaced,
+            "snapshots": [s["version"] for s in
+                          list_relight_snapshots(out_dir)]}
+
 
 def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 progress=None, output_mode="sequence",
@@ -1558,6 +2261,19 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         or (os.path.isdir(relit_dir) and any(
             fn.startswith("frame_") and fn.lower().endswith(_SEQ_EXTS)
             for fn in os.listdir(relit_dir))))
+    # Revert snapshot (research #11): taken at publish time, after
+    # the new render has fully succeeded and immediately before it
+    # overwrites the previous output/settings -- a cancelled or
+    # failed render snapshots nothing (nothing was replaced), and
+    # a snapshot failure aborts the publish with the previous
+    # render still intact. First render: no snapshot.
+    previous_snapshot = [None]
+
+    def ensure_snapshot():
+        if previous_snapshot[0] is None:
+            previous_snapshot[0] = snapshot_previous_relight(out_dir)
+        return previous_snapshot[0]
+
     # Always render into a temp folder; publish on success only, so
     # cancel/failure leaves the previous render byte-identical.
     tmp_dir = tempfile.mkdtemp(prefix=".relit_tmp_", dir=out_dir)
@@ -1611,6 +2327,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 if arr.shape[:2] != src.shape[:2]:
                     import cv2
                     arr = cv2.resize(arr, (src.shape[1], src.shape[0]))
+                if name == "depth":
+                    arr = internal_depth_frame(job_dir, arr)
                 frame_passes[name] = arr
             total = count or (i + 1)
             frame_settings = interpolated_settings(
@@ -1666,7 +2384,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                     "render was left untouched; retry as sequence")
             # Publish, then exclusive: drop a previous sequence
             # render's frames and any previous relit movie in a
-            # different container.
+            # different container. Snapshot the previous look
+            # first (revert); failure aborts before any overwrite.
+            ensure_snapshot()
             os.replace(tmp_video, video_path)
             for ext in _RELIT_VIDEO_EXTS:
                 other = os.path.join(out_dir, "relit" + ext)
@@ -1682,7 +2402,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             # then exclusive + no stale tail: remove frame files
             # this render did not produce (any sequence extension)
             # and a previous video render. Non-frame files the user
-            # keeps in relit/ are untouched.
+            # keeps in relit/ are untouched. Snapshot the previous
+            # look first (revert); failure aborts before overwrite.
+            ensure_snapshot()
             os.makedirs(relit_dir, exist_ok=True)
             published = set()
             for i in range(done):
@@ -1711,6 +2433,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
               "video_codec": video_codec, "video_crf": video_crf,
               "output_published": True,
               "previous_output_replaced": previous_output,
+              "previous_snapshot": previous_snapshot[0],
               "warnings": warnings,
               "integrity": {
                   "input_format": job_input_format(job_dir),
@@ -1825,7 +2548,8 @@ def preset_previews(job_dir, out_dir=None, max_width=384,
             continue
         frame = read_pass_frame(job_dir, name, 0)
         if frame is not None:
-            passes[name] = frame
+            passes[name] = (internal_depth_frame(job_dir, frame)
+                            if name == "depth" else frame)
         elif pass_frame_count(job_dir, name):
             warnings.append(
                 f"{name} pass frame 1 is unreadable/corrupt; "

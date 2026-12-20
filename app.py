@@ -52,6 +52,22 @@ def format_job_note(manifest, out_dir):
     primary = {"sequence": f"{seq_fmt} sequences",
                "video": f"per-pass {container}s",
                "exr": "multi-layer EXRs"}[mode]
+    cuts = manifest.get("scene_cuts") or []
+    if cuts:
+        note += (f"Scene cuts: {len(cuts)} at frame(s) "
+                 f"{', '.join(str(c) for c in cuts[:12])}. ")
+    sheet = manifest.get("contact_sheet") or {}
+    if isinstance(sheet, dict) and sheet.get("path"):
+        note += f"Pass monitor: {sheet['path']}. "
+        noted = []
+        if sheet.get("missing_passes"):
+            noted.append("missing: "
+                         + ", ".join(sheet["missing_passes"]))
+        if sheet.get("empty_passes"):
+            noted.append("empty (all-zero): "
+                         + ", ".join(sheet["empty_passes"]))
+        if noted:
+            note += "(" + "; ".join(noted) + ") "
     note += (f"ZIP contains {primary}"
              + (" plus multi-layer EXR companion."
                 if exports.get("multilayer_exr") and mode != "exr"
@@ -128,7 +144,14 @@ def process(file_obj, profile, passes, alpha_source, key_color,
         zip_path=zip_path,
         output_mode=(manifest.get("exports") or {}).get(
             "output_mode", ""),
-        resumed=bool(manifest.get("resumed")))
+        resumed=bool(manifest.get("resumed")),
+        hold_report=manifest.get("hold_report"),
+        depth_convention=manifest.get("depth_convention") or "",
+        scene_cuts=manifest.get("scene_cuts"),
+        contact_sheet=((manifest.get("contact_sheet") or {})
+                       .get("path") or "")
+        if isinstance(manifest.get("contact_sheet"), dict)
+        else "")
     history_md = history.format_history(history.load_history())
     # Full-size viewer defaults to the first pass; clicking a thumbnail
     # below swaps it (see gallery.select handler).

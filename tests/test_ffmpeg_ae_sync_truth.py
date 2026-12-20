@@ -121,7 +121,7 @@ def test_ae_panel_permission_fallback_per_user():
                 else:
                     os.environ[k] = v
         ae = [r for r in report
-              if r["name"] == "After Effects panel"]
+              if r["name"].startswith("After Effects panel")]
         assert ae and ae[0]["status"] == "updated", report
         assert "per-user" in ae[0].get("detail", ""), ae
         assert "new panel" in open(os.path.join(

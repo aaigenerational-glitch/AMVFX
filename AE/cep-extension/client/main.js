@@ -38,18 +38,25 @@ var PRESETS = ["studio_anime","sunset","neon_night","moonlight",
                "horror_red","golden_hour"];
 var isWin = navigator.platform.indexOf("Win") !== -1;
 var state = { jobDir: "", frame: 0, frameCount: 0, selStart: -1, selEnd: -1,
-              lights: defaultLights(), busy: false };
+              lights: defaultLights(), ambientColor: "#8899bb",
+              busy: false, importBusy: false,
+              queue: [], queueRunning: false, queueSeq: 0,
+              engineChild: null, engineCancelled: false };
 
 function defaultLights() {
   return [
     {name:"key", enabled:true, azimuth:315, elevation:45, intensity:1.6,
-     color:"#ffd9a8", kind:"point", x:0, y:0},
+     color:"#ffd9a8", kind:"point", x:0, y:0, distance:2.2, radius:2.5,
+     wrap:0.35, cone_angle:45, cone_softness:0.4},
     {name:"fill", enabled:true, azimuth:45, elevation:20, intensity:0.55,
-     color:"#a8c8ff", kind:"point", x:0, y:0},
+     color:"#a8c8ff", kind:"point", x:0, y:0, distance:2.4, radius:3.0,
+     wrap:0.6, cone_angle:45, cone_softness:0.4},
     {name:"rim", enabled:true, azimuth:180, elevation:35, intensity:1.1,
-     color:"#ffffff", kind:"rim", x:0, y:0},
+     color:"#ffffff", kind:"rim", x:0, y:0, distance:2.0, radius:2.2,
+     wrap:0.15, cone_angle:45, cone_softness:0.4},
     {name:"back", enabled:false, azimuth:180, elevation:10, intensity:0.8,
-     color:"#ff88cc", kind:"point", x:0, y:0}
+     color:"#ff88cc", kind:"point", x:0, y:0, distance:2.6, radius:3.0,
+     wrap:0.5, cone_angle:45, cone_softness:0.4}
   ];
 }
 var LOOK = [
@@ -62,6 +69,143 @@ var LOOK = [
   ["ambient_intensity","Ambient",0,1,0.01,0.22]
 ];
 var look = {}; LOOK.forEach(function (l) { look[l[0]] = l[5]; });
+
+/* ---------- remembered settings (generate + relight) ----------
+ * Only the install folder, job folder and Customize used to
+ * persist: profile/speed/passes/auto-import/python/source and the
+ * whole relight rig (preset/style/lights/look) reset on every
+ * panel restart. They now persist under one versioned key.
+ * Stored values are untrusted (hand-edited, or written by a
+ * newer/older panel), so restore goes through the same sanitizer
+ * as save: unknown enum values fall back to the defaults, numbers
+ * clamp to the slider ranges, lights are rebuilt field by field
+ * (bounded count, unique safe names, hex colours), paths lose
+ * control characters and are length-capped. Nothing stored can
+ * put a control into a state the UI itself cannot produce. */
+var chosen = {};
+PASSES.forEach(function (p) { chosen[p] = true; });
+var REMEMBERED_KEY = "amvfxRememberedSettings";
+function clampNum(v, min, max, fallback) {
+  var n = (typeof v === "number") ? v : parseFloat(v);
+  if (!isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+function cleanPath(v) {
+  return (typeof v === "string")
+    ? v.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 2048) : "";
+}
+function sanitizeLights(raw) {
+  if (!Array.isArray(raw)) return defaultLights();
+  var out = [], seen = {};
+  raw.slice(0, 12).forEach(function (l, i) {
+    if (!l || typeof l !== "object") return;
+    var name = String(l.name || "")
+      .replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 32) ||
+      ("light" + (i + 1));
+    var base = name, k = 2;
+    while (seen[name]) { name = (base + "-" + k).slice(0, 32); k++; }
+    seen[name] = true;
+    var az = clampNum(l.azimuth, -3600, 3600, 0);
+    out.push({
+      name: name,
+      enabled: l.enabled !== false,
+      azimuth: Math.round(((az % 360) + 360) % 360),
+      elevation: Math.round(clampNum(l.elevation, -90, 90, 30)),
+      intensity: clampNum(l.intensity, 0, 3, 0.9),
+      color: /^#[0-9a-f]{6}$/i.test(l.color || "")
+        ? String(l.color).toLowerCase() : "#ffffff",
+      kind: ["point", "spot", "rim"].indexOf(l.kind) >= 0
+        ? l.kind : "point",
+      x: clampNum(l.x, -1, 1, 0), y: clampNum(l.y, -1, 1, 0),
+      distance: clampNum(l.distance, 0.05, 100, 2.2),
+      radius: clampNum(l.radius, 0.05, 100, 2.5),
+      wrap: clampNum(l.wrap, 0, 1, 0.35),
+      cone_angle: clampNum(l.cone_angle, 1, 180, 45),
+      cone_softness: clampNum(l.cone_softness, 0, 1, 0.4)
+    });
+  });
+  return out.length ? out : defaultLights();
+}
+function sanitizeRemembered(raw) {
+  var r = (raw && typeof raw === "object") ? raw : {};
+  if (r.settings && typeof r.settings === "object") r = r.settings;
+  var passes = Array.isArray(r.passes)
+    ? PASSES.filter(function (p) { return r.passes.indexOf(p) >= 0; })
+    : PASSES.slice();
+  var lookOut = {};
+  LOOK.forEach(function (spec) {
+    var v = clampNum(r.look && r.look[spec[0]], spec[2], spec[3],
+                     spec[5]);
+    lookOut[spec[0]] = (spec[4] === 1) ? Math.round(v) : v;
+  });
+  return {
+    profile: ["gpu", "lite"].indexOf(r.profile) >= 0 ? r.profile : "gpu",
+    speedProfile: ["ultra", "speed", "balanced", "quality"]
+      .indexOf(r.speedProfile) >= 0 ? r.speedProfile : "balanced",
+    passes: passes,
+    autoImport: r.autoImport !== false,
+    python: cleanPath(r.python),
+    source: cleanPath(r.source),
+    relPreset: PRESETS.indexOf(r.relPreset) >= 0 ? r.relPreset : "",
+    relStyle: ["anime", "realistic"].indexOf(r.relStyle) >= 0
+      ? r.relStyle : "anime",
+    lights: sanitizeLights(r.lights),
+    ambientColor: /^#[0-9a-f]{6}$/i.test(r.ambientColor || "")
+      ? String(r.ambientColor).toLowerCase() : "#8899bb",
+    look: lookOut
+  };
+}
+function loadRemembered() {
+  try {
+    return sanitizeRemembered(
+      JSON.parse(localStorage.getItem(REMEMBERED_KEY) || "null"));
+  } catch (e) { return sanitizeRemembered(null); }
+}
+function collectRemembered() {
+  return sanitizeRemembered({
+    profile: $("profile").value,
+    speedProfile: $("speedProfile").value,
+    passes: PASSES.filter(function (p) { return chosen[p]; }),
+    autoImport: $("autoImport").checked,
+    python: $("py").value, source: $("src").value,
+    relPreset: $("relPreset").value, relStyle: $("relStyle").value,
+    lights: state.lights,
+    ambientColor: ($("ambientColor") || {}).value ||
+      state.ambientColor || "#8899bb",
+    look: look
+  });
+}
+var remembered = loadRemembered();
+function saveRemembered() {
+  try {
+    remembered = collectRemembered();
+    localStorage.setItem(REMEMBERED_KEY,
+      JSON.stringify({ version: 1, settings: remembered }));
+  } catch (e) {}
+}
+/* Lights/look/passes are applied before their controls are built
+ * below (chips, look sliders, light cards read them), so the
+ * first paint already shows the remembered rig. */
+state.lights = remembered.lights;
+state.ambientColor = remembered.ambientColor;
+LOOK.forEach(function (spec) { look[spec[0]] = remembered.look[spec[0]]; });
+PASSES.forEach(function (p) {
+  chosen[p] = remembered.passes.indexOf(p) >= 0; });
+function applyRemembered(r) {
+  $("profile").value = r.profile;
+  $("speedProfile").value = r.speedProfile;
+  $("autoImport").checked = r.autoImport;
+  $("py").value = r.python;
+  $("src").value = r.source;
+  $("relPreset").value = r.relPreset;
+  $("relStyle").value = r.relStyle;
+  if ($("ambientColor")) $("ambientColor").value = r.ambientColor;
+  // Preview only a source that still exists: a moved/deleted clip
+  // keeps its remembered path visible for re-picking, without a
+  // broken-media box pretending it loaded.
+  if (r.source && exists(expandHome(r.source)))
+    previewSource(expandHome(r.source));
+}
 
 /* ---------- status / progress / log ---------- */
 function status(msg, kind) {
@@ -153,12 +297,31 @@ function engineCheck() {
   localStorage.setItem("amvfxDir", dir);
 }
 
-/* Run the local engine, streaming output; cb(err, tail). */
-function runEngine(args, label, cb) {
-  if (state.busy) { status("Another AMVFX job is already running.", "err"); return; }
-  if (!node) { status("Node unavailable in panel — cannot run engine.", "err"); return; }
+/* Run the local engine, streaming output; cb(err, tail).
+ * opts.maxTail: bytes of output kept for cb (default 4000 -- too
+ * small for a JSON report). opts.acceptCodes: exit codes that are
+ * a result, not a failure (system-check exits 1 when warnings
+ * exist; its JSON report is still the answer). opts.quiet: keep
+ * machine-readable output out of the human log. */
+function runEngine(args, label, cb, opts) {
+  opts = opts || {};
+  /* Every exit path calls cb exactly once with an error: the
+   * early returns used to drop it, so callers waiting on the
+   * callback (generate auto-import, preset previews, plugin
+   * detection, staging) hung silently with no failure named. */
+  if (typeof cb !== "function") cb = function () {};
+  function fail(msg) { status(msg, "err"); cb(new Error(msg), ""); }
+  if (state.busy) {
+    fail("Another AMVFX job is already running — wait for it to " +
+         "finish, then retry " + label + "."); return; }
+  if (!node) {
+    fail("Node unavailable in panel — cannot run engine. " +
+         "Reinstall the AMVFX extension (manifest enables Node).");
+    return; }
   var dir = expandHome($("amvfxDir").value.trim());
-  if (!exists(dir + "/amvfx/__init__.py")) { engineCheck(); return; }
+  if (!exists(dir + "/amvfx/__init__.py")) {
+    engineCheck();
+    cb(new Error("AMVFX engine not found in " + dir), ""); return; }
   state.busy = true; progress(2); $("log").textContent = "";
   status(label + "…");
   var child;
@@ -167,13 +330,17 @@ function runEngine(args, label, cb) {
       { cwd: dir, windowsHide: true });
   } catch (e) {
     state.busy = false; progress(null);
-    status("Could not start Python (“" + pythonCmd() + "”): " + e.message +
-           ". Set the Python field to your AMVFX venv python.", "err");
+    fail("Could not start Python (“" + pythonCmd() + "”): " + e.message +
+         ". Set the Python field to your AMVFX venv python.");
     return;
   }
+  state.engineChild = child;
+  state.engineCancelled = false;
   var tail = "";
+  var maxTail = opts.maxTail || 4000;
   function onData(d) {
-    var t = String(d); tail = (tail + t).slice(-4000); logLine(t);
+    var t = String(d); tail = (tail + t).slice(-maxTail);
+    if (!opts.quiet) logLine(t);
     var m = t.match(/(\d{1,3})\s*%/g);
     if (m) progress(parseInt(m[m.length - 1], 10));
     var f = t.match(/frame\s+(\d+)\s*\/\s*(\d+)/i);
@@ -185,8 +352,13 @@ function runEngine(args, label, cb) {
   function finish(err, code) {  // failure: settle exactly once
     if (finished) return; finished = true;
     state.busy = false;
+    if (state.engineChild === child) state.engineChild = null;
+    if (state.engineCancelled) {
+      state.engineCancelled = false; progress(null);
+      cb(new Error("cancelled"), tail); return; }
     if (err) { progress(null); cb(err, tail); return; }
-    if (code === 0) { progress(100);
+    if (code === 0 || (opts.acceptCodes &&
+        opts.acceptCodes.indexOf(code) >= 0)) { progress(100);
       setTimeout(function(){progress(null);}, 600); cb(null, tail); }
     else { progress(null);
       status(label + " failed (exit " + code + "). Last output:\n" +
@@ -197,6 +369,16 @@ function runEngine(args, label, cb) {
     status(label + " failed to start: " + e.message, "err"); finish(e);
   });
   child.on("close", function (code) { finish(null, code); });
+}
+
+/* Cancel the running engine child (batch queue "Cancel current").
+ * The runEngine callback still fires exactly once, with a
+ * "cancelled" error, so the queue can mark the job and move on. */
+function cancelEngine() {
+  if (!state.engineChild) return false;
+  state.engineCancelled = true;
+  try { state.engineChild.kill(); } catch (e) {}
+  return true;
 }
 
 /* ---------- tabs ---------- */
@@ -226,7 +408,8 @@ $("pickDir").addEventListener("click", function () {
   pick("folder", "amvfxDir", engineCheck); });
 $("pickSrc").addEventListener("click", function () {
   pick("file", "src", function (p) {
-    state.selStart = state.selEnd = -1; previewSource(p); }); });
+    state.selStart = state.selEnd = -1; previewSource(p);
+    saveRemembered(); }); });
 $("pickJob").addEventListener("click", function () {
   pick("folder", "jobDir", function (p) { setJobDir(p); }); });
 $("pickBg").addEventListener("click", function () {
@@ -235,11 +418,20 @@ $("clearBg").addEventListener("click", function () {
   $("bgPath").value = ""; setBackground(""); });
 $("amvfxDir").addEventListener("change", engineCheck);
 $("src").addEventListener("change", function () {
-  state.selStart = state.selEnd = -1; previewSource($("src").value.trim()); });
+  state.selStart = state.selEnd = -1; previewSource($("src").value.trim());
+  saveRemembered(); });
 $("src").addEventListener("input", function () {
   // Typing a different path kept the timeline selection's frame
   // range, trimming the new clip to the old layer's in/out.
-  state.selStart = state.selEnd = -1; });
+  state.selStart = state.selEnd = -1; saveRemembered(); });
+$("py").addEventListener("input", saveRemembered);
+$("py").addEventListener("change", saveRemembered);
+$("profile").addEventListener("change", function () {
+  // Keep the stored pair coherent: lite + GPU-only passes would
+  // be silently switched back to gpu on the next restart.
+  cohereProfile(); saveRemembered(); });
+$("speedProfile").addEventListener("change", saveRemembered);
+$("autoImport").addEventListener("change", saveRemembered);
 $("jobDir").addEventListener("change", function () {
   setJobDir($("jobDir").value.trim()); });
 
@@ -259,14 +451,13 @@ function previewSource(p) {
 }
 
 /* ---------- generate ---------- */
-var chosen = {};
 PASSES.forEach(function (p) {
-  chosen[p] = true;
   var chip = document.createElement("button");
-  chip.className = "chip on"; chip.textContent = p; chip.type = "button";
+  chip.className = "chip" + (chosen[p] ? " on" : "");
+  chip.textContent = p; chip.type = "button";
   chip.addEventListener("click", function () {
     chosen[p] = !chosen[p]; chip.classList.toggle("on", chosen[p]);
-    cohereProfile(); });
+    cohereProfile(); saveRemembered(); });
   $("passes").appendChild(chip);
 });
 $("sel").addEventListener("click", function () {
@@ -277,7 +468,7 @@ $("sel").addEventListener("click", function () {
       var info = JSON.parse(raw);
       $("src").value = info.path;
       state.selStart = info.start; state.selEnd = info.end;
-      previewSource(info.path);
+      previewSource(info.path); saveRemembered();
       status("Source set from timeline selection" +
         (info.start >= 0 ? " (frames " + info.start + "–" +
          (info.end - 1) + " of the source)." : ".") +
@@ -331,77 +522,468 @@ function outFolderFor(src) {
   var base = norm.slice(norm.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
   return dir + "/" + amvfxSafeJobName(base);
 }
-$("gen").addEventListener("click", function () {
-  var src = $("src").value.trim();
-  if (!src) { status("Pick a source clip first (Browse or selected clip).", "err"); return; }
-  cohereProfile();
-  var passes = PASSES.filter(function (p) { return chosen[p]; });
-  if (!passes.length) { status("Choose at least one pass.", "err"); return; }
-  var out = outFolderFor(src);
-  var args = ["-m", "amvfx", src, "--out", out,
-              "--profile", $("profile").value,
-              "--speed-profile", $("speedProfile").value,
-              "--passes", passes.join(",")];
-  if (state.selStart >= 0 && state.selEnd > state.selStart)
-    args = args.concat(["--start-frame", String(state.selStart),
-                        "--end-frame", String(state.selEnd)]);
-  runEngine(args, "Generating passes", function (err, tail) {
-    if (err) return;
-    if (!exists(out + "/manifest.json")) {
-      status("Generation finished without manifest.json in " + out +
-             " — NOT done. Engine output:\n" +
-             String(tail || "").split("\n").slice(-6).join("\n"), "err");
-      return;
+/* ---------- generate batch queue ----------
+ * Generate used to be one clip, and clicking it (or anything else
+ * engine-backed) while a job ran was a busy-reject. Now sources
+ * queue: add the current source or pick several files, each job
+ * snapshots profile/speed/passes/auto-import at add time, jobs run
+ * one at a time with per-job queued/running/done/failed/cancelled
+ * status, a failure (or cancel) never stops the rest, and a
+ * summary lands when the queue drains. */
+function queueCounts(jobs) {
+  var c = { queued: 0, running: 0, done: 0, failed: 0,
+            cancelled: 0, total: jobs.length };
+  jobs.forEach(function (j) { if (c[j.status] !== undefined) c[j.status]++; });
+  return c;
+}
+function queueSummaryText(jobs) {
+  if (!jobs.length) return "Queue is empty.";
+  var c = queueCounts(jobs);
+  var parts = [];
+  ["queued", "running", "done", "failed", "cancelled"]
+    .forEach(function (k) { if (c[k]) parts.push(c[k] + " " + k); });
+  return "Batch queue: " + parts.join(", ") + " of " + c.total + ".";
+}
+function queueHasActive(src) {
+  return state.queue.some(function (j) {
+    return j.src === src &&
+      (j.status === "queued" || j.status === "running"); });
+}
+function renderQueue() {
+  var box = $("queueList"); box.innerHTML = "";
+  state.queue.forEach(function (job) {
+    var row = document.createElement("div");
+    row.className = "queueRow"; row.dataset.status = job.status;
+    var name = document.createElement("span");
+    name.className = "qName"; name.textContent = job.src;
+    name.title = job.src + (job.detail ? " — " + job.detail : "");
+    var st = document.createElement("span");
+    st.className = "qStatus"; st.textContent = job.status;
+    row.appendChild(name); row.appendChild(st);
+    if (job.status === "queued") {
+      var rm = document.createElement("button");
+      rm.className = "ghost qRemove"; rm.type = "button";
+      rm.textContent = "✕"; rm.title = "Remove from queue";
+      rm.addEventListener("click", function () {
+        state.queue = state.queue.filter(function (j) {
+          return j.id !== job.id; });
+        renderQueue();
+      });
+      row.appendChild(rm);
     }
-    setJobDir(out);
-    status("Passes generated in " + out, "ok");
-    if ($("autoImport").checked) importJob(out, false);
-    showTab("studio");
+    box.appendChild(row);
   });
+  $("queueSummary").textContent = queueSummaryText(state.queue);
+  $("queueCancel").disabled = !state.queueRunning;
+}
+function makeQueueJob(src, selStart, selEnd) {
+  if (cohereProfile()) saveRemembered();
+  var passes = PASSES.filter(function (p) { return chosen[p]; });
+  if (!passes.length) return { error: "Choose at least one pass." };
+  if (!exists(src))
+    return { error: "Source file not found: " + src +
+                    " — pick an existing clip." };
+  return { id: ++state.queueSeq, src: src, out: outFolderFor(src),
+           profile: $("profile").value,
+           speedProfile: $("speedProfile").value, passes: passes,
+           autoImport: $("autoImport").checked,
+           selStart: selStart, selEnd: selEnd,
+           status: "queued", detail: "", cancelRequested: false };
+}
+function enqueueSource(src, selStart, selEnd, quiet) {
+  if (queueHasActive(src)) {
+    if (!quiet) status("Already queued: " + src);
+    return null;
+  }
+  var job = makeQueueJob(src, selStart, selEnd);
+  if (job.error) { status(job.error, "err"); return null; }
+  state.queue.push(job); renderQueue();
+  if (!quiet)
+    status("Queued " + src + " (" +
+           queueCounts(state.queue).queued + " waiting).", "ok");
+  return job;
+}
+var queuePumpTimer = null;
+function pumpQueue() {
+  if (state.queueRunning) return;
+  var job = null;
+  for (var i = 0; i < state.queue.length; i++)
+    if (state.queue[i].status === "queued") { job = state.queue[i]; break; }
+  if (!job) {
+    var c = queueCounts(state.queue);
+    if (c.total && (c.done || c.failed || c.cancelled)) {
+      var summary = "Batch queue finished: " + c.done + " done, " +
+        c.failed + " failed, " + c.cancelled + " cancelled of " +
+        c.total + ".";
+      status(summary, c.failed ? "err" : "ok");
+      var lastDone = null;
+      state.queue.forEach(function (j) {
+        if (j.status === "done") lastDone = j; });
+      if (lastDone) { setJobDir(lastDone.out); showTab("studio"); }
+    }
+    renderQueue(); return;
+  }
+  if (state.busy || state.importBusy) {
+    /* Another engine job (or the previous job's auto-import) is
+     * still running: wait for it instead of busy-rejecting. */
+    clearTimeout(queuePumpTimer);
+    queuePumpTimer = setTimeout(pumpQueue, 700);
+    status("Batch queue waiting for the current job to finish…");
+    return;
+  }
+  state.queueRunning = true;
+  job.status = "running"; renderQueue();
+  if (!exists(job.src)) {
+    job.status = "failed";
+    job.detail = "source file not found at run time";
+    state.queueRunning = false; renderQueue(); pumpQueue(); return;
+  }
+  var args = ["-m", "amvfx", job.src, "--out", job.out,
+              "--profile", job.profile,
+              "--speed-profile", job.speedProfile,
+              "--passes", job.passes.join(",")];
+  if (job.selStart >= 0 && job.selEnd > job.selStart)
+    args = args.concat(["--start-frame", String(job.selStart),
+                        "--end-frame", String(job.selEnd)]);
+  runEngine(args, "Generating passes for " + job.src,
+    function (err, tail) {
+      state.queueRunning = false;
+      if (err) {
+        job.status = job.cancelRequested ? "cancelled" : "failed";
+        job.detail = job.cancelRequested ? "cancelled by user"
+          : String(err.message || err);
+        status("Queue job " + job.status + ": " + job.src +
+               " — continuing with the rest of the queue.", "err");
+      } else if (!exists(job.out + "/manifest.json")) {
+        job.status = "failed";
+        job.detail = "finished without manifest.json in " + job.out;
+        status("Generation finished without manifest.json in " +
+               job.out + " — NOT done, continuing the queue. " +
+               "Engine output:\n" +
+               String(tail || "").split("\n").slice(-6).join("\n"),
+               "err");
+      } else {
+        job.status = "done"; job.detail = job.out;
+        setJobDir(job.out);
+        var genInfo = jobMonitorInfo(job.out, readManifest(job.out));
+        status("Passes generated in " + job.out + " · " +
+               cutNote(genInfo.cuts) +
+               (genInfo.sheetPath
+                 ? " · pass monitor: " + genInfo.sheetPath : ""),
+               "ok");
+        if (job.autoImport) importJob(job.out, false);
+      }
+      renderQueue();
+      pumpQueue();  // continue on failure/cancel, always
+    });
+}
+$("queueAddCurrent").addEventListener("click", function () {
+  saveRemembered();
+  var src = expandHome($("src").value.trim());
+  if (!src) {
+    status("Pick a source clip first (Browse or selected clip).",
+           "err"); return; }
+  if (enqueueSource(src, state.selStart, state.selEnd) &&
+      state.queueRunning)
+    status("Queued — it will run after the current job.", "ok");
+});
+$("queueAddFiles").addEventListener("click", function () {
+  saveRemembered();
+  host("amvfxPickFiles", {}, function (res) {
+    var raw = hostResult(res); if (raw === null) return;
+    var files;
+    try { files = JSON.parse(raw); }
+    catch (e) {
+      status("Multi-file picker reply unreadable: " + raw, "err");
+      return; }
+    if (!Array.isArray(files) || !files.length) return;  // cancelled
+    var added = 0;
+    files.forEach(function (f) {
+      if (typeof f === "string" && f &&
+          enqueueSource(expandHome(f), -1, -1, true)) added++;
+    });
+    status(added + " file(s) added to the batch queue (" +
+           queueCounts(state.queue).queued +
+           " waiting). Press Generate Passes to run it.", "ok");
+    renderQueue();
+  });
+});
+$("queueCancel").addEventListener("click", function () {
+  var job = null;
+  state.queue.forEach(function (j) {
+    if (j.status === "running") job = j; });
+  if (!job) { status("No queue job is running."); return; }
+  job.cancelRequested = true;
+  if (cancelEngine())
+    status("Cancelling current queue job: " + job.src + "…");
+  else status("Current queue job is not cancellable right now.",
+              "err");
+});
+$("queueClear").addEventListener("click", function () {
+  state.queue = state.queue.filter(function (j) {
+    return j.status === "queued" || j.status === "running"; });
+  renderQueue();
+});
+$("gen").addEventListener("click", function () {
+  saveRemembered();  // typed-but-not-committed fields count too
+  var src = expandHome($("src").value.trim());
+  var hasQueued = queueCounts(state.queue).queued > 0;
+  if (!src && !hasQueued && !state.queueRunning) {
+    status("Pick a source clip first (Browse or selected clip).",
+           "err"); return; }
+  if (src && !queueHasActive(src)) {
+    /* Enqueue the current source, then run the whole queue. While
+     * a job runs this queues instead of busy-rejecting. A bad
+     * current source is named and not queued; already-queued
+     * jobs still run. */
+    enqueueSource(src, state.selStart, state.selEnd, hasQueued);
+  }
+  pumpQueue();
+});
+renderQueue();
+
+/* ---------- system check (Generate tab) ----------
+ * Runs the engine CLI (system-check --json --app-dir <install>)
+ * and renders its rows. Exit 1 means warn/error rows exist -- the
+ * JSON is still the report, so it is accepted and parsed; only a
+ * missing/unparseable report is a failure. The headline honours
+ * the engine status (ok only when no warn/error rows), verdicts
+ * (lite/gpu x speed profile ready / needs X) render first. */
+function renderSystemCheck(report) {
+  var box = $("systemCheckResults");
+  box.innerHTML = "";
+  function line(text, cls) {
+    var div = document.createElement("div");
+    if (cls) div.className = cls;
+    div.textContent = text;
+    box.appendChild(div);
+  }
+  var status = report.status || (report.ok ? "ok" : "warn");
+  line(status === "ok"
+         ? "System Check: OK — everything ready."
+         : status === "error"
+           ? "System Check: ERRORS — see [error] rows below."
+           : "System Check: WARNINGS — not everything is ready; " +
+             "see [warn] rows below.",
+       "hint");
+  (report.verdicts || []).forEach(function (v) {
+    line(v.profile + "/" + v.speed_profile + ": " +
+         (v.ready ? "ready"
+                  : "needs " + (v.needs || []).join("; ")),
+         "hint");
+  });
+  (report.rows || []).forEach(function (r) {
+    line("[" + r.status + "] " + r.name + ": " + r.detail +
+         (r.fix ? " -> " + r.fix : ""), "hint");
+  });
+}
+$("systemCheck").addEventListener("click", function () {
+  var btn = $("systemCheck");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  var dir = expandHome($("amvfxDir").value.trim());
+  runEngine(["-m", "amvfx", "system-check", "--json",
+             "--app-dir", dir],
+    "Running System Check", function (err, tail) {
+      btn.disabled = false;
+      var report = null;
+      var text = String(tail || "");
+      var start = text.indexOf("{"), end = text.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        try { report = JSON.parse(text.slice(start, end + 1)); }
+        catch (e) { report = null; }
+      }
+      if (!report || !Array.isArray(report.rows)) {
+        status("System Check failed: " +
+               (err ? err.message
+                    : "no readable report from the engine") +
+               " Check the install folder and Python field, " +
+               "then retry.", "err");
+        return;
+      }
+      renderSystemCheck(report);
+      status(report.ok
+               ? "System Check: OK — everything ready."
+               : "System Check: " + (report.status || "warn") +
+                 " — see the rows under System Check.",
+             report.ok ? "ok" : "err");
+    }, { maxTail: 262144, acceptCodes: [1], quiet: true });
 });
 
 /* ---------- import / library ---------- */
 /* Output Module modes: sequence (png/jpg/tif), per-pass video
  * (mp4/mov/webm/mkv) or multi-layer EXR — the old PNG-or-.mp4 scan
  * reported ProRes/VP9/JPEG/TIFF/EXR jobs as "no passes". */
-var SEQ_RE = /\.(png|jpe?g|tiff?|exr)$/i;
+/* Sequence frames are frame_<number>.<ext> only (host audit
+ * #4): any *.png in a pass folder (contact sheet/preview/stray)
+ * used to count as a frame, and lexicographic sort put
+ * frame_10000 before frame_9999 in previews/frame counts. */
+var SEQ_RE = /^frame_\d+\.(png|jpe?g|tiff?|exr)$/i;
+function naturalCompare(a, b) {
+  var an = String(a), bn = String(b), ai = 0, bi = 0;
+  while (ai < an.length && bi < bn.length) {
+    var ac = an.charAt(ai), bc = bn.charAt(bi);
+    if (ac >= "0" && ac <= "9" && bc >= "0" && bc <= "9") {
+      var as = ai, bs = bi;
+      while (ai < an.length && an.charAt(ai) >= "0" &&
+             an.charAt(ai) <= "9") ai++;
+      while (bi < bn.length && bn.charAt(bi) >= "0" &&
+             bn.charAt(bi) <= "9") bi++;
+      var anum = an.slice(as, ai).replace(/^0+/, "");
+      var bnum = bn.slice(bs, bi).replace(/^0+/, "");
+      if (anum.length !== bnum.length)
+        return anum.length < bnum.length ? -1 : 1;
+      if (anum !== bnum) return anum < bnum ? -1 : 1;
+    } else {
+      if (ac !== bc) return ac < bc ? -1 : 1;
+      ai++; bi++;
+    }
+  }
+  if (ai < an.length) return 1;
+  if (bi < bn.length) return -1;
+  return an < bn ? -1 : (an > bn ? 1 : 0);
+}
 var VID_EXTS = ["mp4", "mov", "webm", "mkv"];
 function readManifest(jobDir) {
   try {
     return JSON.parse(node.fs.readFileSync(jobDir + "/manifest.json", "utf8"));
   } catch (e) { return null; }
 }
+/* Pass monitor + scene cuts from the manifest: the contact
+ * sheet (basename only, verified non-empty inside the job
+ * folder -- a crafted manifest must not point the panel
+ * elsewhere) and the hard-cut frame list. */
+function jobMonitorInfo(jobDir, manifest) {
+  var cuts = (manifest && Array.isArray(manifest.scene_cuts))
+    ? manifest.scene_cuts.filter(function (c) {
+        return typeof c === "number" && isFinite(c) && c >= 0; })
+    : [];
+  var sheet = manifest && manifest.contact_sheet;
+  var name = sheet && typeof sheet.file === "string"
+    ? sheet.file : "";
+  var path = "";
+  if (name && name.indexOf("/") < 0 && name.indexOf("\\") < 0 &&
+      nonEmptyFile(jobDir + "/" + name))
+    path = jobDir + "/" + name;
+  else if (nonEmptyFile(jobDir + "/contact_sheet.png"))
+    path = jobDir + "/contact_sheet.png";
+  return { cuts: cuts, sheetPath: path, sheet: sheet || null };
+}
+function cutNote(cuts) {
+  return cuts.length
+    ? cuts.length + " scene cut(s) at frame(s) " +
+      cuts.slice(0, 12).join(", ")
+    : "no scene cuts";
+}
 function seqFiles(dir) {
   try {
     return node.fs.readdirSync(dir)
-      .filter(function (f) { return SEQ_RE.test(f); }).sort();
+      .filter(function (f) { return SEQ_RE.test(f); })
+      .sort(naturalCompare);
   } catch (e) { return []; }
 }
+/* Declared-format scan (host_layout parity): when manifest.json
+ * declares an exclusive output mode, only that format counts --
+ * stale frames/movies from an earlier export in another format
+ * used to light up pass tags (and pass the import gate) for
+ * passes the current job does not contain. No usable manifest
+ * (legacy job) falls back to whatever is on disk. */
+var IMAGE_EXTS = { png: ".png", jpeg: ".jpg", jpg: ".jpg",
+                   tiff: ".tif", tif: ".tif" };
+function declaredExt(imageFormat) {
+  return IMAGE_EXTS[String(imageFormat || "").toLowerCase()] || ".png";
+}
+function nonEmptyFile(path) {
+  try { return node.fs.statSync(path).size > 0; }
+  catch (e) { return false; }
+}
+function declaredSeq(jobDir, name, ext) {
+  var re = new RegExp("^frame_\\d+" +
+    ext.replace(".", "\\.") + "$", "i");
+  try {
+    return node.fs.readdirSync(jobDir + "/" + name).some(function (f) {
+      return re.test(f) && nonEmptyFile(jobDir + "/" + name + "/" + f);
+    });
+  } catch (e) { return false; }
+}
 function passMovie(jobDir, name, manifest) {
-  var declared = (manifest && manifest.exports &&
-                  manifest.exports.video_files) || [];
-  for (var i = 0; i < declared.length; i++)
-    if (declared[i].indexOf(name + ".") === 0 &&
-        exists(jobDir + "/" + declared[i]))
-      return jobDir + "/" + declared[i];
+  var exports = (manifest && manifest.exports) || {};
+  var mode = String(exports.output_mode || "").toLowerCase();
+  if (manifest && mode && mode !== "video") return "";  // stale movie
+  var declared = Array.isArray(exports.video_files)
+    ? exports.video_files : [];
+  for (var i = 0; i < declared.length; i++) {
+    var fn = declared[i];
+    // Declared names only, basename only: a crafted manifest must
+    // not point the panel outside the job folder.
+    if (typeof fn !== "string" || fn.indexOf("/") >= 0 ||
+        fn.indexOf("\\") >= 0) continue;
+    if (fn.indexOf(name + ".") === 0 &&
+        VID_EXTS.indexOf(fn.slice(name.length + 1).toLowerCase()) >= 0 &&
+        nonEmptyFile(jobDir + "/" + fn))
+      return jobDir + "/" + fn;
+  }
+  if (manifest && mode === "video") return "";  // undeclared container
   for (var j = 0; j < VID_EXTS.length; j++) {
     var p = jobDir + "/" + name + "." + VID_EXTS[j];
-    if (exists(p)) return p;
+    if (nonEmptyFile(p)) return p;
   }
   return "";
+}
+function scanRelit(jobDir) {
+  var rec = null;
+  try {
+    rec = JSON.parse(node.fs.readFileSync(
+      jobDir + "/relight_settings.json", "utf8"));
+  } catch (e) { rec = null; }
+  var rmode = String((rec && rec.output_mode) || "").toLowerCase();
+  if (rmode === "sequence")
+    return declaredSeq(jobDir, "relit", declaredExt(rec.image_format));
+  if (rmode === "video") {
+    var container = String(rec.video_container || "").toLowerCase();
+    return VID_EXTS.indexOf(container) >= 0 &&
+      nonEmptyFile(jobDir + "/relit." + container);
+  }
+  // No/invalid record: legacy relit, whatever format is on disk.
+  return seqFiles(jobDir + "/relit").length > 0 ||
+    !!passMovie(jobDir, "relit", null);
 }
 function scanPasses(jobDir) {
   var found = [];
   if (!node || !jobDir) return found;
   var manifest = readManifest(jobDir);
-  PASSES.concat(["relit"]).forEach(function (name) {
-    try {
-      if (seqFiles(jobDir + "/" + name).length ||
-          passMovie(jobDir, name, manifest))
-        found.push(name);
-    } catch (e) {}
-  });
-  if (seqFiles(jobDir + "/exr").length) found.push("exr");
+  var exports = (manifest && manifest.exports) || {};
+  var mode = String(exports.output_mode || "").toLowerCase();
+  var declared = (manifest && Array.isArray(manifest.passes))
+    ? PASSES.filter(function (p) {
+        return manifest.passes.indexOf(p) >= 0; })
+    : null;
+  if (manifest && mode === "sequence") {
+    var ext = declaredExt(exports.image_format);
+    (declared || PASSES).forEach(function (name) {
+      if (declaredSeq(jobDir, name, ext)) found.push(name);
+    });
+  } else if (manifest && mode === "video") {
+    (declared || PASSES).forEach(function (name) {
+      if (passMovie(jobDir, name, manifest)) found.push(name);
+    });
+  } else if (manifest && mode === "exr") {
+    // Passes live as layers in exr/; stale per-pass folders or
+    // movies from an earlier export are not this job's passes.
+  } else {
+    PASSES.forEach(function (name) {
+      try {
+        if (seqFiles(jobDir + "/" + name).length ||
+            passMovie(jobDir, name, null))
+          found.push(name);
+      } catch (e) {}
+    });
+  }
+  if (scanRelit(jobDir)) found.push("relit");
+  var exrDeclared = mode === "exr" || exports.exr_companion ||
+    exports.multilayer_exr || !manifest || !mode;
+  if (exrDeclared && declaredSeq(jobDir, "exr", ".exr"))
+    found.push("exr");
   return found;
 }
 function setJobDir(p) {
@@ -409,52 +991,144 @@ function setJobDir(p) {
   if (p) localStorage.setItem("amvfxJobDir", p);
   if (p) $("jobDir").value = p;
   var found = scanPasses(p);
-  $("passList").innerHTML = PASSES.map(function (name) {
+  $("passList").innerHTML = PASSES.concat(["relit", "exr"])
+    .map(function (name) {
     return '<span class="passTag' + (found.indexOf(name) >= 0 ? " found" : "") +
            '">' + name + "</span>";
   }).join("");
   state.frameCount = 0;
+  var monitor = $("jobMonitor");
+  if (monitor) monitor.classList.add("hidden");
   if (node && p) {
     var manifest = readManifest(p);
     state.frameCount = (manifest && manifest.frames) ||
       seqFiles(p + "/source").length ||
       seqFiles(p + "/exr").length;
+    var info = jobMonitorInfo(p, manifest);
+    if (monitor && (info.sheetPath || info.cuts.length)) {
+      var noted = [];
+      var sheet = info.sheet || {};
+      if (Array.isArray(sheet.missing_passes) &&
+          sheet.missing_passes.length)
+        noted.push("missing: " + sheet.missing_passes.join(", "));
+      if (Array.isArray(sheet.empty_passes) &&
+          sheet.empty_passes.length)
+        noted.push("empty (all-zero): " +
+                   sheet.empty_passes.join(", "));
+      $("jobMonitorCaption").textContent =
+        (info.sheetPath
+          ? "Pass monitor: " + info.sheetPath + " · " : "") +
+        cutNote(info.cuts) +
+        (noted.length ? " · " + noted.join("; ") : "");
+      var img = $("jobMonitorImg");
+      if (info.sheetPath) {
+        img.src = fileUrl(info.sheetPath) + "?t=" + Date.now();
+        img.parentNode.classList.remove("hidden");
+      } else {
+        img.removeAttribute("src");
+        img.parentNode.classList.add("hidden");
+      }
+      monitor.classList.remove("hidden");
+    }
   }
   $("frameScrub").max = Math.max(0, state.frameCount - 1);
   state.frame = Math.min(state.frame, Math.max(0, state.frameCount - 1));
   updateFrameLabel();
+  refreshRevertButton();
   return found;
 }
-function ensureJobDir(cb) {
+function ensureJobDir(cb, onFail) {
   var dir = state.jobDir || $("jobDir").value.trim() ||
             localStorage.getItem("amvfxJobDir") || "";
   if (dir && scanPasses(dir).length) { setJobDir(dir); cb(dir); return; }
   status("No generated job yet — pick the passes folder (…_amvfx).");
   host("amvfxPickFolder", {}, function (res) {
-    var p = hostResult(res); if (p === null || !p) return;
+    var p = hostResult(res);
+    if (p === null || !p) { if (onFail) onFail(); return; }
     setJobDir(p); cb(p);
   });
 }
-function importJob(jobDir, relightComp) {
-  if (!jobDir) { ensureJobDir(function (d) { importJob(d, relightComp); }); return; }
-  var found = scanPasses(jobDir);
-  if (!found.length) {
-    status("No passes found in “" + jobDir + "”. Expected subfolders like " +
-           "source/ alpha/ depth/, per-pass movies (.mp4/.mov/.webm/.mkv) " +
-           "or an exr/ sequence. Generate passes first, or pick the " +
-           "…_amvfx folder.", "err"); return;
-  }
-  status("Importing " + found.join(", ") + "…");
-  host(relightComp ? "amvfxImportRelightJson" : "amvfxImportFolderJson",
-       { jobDir: jobDir, settings: relightSettings() }, function (res) {
-    var name = hostResult(res); if (name === null) return;
-    status("Imported into comp “" + name + "”.", "ok");
+function setImportBusy(busy) {
+  state.importBusy = busy;
+  ["imp", "impRelight", "relBuild", "splitScenes",
+   "rejoinScenes", "readCompLights", "buildRig"].forEach(function (id) {
+    var el = $(id); if (el) el.disabled = busy;
   });
+}
+function importJob(jobDir, relightComp) {
+  /* Busy guard for the whole import (picker included): the host
+   * import is async, so a double-click used to run it twice and
+   * build duplicate comps. The guard clears on every exit --
+   * picker cancelled, no passes, host error, success. */
+  if (state.importBusy) {
+    status("An import is already running — wait for it to finish " +
+           "before importing again (a second click would duplicate " +
+           "the comp).", "err"); return;
+  }
+  setImportBusy(true);
+  function done() { setImportBusy(false); }
+  (function run(dir) {
+    if (!dir) {
+      ensureJobDir(function (d) { run(d); }, done);
+      return;
+    }
+    var found = scanPasses(dir);
+    if (!found.length) {
+      done();
+      status("No passes found in “" + dir + "”. Expected subfolders like " +
+             "source/ alpha/ depth/, per-pass movies (.mp4/.mov/.webm/.mkv) " +
+             "or an exr/ sequence. Generate passes first, or pick the " +
+             "…_amvfx folder.", "err"); return;
+    }
+    status("Importing " + found.join(", ") + "…");
+    host(relightComp ? "amvfxImportRelightJson" : "amvfxImportFolderJson",
+         { jobDir: dir, settings: relightSettings() }, function (res) {
+      done();
+      var name = hostResult(res); if (name === null) return;
+      status("Imported into comp “" + name + "”." +
+             (relightComp
+               ? " Source is on top; other passes are disabled" +
+                 " guides and the controls null is record only" +
+                 " (re-render to change the look)."
+               : " Source is on top; other passes are disabled" +
+                 " guide layers."), "ok");
+    });
+  })(jobDir);
 }
 $("imp").addEventListener("click", function () {
   importJob($("jobDir").value.trim(), false); });
 $("impRelight").addEventListener("click", function () {
   importJob($("jobDir").value.trim(), true); });
+/* Split/Rejoin scenes: the host reads manifest scene_cuts and
+ * guards the no-cuts case by name before creating anything;
+ * the panel only needs the job folder and the busy guard. */
+function sceneAction(action) {
+  if (state.importBusy) {
+    status("An import is already running — wait for it to finish " +
+           "before splitting/rejoining scenes.", "err"); return;
+  }
+  setImportBusy(true);
+  function done() { setImportBusy(false); }
+  (function run(dir) {
+    if (!dir) {
+      ensureJobDir(function (d) { run(d); }, done);
+      return;
+    }
+    status(action === "split" ? "Splitting scenes…"
+                              : "Rejoining scenes…");
+    host(action === "split" ? "amvfxSplitScenesJson"
+                            : "amvfxRejoinScenesJson",
+         { jobDir: dir }, function (res) {
+      done();
+      var msg = hostResult(res); if (msg === null) return;
+      status(msg + ".", "ok");
+    });
+  })($("jobDir").value.trim() || state.jobDir || "");
+}
+$("splitScenes").addEventListener("click", function () {
+  sceneAction("split"); });
+$("rejoinScenes").addEventListener("click", function () {
+  sceneAction("rejoin"); });
 $("openStudio1").addEventListener("click", function () { showTab("studio"); });
 $("openStudio2").addEventListener("click", function () {
   setJobDir($("jobDir").value.trim()); showTab("studio"); });
@@ -490,10 +1164,14 @@ function loadLibrary() {
     card.querySelector("b").textContent = en.input || en.output;
     var mode = manifest && manifest.exports &&
                manifest.exports.output_mode;
+    var libInfo = jobMonitorInfo(en.output, manifest);
     card.querySelector("span").textContent =
       (en.frames || (manifest && manifest.frames) || "?") + " frames · " +
       (en.resolution || "") + (mode ? " · " + mode : "") + " · " +
-      String(en.time || "").slice(0, 10);
+      String(en.time || "").slice(0, 10) +
+      (libInfo.cuts.length
+        ? " · " + libInfo.cuts.length + " scene cut(s)" : "") +
+      (libInfo.sheetPath ? " · contact sheet" : "");
     var v = card.querySelector("video");
     if (v) { card.addEventListener("mouseenter", function () { v.play(); });
              card.addEventListener("mouseleave", function () { v.pause(); }); }
@@ -508,7 +1186,9 @@ $("refreshLib").addEventListener("click", loadLibrary);
 
 /* ---------- relight studio ---------- */
 function relightSettings() {
-  var s = { style: $("relStyle").value, lights: state.lights };
+  var s = { style: $("relStyle").value, lights: state.lights,
+            ambient_color: ($("ambientColor") || {}).value ||
+              state.ambientColor || "#8899bb" };
   LOOK.forEach(function (l) { s[l[0]] = look[l[0]]; });
   return s;
 }
@@ -526,6 +1206,7 @@ function markCustom() {
     $("relPreset").value = "";
     status("Custom settings — preset cleared by your edit.");
   }
+  saveRemembered();
 }
 function updateFrameLabel() {
   $("frameLabel").textContent = state.frameCount
@@ -567,22 +1248,43 @@ function renderPreview() {
   var child;
   try { child = node.cp.spawn(pythonCmd(), ["-c", code, dir, payload],
                               { cwd: dir, windowsHide: true }); }
-  catch (e) { status("Preview failed to start: " + e.message, "err"); return; }
+  catch (e) {
+    status("Live preview failed to start Python (“" + pythonCmd() +
+           "”): " + e.message + ". Set the Python field (Generate " +
+           "tab) to your AMVFX venv python.", "err"); return; }
   previewChild = child;
-  var out = "", err = "";
+  var out = "", err = "", settled = false;
+  function showSourceFrame() {
+    var srcFiles = seqFiles(state.jobDir + "/source");
+    if (srcFiles.length)
+      $("stageImg").src = fileUrl(state.jobDir + "/source/" +
+        srcFiles[Math.min(state.frame, srcFiles.length - 1)]);
+  }
   child.stdout.on("data", function (d) { out += d; });
   child.stderr.on("data", function (d) { err += d; });
+  /* Spawn failure (python not found) fires 'error', not a nonzero
+   * 'close' the panel can rely on: without this listener the
+   * preview silently froze on the last frame with no fix named.
+   * 'error' and 'close' can both fire -- settle exactly once. */
+  child.on("error", function (e) {
+    if (settled) return; settled = true;
+    if (previewChild === child) previewChild = null;
+    if (seq !== previewSeq) return;
+    status("Live preview failed to start Python (“" + pythonCmd() +
+           "”): " + e.message + ". Set the Python field (Generate " +
+           "tab) to your AMVFX venv python (showing source frame).",
+           "err");
+    showSourceFrame();
+  });
   child.on("close", function (code2) {
+    if (settled) return; settled = true;
     if (previewChild === child) previewChild = null;
     if (seq !== previewSeq) return;  // a newer drag superseded this
     if (code2 !== 0) {
       status("Live preview failed: " +
         (err.split("\n").filter(Boolean).pop() || "engine error") +
         " (showing source frame)", "err");
-      var srcFiles = seqFiles(state.jobDir + "/source");
-      if (srcFiles.length)
-        $("stageImg").src = fileUrl(state.jobDir + "/source/" +
-          srcFiles[Math.min(state.frame, srcFiles.length - 1)]);
+      showSourceFrame();
       return;
     }
     try {
@@ -616,13 +1318,22 @@ function renderHandles() {
     h.style.left = pos.x + "%"; h.style.top = pos.y + "%";
     h.addEventListener("pointerdown", function (ev) {
       ev.preventDefault(); h.setPointerCapture(ev.pointerId);
+      // Relative drag: handle x is sin(azimuth), whose asin
+      // inverse only spans -90..90 -- the default rim/back
+      // lights at 180 snapped to 0 (front) on the first drag
+      // pixel and no drag could place a light at 91..269.
+      // Apply the pointer delta to the azimuth/elevation
+      // captured here instead; no movement = no change, for
+      // every azimuth. Full stage width = 360 degrees.
+      var startAz = light.azimuth, startEl = light.elevation;
+      var startX = ev.clientX, startY = ev.clientY;
       function move(e2) {
         var r = $("stage").getBoundingClientRect();
-        var nx = Math.max(-1, Math.min(1, ((e2.clientX - r.left) / r.width) * 2 - 1));
-        var ny = Math.max(-1, Math.min(1, 1 - ((e2.clientY - r.top) / r.height) * 2));
-        light.azimuth = Math.round(Math.asin(Math.max(-1, Math.min(1, nx / 0.84))) * 180 / Math.PI);
-        if (light.azimuth < 0) light.azimuth += 360;
-        light.elevation = Math.round(Math.asin(Math.max(-1, Math.min(1, ny / 0.84))) * 180 / Math.PI);
+        var dAz = ((e2.clientX - startX) / r.width) * 360;
+        var dEl = ((startY - e2.clientY) / r.height) * 180;
+        light.azimuth = Math.round(((startAz + dAz) % 360 + 360) % 360);
+        light.elevation = Math.max(-90, Math.min(90,
+          Math.round(startEl + dEl)));
         var p2 = handlePos(light);
         h.style.left = p2.x + "%"; h.style.top = p2.y + "%";
         markCustom(); syncLightCard(i); refreshStage(true);
@@ -703,18 +1414,28 @@ $("addLight").addEventListener("click", function () {
     n++;
   state.lights.push({ name: "light" + n, enabled: true, azimuth: 270,
     elevation: 30, intensity: 0.9, color: "#37e0ff", kind: "point",
-    x: 0, y: 0 });
+    x: 0, y: 0, distance: 2.2, radius: 2.5, wrap: 0.35,
+    cone_angle: 45, cone_softness: 0.4 });
   markCustom(); renderLights(); refreshStage();
   status("Light added — drag its handle on the preview.", "ok");
 });
+var lookRows = {};
 LOOK.forEach(function (spec) {
-  $("lookSliders").appendChild(sliderRow(spec[1], spec[2], spec[3],
-    spec[4], spec[5], function (v) {
-      look[spec[0]] = v; markCustom(); refreshStage(); }));
+  var row = sliderRow(spec[1], spec[2], spec[3],
+    spec[4], look[spec[0]], function (v) {
+      look[spec[0]] = v; markCustom(); refreshStage(); });
+  lookRows[spec[0]] = row;
+  $("lookSliders").appendChild(row);
 });
+function syncLookSliders() {
+  LOOK.forEach(function (spec) {
+    if (lookRows[spec[0]]) lookRows[spec[0]]._sync(look[spec[0]]);
+  });
+}
 $("relStyle").addEventListener("change", function () {
   markCustom(); refreshStage(); });
 function applyPresetChoice() {
+  saveRemembered();
   var name = activePreset();
   status(name ? "Preset applied: " + name +
                 " — preview and render use it; editing any slider " +
@@ -770,6 +1491,7 @@ $("relRender").addEventListener("click", function () {
            : "Rendering relight (all passes)", function (err) {
       if (err) return;
       if (state.jobDir === jobDir) setJobDir(jobDir);
+      refreshRevertButton();
       // Controls null must describe the render that just happened:
       // the engine's own relight_settings.json, not stale sliders
       // (for a preset the sliders never held the look at all).
@@ -782,9 +1504,75 @@ $("relRender").addEventListener("click", function () {
            { jobDir: jobDir, settings: settings },
            function (res) {
              var name = hostResult(res); if (name === null) return;
-             status("Relit frames imported into comp “" + name + "”.", "ok");
+             status("Relit frames imported into comp “" + name +
+                    "” (controls null is record only \u2014 " +
+                    "re-render to change the look).", "ok");
            });
     });
+});
+/* Relight revert snapshots (research #11): the engine snapshots
+ * the previous relit output + relight_settings.json into
+ * <job>/relight_snapshots/v<N>/ before a re-render overwrites
+ * them. The button is enabled only when a snapshot exists for
+ * the loaded job; revert runs the engine helper, which snapshots
+ * the current look first (revert again = redo). */
+function relightSnapshotVersions(jobDir) {
+  if (!node || !jobDir) return [];
+  try {
+    return node.fs.readdirSync(jobDir + "/relight_snapshots")
+      .map(function (n) {
+        var m = /^v(\d+)$/.exec(n); return m ? +m[1] : 0; })
+      .filter(function (v) { return v > 0; })
+      .sort(function (a, b) { return a - b; });
+  } catch (e) { return []; }
+}
+function refreshRevertButton() {
+  var btn = $("relRevert"); if (!btn) return;
+  var versions = relightSnapshotVersions(state.jobDir);
+  btn.disabled = !versions.length;
+  btn.textContent = versions.length
+    ? "Revert to previous relight (snapshot v" +
+      versions[versions.length - 1] + ")"
+    : "Revert to previous relight";
+}
+$("relRevert").addEventListener("click", function () {
+  if (!state.jobDir) {
+    ensureJobDir(function () { $("relRevert").click(); }); return; }
+  var jobDir = state.jobDir;
+  if (!relightSnapshotVersions(jobDir).length) {
+    refreshRevertButton();
+    status("No relight snapshot for this job yet — one is taken " +
+           "automatically before a re-render overwrites the " +
+           "previous relit output.", "err"); return; }
+  runEngine(["-m", "amvfx", "relight", jobDir, "--revert"],
+    "Reverting to the previous relight", function (err, tail) {
+      if (err) return;
+      var record = null;
+      try {
+        var text = String(tail || "");
+        record = JSON.parse(text.slice(text.indexOf("{"),
+                                       text.lastIndexOf("}") + 1));
+      } catch (e) { record = null; }
+      if (state.jobDir === jobDir) setJobDir(jobDir);
+      refreshRevertButton(); refreshStage();
+      var settings = relightSettings();
+      try {
+        var rec = JSON.parse(node.fs.readFileSync(
+          jobDir + "/relight_settings.json", "utf8"));
+        if (rec && rec.settings) settings = rec.settings;
+      } catch (e2) {}
+      host("amvfxImportRelitJson",
+           { jobDir: jobDir, settings: settings },
+           function (res) {
+             var name = hostResult(res); if (name === null) return;
+             status("Reverted to relight snapshot v" +
+                    (record && record.reverted_to_version
+                      ? record.reverted_to_version : "?") +
+                    " and imported into comp “" + name +
+                    "”. The look you replaced was snapshotted " +
+                    "first — Revert again to redo it.", "ok");
+           });
+    }, { maxTail: 16384 });
 });
 $("relBuild").addEventListener("click", function () {
   if (activePreset())
@@ -794,10 +1582,100 @@ $("relBuild").addEventListener("click", function () {
   importJob(state.jobDir || $("jobDir").value.trim() ||
             localStorage.getItem("amvfxJobDir") || "", true); });
 
+/* ---------- relight rig: AE comp lights <-> panel ---------- */
+function applyCompLights(result) {
+  var settings = result.settings || {};
+  var notes = (result.notes || []).slice();
+  var raw = Array.isArray(settings.lights) ? settings.lights : [];
+  raw.forEach(function (l) {
+    if (l && typeof l.intensity === "number" && l.intensity > 3)
+      notes.push(l.name + " intensity " + l.intensity +
+                 " clamped to the panel slider max 3");
+    if (l && typeof l.elevation === "number" && l.elevation < -60)
+      notes.push(l.name + " elevation " +
+                 Math.round(l.elevation) +
+                 " clamped to the panel slider min -60");
+  });
+  if (raw.length) state.lights = sanitizeLights(raw);
+  if (typeof settings.ambient_intensity === "number")
+    look.ambient_intensity =
+      clampNum(settings.ambient_intensity, 0, 1, look.ambient_intensity);
+  if (/^#[0-9a-f]{6}$/i.test(settings.ambient_color || "")) {
+    state.ambientColor = settings.ambient_color.toLowerCase();
+    if ($("ambientColor")) $("ambientColor").value = state.ambientColor;
+  }
+  if ($("relPreset").value) $("relPreset").value = "";
+  renderLights(); syncLookSliders(); saveRemembered(); refreshStage();
+  status("Read " + result.count + " light(s) from comp \u201c" +
+         result.comp + "\u201d into Relight Studio (Custom). " +
+         "Preview/render now use them." +
+         (notes.length ? " Notes: " + notes.join("; ") + "." : ""),
+         "ok");
+}
+function rigAction(action) {
+  if (state.importBusy) {
+    status("An import is already running \u2014 wait for it to " +
+           "finish before reading/building the light rig.", "err");
+    return;
+  }
+  setImportBusy(true);
+  function done() { setImportBusy(false); }
+  if (action === "read") {
+    status("Reading light layers from the active comp\u2026");
+    host("amvfxReadCompLightsJson",
+         { settings: relightSettings() }, function (res) {
+      done();
+      var payload = hostResult(res); if (payload === null) return;
+      var result;
+      try { result = JSON.parse(payload); }
+      catch (e) {
+        status("Read comp lights reply unreadable: " + payload,
+               "err"); return;
+      }
+      applyCompLights(result);
+    });
+  } else {
+    if (activePreset())
+      status("Building the rig from the Custom slider values \u2014 " +
+             "preset \u201c" + activePreset() + "\u201d applies to " +
+             "preview/render; render it to import the preset look.");
+    else status("Building AE light rig in the active comp\u2026");
+    host("amvfxBuildRelightRigJson",
+         { settings: relightSettings() }, function (res) {
+      done();
+      var msg = hostResult(res); if (msg === null) return;
+      status(msg, "ok");
+    });
+  }
+}
+$("readCompLights").addEventListener("click", function () {
+  rigAction("read"); });
+$("buildRig").addEventListener("click", function () {
+  rigAction("build"); });
+$("ambientColor").addEventListener("input", function () {
+  state.ambientColor = $("ambientColor").value;
+  markCustom(); refreshStage();
+});
+
 /* ---------- third-party plugins (WIP) ---------- */
-function renderPluginReport(report) {
+function renderPluginReport(report, detectedAt, stale) {
   var box = $("pluginResults"); box.innerHTML = "";
-  if (!report || !report.plugins) return;
+  if (!report || !report.plugins ||
+      typeof report.plugins !== "object") return;
+  /* A re-rendered saved report must not read as a fresh
+   * detection: it carries when it was detected, and a report
+   * restored from a previous session is labelled stale (plugins
+   * may have been installed/removed since). */
+  var when = detectedAt && !isNaN(Date.parse(detectedAt))
+    ? new Date(detectedAt).toLocaleString() : "";
+  var meta = document.createElement("div");
+  meta.className = "hint pluginReportMeta";
+  meta.textContent = stale
+    ? "Saved plugin detection" + (when ? " from " + when : "") +
+      " — may be stale if plugins changed since; re-run " +
+      "“Detect plugins” to refresh."
+    : "Detected " + (when || "just now") + ".";
+  box.appendChild(meta);
   Object.keys(report.plugins).forEach(function (pid) {
     var pl = report.plugins[pid], row = document.createElement("div");
     row.textContent = (pl.detected ? "✓ " : "— ") + pl.name +
@@ -860,9 +1738,11 @@ $("detectPlugins").addEventListener("click", function () {
         var report;
         try { report = JSON.parse(node.fs.readFileSync(reportPath, "utf8")); }
         catch (e3) { status("Plugin report unreadable: " + e3.message, "err"); return; }
+        var detectedAt = new Date().toISOString();
         try { localStorage.setItem("amvfxPluginReport",
-                                   JSON.stringify(report)); } catch (e4) {}
-        renderPluginReport(report);
+              JSON.stringify({ detected_at: detectedAt,
+                               report: report })); } catch (e4) {}
+        renderPluginReport(report, detectedAt, false);
         var n = (report.summary && report.summary.detected || []).length;
         status("Plugin detection done — " + n + " plugin(s) detected, " +
                (report.summary.presets_available || []).length +
@@ -870,9 +1750,16 @@ $("detectPlugins").addEventListener("click", function () {
       });
   });
 });
-try { renderPluginReport(JSON.parse(
-        localStorage.getItem("amvfxPluginReport") || "null")); }
-catch (e) {}
+try {
+  var savedReport = JSON.parse(
+    localStorage.getItem("amvfxPluginReport") || "null");
+  if (savedReport && savedReport.report)
+    renderPluginReport(savedReport.report,
+                       savedReport.detected_at, true);
+  else if (savedReport)
+    // Pre-timestamp stored report: age unknown, definitely stale.
+    renderPluginReport(savedReport, "", true);
+} catch (e) {}
 
 /* ---------- character stage (WIP) ---------- */
 [["pickStageChar", "stageChar"], ["pickStagePlate", "stagePlate"]]
@@ -1069,6 +1956,12 @@ $("density").addEventListener("change", function () {
   saveCustomize({density: $("density").value}); });
 $("animations").addEventListener("change", function () {
   saveCustomize({animations: $("animations").checked}); });
+// OS reduced-motion toggled while the panel is open: motionOff reads
+// the query live but nothing re-applied it, so the background video
+// kept playing (or stayed paused) until the next customize save.
+if (reducedMotionQuery && reducedMotionQuery.addEventListener)
+  reducedMotionQuery.addEventListener("change", function () {
+    applyCustomize(loadCustomize()); });
 var currentBgPath = null;
 function setBackground(p, silent) {
   // applyCustomize runs on every customize save; rebuilding the bg
@@ -1128,6 +2021,8 @@ if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
 
 /* ---------- init ---------- */
 $("amvfxDir").value = detectInstallDir();
+applyRemembered(remembered);
+if (cohereProfile()) saveRemembered();
 renderLights();
 applyCustomize(loadCustomize());
 engineCheck();

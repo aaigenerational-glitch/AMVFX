@@ -57,6 +57,25 @@
     <label class="check"><input type="checkbox" id="autoImport" checked>
       Import passes + build comp when done</label>
     <button id="gen" class="primary big">Generate Passes</button>
+    <h4>Batch queue</h4>
+    <p class="hint">Queue several clips and generate them one after
+      another with the profile/speed/passes chosen when each was
+      added. A failed clip does not stop the queue. Generate adds
+      the current source (if not already queued) and runs the
+      queue; clicking it while a job runs queues instead of
+      rejecting.</p>
+    <div class="row">
+      <button class="ghost slim" id="queueAddCurrent">Add current source</button>
+      <button class="ghost slim" id="queueAddFiles">Add files…</button>
+    </div>
+    <div id="queueList" class="passList"></div>
+    <p class="hint" id="queueSummary" role="status"></p>
+    <div class="row">
+      <button class="ghost slim" id="queueCancel" disabled>Cancel current</button>
+      <button class="ghost slim" id="queueClear">Clear finished</button>
+    </div>
+    <button id="systemCheck" class="ghost">System Check</button>
+    <div id="systemCheckResults" class="passList"></div>
     <button id="openStudio1" class="ghost">Open Relight Studio preview</button>
   </section>
 
@@ -68,8 +87,18 @@
     <div class="row"><input type="text" id="jobDir" placeholder="…_amvfx folder" spellcheck="false">
       <button class="ghost slim" id="pickJob">Browse…</button></div>
     <div id="passList" class="passList"></div>
+    <div id="jobMonitor" class="hidden">
+      <p class="hint" id="jobMonitorCaption"></p>
+      <div class="previewBox"><img id="jobMonitorImg"
+        alt="Pass-monitor contact sheet: every generated pass at up to three keyframes"></div>
+    </div>
     <button id="imp" class="primary big">Import Passes + Build Comp</button>
-    <button id="impRelight" class="ghost">Import + Build Relight Comp (controls)</button>
+    <button id="impRelight" class="ghost">Import + Build Relight Comp (record-only controls)</button>
+    <button id="splitScenes" class="ghost">Split Scenes (one comp per shot)</button>
+    <button id="rejoinScenes" class="ghost">Rejoin Scenes (master comp)</button>
+    <p class="hint">Split uses the manifest's scene cuts: each
+      scene comp holds the pass layers trimmed to that shot.
+      Rejoin sequences the scene comps into a master comp.</p>
     <button id="openStudio2" class="ghost">Open in Relight Studio</button>
   </section>
 
@@ -115,8 +144,22 @@
     <div class="row center"><h4 class="grow">Lights</h4>
       <button class="ghost slim" id="addLight">+ Add light</button></div>
     <div id="lightList"></div>
+    <div class="row">
+      <button class="ghost slim" id="readCompLights">Read comp lights</button>
+      <button class="ghost slim" id="buildRig">Build rig in comp</button>
+    </div>
+    <p class="hint">Read comp lights scans the active comp's AE
+      light layers (position/colour/intensity/type at the
+      playhead) into the lights above. Build rig creates labelled
+      AE light layers + the record-only controls null in the
+      active comp from the lights above (replacing the previous
+      AMVFX rig). AE lights mirror the panel for AE 3D work;
+      re-rendering is what changes the AMVFX look.</p>
 
     <h4>Look</h4>
+    <div class="row center"><span class="grow">Ambient colour</span>
+      <input type="color" id="ambientColor" value="#8899bb"
+        aria-label="Ambient colour"></div>
     <div class="sliders" id="lookSliders"></div>
     <h4>Third-party plugins <span class="pill warn">WIP</span></h4>
     <p class="hint">Detect Optical Flares, Saber, Deep Glow, Magic Bullet
@@ -227,8 +270,18 @@
     <div id="stagePreview" class="previewBox hidden"></div>
     <button id="stageRun" class="primary big">Stage Character + Import to AE</button>
 
+    <p class="hint">The AE controls null records every light
+      (with x/y from azimuth/elevation) and the look, but its
+      sliders drive nothing — it is record only. Change the
+      lights/look here and re-render to change the comp.</p>
     <button id="relRender" class="primary big">Render Relight + Import to AE</button>
-    <button id="relBuild" class="ghost">Build Relight Comp (passes + controls)</button>
+    <button id="relRevert" class="ghost" disabled>Revert to previous relight</button>
+    <p class="hint" id="relRevertHint">Re-rendering snapshots the
+      previous relit output + settings first (relight_snapshots/
+      in the job folder), so Revert can restore it. The current
+      look is snapshotted before a revert, so reverting again
+      redoes it.</p>
+    <button id="relBuild" class="ghost">Build Relight Comp (passes + record-only controls)</button>
   </section>
 
   <!-- CUSTOMIZE -->
