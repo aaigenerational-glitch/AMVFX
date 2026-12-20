@@ -959,6 +959,8 @@
             "Split Scenes (one comp per shot)");
         var btnRejoin = pal.add("button", undefined,
             "Rejoin Scenes (master comp)");
+        var btnZStack = pal.add("button", undefined,
+            "Z-Stack (depth-sliced 3D layers + camera)");
 
 
 /* Windows-safe default job-folder name, mirroring amvfx/naming.py:
@@ -1101,6 +1103,35 @@ function amvfxSafeJobName(stem) {
             }
         };
 
+
+        btnZStack.onClick = function () {
+            var out = outFolder();
+            if (!out || !out.exists) {
+                alert("Generate passes first."); return;
+            }
+            var run = q(pyCmd.text) + ' -m amvfx zstack ' +
+                      q(out.fsName) + ' --layers 6';
+            var cmd = isWin
+                ? "cmd /v:off /c cd /d " + q(amvfxDir.text) +
+                  " && " + run
+                : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            status.text = "Exporting Z-Stack depth bands...";
+            pal.update();
+            system.callSystem(cmd);
+            var meta = new File(out.fsName + "/zstack/zstack.json");
+            if (!meta.exists) {
+                status.text = "Z-Stack export failed - no " +
+                    "zstack.json (depth pass present?)";
+                alert("AMVFX Z-Stack failed: no zstack/zstack.json" +
+                      " in " + out.fsName + ". The job needs a" +
+                      " depth pass; check AMVFX folder / Python.");
+                return;
+            }
+            var res = amvfxBuildZStackJson(
+                '{"jobDir":"' + amvfxEsc(out.fsName) + '"}');
+            status.text = String(res).replace(/^(OK|ERROR):/, "");
+            if (String(res).indexOf("ERROR:") === 0) alert(res);
+        };
         btnImp.onClick = function () { buildPassComp(); };
         // Returns the comp it built (or null). Build Relight Comp
         // used to re-read app.project.activeItem after importing,
@@ -1416,10 +1447,11 @@ function amvfxSafeJobName(stem) {
             "Neon Night": {keyAz:300,keyEl:25,keyInt:1.7,keyCol:"#00e5ff",fillInt:0.9,fillCol:"#ff2ea6",rimInt:1.8,rimCol:"#ff2ea6",amb:0.12,exp:1.0,cel:0,spec:1.4,ao:0.85,shadow:0.45,line:0.8,fillAz:45,fillEl:20,backInt:1.0,backCol:"#7a00ff"},
             "Moonlight": {keyAz:330,keyEl:60,keyInt:1.3,keyCol:"#bcd4ff",fillInt:0.25,fillCol:"#334466",rimInt:1.4,rimCol:"#eaf2ff",amb:0.16,exp:1.0,cel:2,spec:1.0,ao:0.85,shadow:0.45,line:0.8,fillAz:45,fillEl:20,backInt:0,backCol:"#ff88cc"},
             "Horror Red": {keyAz:205,keyEl:-25,keyInt:1.9,keyCol:"#ff2211",fillInt:0.45,fillCol:"#aa1100",rimInt:1.2,rimCol:"#ff5533",amb:0.16,exp:1.0,cel:2,spec:1.0,ao:0.85,shadow:0.7,line:0.8,fillAz:340,fillEl:-35,backInt:0,backCol:"#ff88cc"},
+            "Anime Window": {keyAz:300,keyEl:38,keyInt:2.1,keyCol:"#ffe3b3",fillInt:0.35,fillCol:"#7a9cc6",rimInt:1.2,rimCol:"#fff3d6",amb:0.2,exp:1.0,cel:3,spec:1.0,ao:0.85,shadow:0.45,line:0.8,fillAz:45,fillEl:20,backInt:0,backCol:"#ff88cc",gobo:"blinds",goboStrength:0.75,goboAngle:-18,rays:0.55,tintStrength:0.45},
             "Golden Hour": {keyAz:260,keyEl:22,keyInt:1.9,keyCol:"#ffc46b",fillInt:0.45,fillCol:"#ffe8d0",rimInt:1.3,rimCol:"#fff0b0",amb:0.25,exp:1.0,cel:0,spec:1.0,ao:0.85,shadow:0.45,line:0.8,fillAz:45,fillEl:20,backInt:0,backCol:"#ff88cc"}
         };
         var relPreset = relPanel.add("dropdownlist", undefined,
-            ["Studio Anime","Sunset","Neon Night","Moonlight","Horror Red","Golden Hour"]);
+            ["Studio Anime","Sunset","Neon Night","Moonlight","Horror Red","Anime Window","Golden Hour"]);
         relPreset.selection = 0;
         function relSlider(label, min, max, val) {
             var g = relPanel.add("group");
@@ -1468,6 +1500,18 @@ function amvfxSafeJobName(stem) {
         var rLine = relSlider("Line-art preserve", 0, 1, 0.8);
         var rContrast = relSlider("Look: contrast", 0.5, 2, 1.0);
         var rGlow = relSlider("Look: glow", 0, 2, 0);
+        var rGobo = relPanel.add("dropdownlist", undefined,
+            ["none","blinds","foliage","caustics","custom"]);
+        rGobo.selection = 0;
+        var rGoboStrength = relSlider("Gobo strength", 0, 1, 0);
+        var rGoboAngle = relSlider("Gobo angle", -90, 90, 0);
+        var rGoboScale = relSlider("Gobo scale", 0.25, 4, 1);
+        var rGoboSoft = relSlider("Gobo softness", 0, 1, 0.35);
+        var rGoboImage = relColor("Gobo custom image path", "");
+        var rRays = relSlider("God rays", 0, 2, 0);
+        var rRaysFalloff = relSlider("God rays falloff", 0.1, 4, 1);
+        var rTint = relColor("Shadow tint (hex)", "#3355aa");
+        var rTintStrength = relSlider("Shadow tint strength", 0, 1, 0);
         var rStyle = relPanel.add("dropdownlist", undefined,
             ["anime", "realistic"]);
         rStyle.selection = 0;
@@ -1488,6 +1532,12 @@ function amvfxSafeJobName(stem) {
             setSlider(rCel, p.cel);
             setSlider(rSpec, p.spec); setSlider(rAo, p.ao);
             setSlider(rShadow, p.shadow); setSlider(rLine, p.line);
+            rGobo.selection = ["none","blinds","foliage","caustics",
+                "custom"].indexOf(p.gobo || "none");
+            setSlider(rGoboStrength, p.goboStrength || 0);
+            setSlider(rGoboAngle, p.goboAngle || 0);
+            setSlider(rRays, p.rays || 0);
+            setSlider(rTintStrength, p.tintStrength || 0);
             status.text = "Relight preset: " + relPreset.selection.text;
         };
         var relAmbientColor = "#8899bb";
@@ -1519,6 +1569,17 @@ function amvfxSafeJobName(stem) {
                 ',"lineart_preserve":' + rLine.value +
                 ',"contrast":' + rContrast.value +
                 ',"glow_strength":' + rGlow.value +
+                ',"gobo_pattern":"' + rGobo.selection.text + '"' +
+                ',"gobo_strength":' + rGoboStrength.value +
+                ',"gobo_angle":' + rGoboAngle.value +
+                ',"gobo_scale":' + rGoboScale.value +
+                ',"gobo_softness":' + rGoboSoft.value +
+                ',"gobo_image":"' + String(rGoboImage.text || "")
+                    .replace(/\\/g, "\\\\").replace(/"/g, "") + '"' +
+                ',"god_rays_strength":' + rRays.value +
+                ',"god_rays_falloff":' + rRaysFalloff.value +
+                ',"shadow_tint":"' + rTint.text + '"' +
+                ',"shadow_tint_strength":' + rTintStrength.value +
                 ',"style":"' + rStyle.selection.text + '"}';
         }
         function writeRelightSettings(out) {
@@ -1622,7 +1683,8 @@ function amvfxSafeJobName(stem) {
                 return;
             }
             var names = ["studio_anime","sunset","neon_night",
-                         "moonlight","horror_red","golden_hour"];
+                         "moonlight","horror_red","anime_window",
+                         "golden_hour"];
             app.beginUndoGroup("AMVFX: preset previews");
             try {
             var items = [];
@@ -1637,12 +1699,12 @@ function amvfxSafeJobName(stem) {
             if (items.length) {
                 var w = items[0].width, h = items[0].height;
                 var comp = app.project.items.addComp(
-                    "AMVFX_Preset_Previews", w * 3, h * 2, 1, 1, 30);
+                    "AMVFX_Preset_Previews", w * 4, h * 2, 1, 1, 30);
                 for (var j = 0; j < items.length; j++) {
                     var layer = comp.layers.add(items[j]);
                     layer.property("Position").setValue([
-                        w * (j % 3) + w / 2,
-                        h * Math.floor(j / 3) + h / 2]);
+                        w * (j % 4) + w / 2,
+                        h * Math.floor(j / 4) + h / 2]);
                 }
                 status.text = "Preset previews built from your clip: " +
                     comp.name + " (pick one, set it in the dropdown)";

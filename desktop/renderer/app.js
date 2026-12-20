@@ -1154,6 +1154,7 @@ function generateSettingsPatch() {
     collision_policy: $("gen-collision").value,
     resume: $("gen-resume").checked,
     output_mode: $("gen-output-mode").value,
+    output_options: collectOutputOptions("gen"),
     exr_companion: $("gen-exr-companion").checked,
     image_format: $("gen-imgfmt").value,
     video_container: $("gen-container").value,
@@ -1409,6 +1410,17 @@ function sliderSettings() {
     specular_strength: Number($("rel-spec").value),
     shadow_strength: Number($("rel-shadow").value),
     glow_strength: Number($("rel-glow").value),
+    gobo_pattern: $("rel-gobo").value,
+    gobo_strength: Number($("rel-gobo-strength").value),
+    gobo_angle: Number($("rel-gobo-angle").value),
+    gobo_scale: Number($("rel-gobo-scale").value),
+    gobo_softness: Number($("rel-gobo-softness").value),
+    gobo_image: $("rel-gobo-image").value.trim(),
+    god_rays_strength: Number($("rel-rays").value),
+    god_rays_falloff: Number($("rel-rays-falloff").value),
+    shadow_tint: $("rel-shadow-tint").value,
+    shadow_tint_strength: Number($("rel-shadow-tint-strength").value),
+    alpha_bypass: $("rel-alpha-bypass").checked,
     key: { name: "key", azimuth: az, elevation: el,
            intensity: Number($("rel-int").value),
            color: $("rel-color").value },
@@ -1429,10 +1441,100 @@ function sliderSettings() {
         color: $("rel-mid-color").value } };
     }
   }
-  return settings;
+  return extraRelightSettings(settings);
 }
 // Relight output module: same exclusive sequence/video rule and
 // container->codec matrix as Generate (OM_CODECS above).
+
+// AE Output Module Format Options (John 2026-12-20): one Format
+// dropdown (PNG Sequence / Video / EXR); the panel below swaps
+// with it. Every control is honoured by the backend
+// (output_module.validate_options) — nothing decorative.
+const FORMAT_OPTION_FIELDS = [
+  ["channels", "Channels", "select", [["rgb","RGB"],["alpha","Alpha"],["rgb_alpha","RGB + Alpha"]]],
+  ["depth", "Depth", "select", [[8,"8-bit"],["16","16-bit"]]],
+  ["premultiplied", "Color", "select", [["true","Premultiplied (Matted)"],["false","Straight (Unmatted)"]]],
+  ["resize_width", "Resize width (0 = source)", "number", 0],
+  ["resize_height", "Resize height (0 = source)", "number", 0],
+  ["resize_percent", "Resize % (0 = off)", "number", 0],
+  ["lock_aspect", "Lock aspect ratio", "check", true],
+  ["crop_top", "Crop top", "number", 0],
+  ["crop_bottom", "Crop bottom", "number", 0],
+  ["crop_left", "Crop left", "number", 0],
+  ["crop_right", "Crop right", "number", 0],
+  ["jpeg_quality", "JPEG quality", "number", 95],
+  ["png_compression", "PNG compression 0-9", "number", 3],
+  ["rate_control", "Bitrate encoding", "select", [["crf","CRF quality"],["vbr","VBR, 1 pass"],["cbr","CBR"]]],
+  ["bitrate_mbps", "Target bitrate (Mbps)", "number", 15],
+  ["max_bitrate_mbps", "Max bitrate Mbps (VBR, 0 = none)", "number", 0],
+  ["keyframe_distance", "Key frame distance (0 = auto)", "number", 0],
+  ["codec_profile", "Codec profile (blank = auto)", "text", ""],
+  ["codec_level", "Codec level (blank = auto)", "text", ""],
+  ["hardware_encoding", "Performance / encoding", "select",
+    [["software","Software Encoding"],["auto","Hardware Encoding (auto)"],
+     ["nvenc","NVIDIA NVENC"],["qsv","Intel Quick Sync"],
+     ["videotoolbox","Apple VideoToolbox"],["vaapi","VAAPI"],["amf","AMD AMF"]]],
+  ["prores_profile", "ProRes profile 0-5", "number", 3],
+  ["starting_frame", "Starting frame #", "number", 0],
+  ["skip_existing", "Skip existing frames", "check", false],
+  ["exr_depth", "EXR depth", "select", [["half","16-bit half float"],["float","32-bit float"]]],
+  ["exr_compression", "EXR compression", "select",
+    [["zip","ZIP"],["none","None"],["rle","RLE"],["piz","PIZ"]]],
+];
+function buildFormatOptions(prefix) {
+  const host = $(prefix + "-format-options");
+  if (!host || host.children.length) return;
+  host.innerHTML = FORMAT_OPTION_FIELDS.map(([key, label, kind, def]) => {
+    const id = `${prefix}-fo-${key}`;
+    if (kind === "select")
+      return `<label>${label} <select id="${id}">` +
+        def.map(([v, t]) => `<option value="${v}">${t}</option>`).join("") +
+        "</select></label>";
+    if (kind === "check")
+      return `<label class="check"><input type="checkbox" id="${id}"` +
+        (def ? " checked" : "") + `> ${label}</label>`;
+    return `<label>${label} <input type="${kind}" id="${id}" value="${def}"></label>`;
+  }).join("");
+}
+function collectOutputOptions(prefix) {
+  buildFormatOptions(prefix);
+  const out = {};
+  for (const [key, , kind] of FORMAT_OPTION_FIELDS) {
+    const el = $(`${prefix}-fo-${key}`);
+    if (!el) continue;
+    if (kind === "check") out[key] = el.checked;
+    else if (key === "depth" || key.endsWith("_width") ||
+             key.endsWith("_height") || key.startsWith("crop_") ||
+             ["jpeg_quality","png_compression","keyframe_distance",
+              "prores_profile","starting_frame"].includes(key))
+      out[key] = Number(el.value) || 0;
+    else if (["resize_percent","bitrate_mbps","max_bitrate_mbps"]
+             .includes(key)) out[key] = Number(el.value) || 0;
+    else if (key === "premultiplied") out[key] = el.value === "true";
+    else out[key] = el.value;
+  }
+  return out;
+}
+buildFormatOptions("gen"); buildFormatOptions("rel");
+$("gen-input").addEventListener("input", enforceFormatForInput);
+$("gen-input").addEventListener("change", enforceFormatForInput);
+enforceFormatForInput();
+// Still/image-model input forces PNG sequence (John's rule): a
+// still has no movie to encode, and image models generate
+// frame by frame.
+function enforceFormatForInput() {
+  const input = ($("gen-input") ? $("gen-input").value : "").trim();
+  const isVideo = /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(input);
+  const mode = $("gen-output-mode");
+  const videoOpt = [...mode.options].find((o) => o.value === "video");
+  if (videoOpt) videoOpt.disabled = !!input && !isVideo;
+  if (input && !isVideo && mode.value === "video") mode.value = "sequence";
+  $("gen-format-force").textContent = input && !isVideo
+    ? "Still image / image-model input: Format forced to PNG " +
+      "Sequence (frame-by-frame; there is no movie to encode)."
+    : "";
+  if (typeof renderOutputModule === "function") renderOutputModule();
+}
 function renderRelightOutputModule() {
   const mode = $("rel-output-mode").value;
   document.querySelectorAll("[data-rom]").forEach((el) => {
@@ -1482,7 +1584,36 @@ renderRelightOutputModule();
         "Could not save Relight output settings: " + e.message;
     });
   }));
+// Clicking a preset must move the sliders to that preset, or the
+// next slider touch snaps back to the pre-preset look and the
+// preset appears not to have applied.
+function applyPresetToSliders(presetId) {
+  const found = (state.presets || []).find((p) => p.id === presetId);
+  if (!found || !found.settings) return false;
+  const st = found.settings;
+  const key = (st.lights || []).find((l) => l.name === "key") || {};
+  const set = (id, v) => { if (v !== undefined && $(id)) $(id).value = v; };
+  set("rel-az", key.azimuth); set("rel-el", key.elevation);
+  set("rel-int", key.intensity); set("rel-color", key.color);
+  set("rel-cel", st.cel_steps); set("rel-spec", st.specular_strength);
+  set("rel-shadow", st.shadow_strength); set("rel-glow", st.glow_strength);
+  set("rel-style", st.style); set("rel-gobo", st.gobo_pattern);
+  set("rel-gobo-strength", st.gobo_strength);
+  set("rel-gobo-angle", st.gobo_angle); set("rel-gobo-scale", st.gobo_scale);
+  set("rel-gobo-softness", st.gobo_softness);
+  set("rel-rays", st.god_rays_strength);
+  set("rel-rays-falloff", st.god_rays_falloff);
+  set("rel-shadow-tint", st.shadow_tint);
+  set("rel-shadow-tint-strength", st.shadow_tint_strength);
+  if (typeof syncLightHandle === "function") syncLightHandle();
+  document.querySelectorAll("#rel-previews button").forEach((b) =>
+    b.classList.toggle("active-preset",
+      b.textContent.toLowerCase().includes(
+        (found.label || "").toLowerCase())));
+  return true;
+}
 async function renderRelight(preset) {
+  if (preset) applyPresetToSliders(preset);
   if (relJobBusy) { relJobBusyNote(); return; }
   const job = $("rel-job").value.trim();
   if (!job) {
@@ -1521,7 +1652,9 @@ async function renderRelight(preset) {
     image_format: $("rel-imgfmt").value,
     video_container: $("rel-container").value,
     video_codec: $("rel-codec").value,
-    video_crf: Number($("rel-crf").value) };
+    video_crf: Number($("rel-crf").value),
+    output_options: collectOutputOptions("rel"),
+    also_exr: $("rel-also-exr").checked };
   if (preset) body.preset = preset; else body.settings = sliderSettings();
   const name = $("rel-custom-name").value.trim();
   if (!preset && name) body.save_custom_preset = name;
@@ -1545,6 +1678,7 @@ async function renderRelight(preset) {
   }
   if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
   $("rel-status").textContent =
+    (preset ? `Preset “${preset}” — ` : "") +
     `Relit ${r.frames} frame(s) using passes: ${(r.used_passes || []).join(", ")}` +
     ((r.derived || []).length ? ` · derived: ${r.derived.join(", ")}` : "") +
     (r.output_mode === "video" ? ` · video: ${r.relit_video} @ ${r.fps} fps`
@@ -1558,7 +1692,11 @@ async function renderRelight(preset) {
       : "");
   if (r.first_frame) {
     const img = $("rel-result");
-    const url = await fileUrl(r.first_frame);
+    // Every preset render overwrites the SAME first-frame path, so
+    // re-assigning the identical URL showed the previous preset
+    // (Sunset stuck through Golden Hour/Horror Red). Cache-bust
+    // like live relight/stage already do.
+    const url = (await fileUrl(r.first_frame)) + "&t=" + Date.now();
     if ($("rel-job").value.trim() === job) {
       img.src = url; img.hidden = false;
     }
@@ -1566,6 +1704,21 @@ async function renderRelight(preset) {
   } finally { setRelJobBusy(false); }
 }
 $("rel-render").addEventListener("click", () => renderRelight(null));
+$("rel-alpha-bypass").addEventListener("change", () => liveRelight());
+$("rel-plate-btn").addEventListener("click", async () => {
+  const job = $("rel-job").value.trim();
+  if (!job) { $("rel-status").textContent =
+    "Error: pick a generated job folder first — the plate is " +
+    "built from its passes."; return; }
+  $("rel-status").textContent = "Exporting character plate…";
+  const r = await api("POST", "/api/character-plate",
+    { job_dir: job,
+      premultiplied: $("rel-plate-premult").checked })
+    .catch((e) => ({ error: e.message }));
+  $("rel-status").textContent = r.error ? "Error: " + r.error
+    : `Character plate: ${r.frames} frame(s) in ${r.out_dir} ` +
+      `(passes: ${r.passes.join(", ")}) — load it in Stage & Looks.`;
+});
 // Save preset used to run a full relight render: it demanded a job
 // folder and a valid CRF, overwrote the job's relit output, and if
 // the render failed the preset was never saved.  Save the slider
@@ -2556,6 +2709,7 @@ async function liveRelight() {
   try {
     const r = await api("POST", "/api/relight-frame", {
       job_dir: wantedJob, frame: wantedFrame,
+      preview_width: relLightDragging ? 480 : 720,
       settings: sliderSettings() });
     // Drop a response for a job/frame the user has already left --
     // applying it would paint the old job's relight over the new clip.
@@ -2571,6 +2725,8 @@ async function liveRelight() {
     if (r.path && stillCurrent) {
       relPlayer.overlay.src =
         (await fileUrl(r.path)) + "&t=" + Date.now();
+      relPlayer.overlay.onload = () =>
+        drawRelightScopes(relPlayer.overlay);
       if ($("rel-job").value === wantedJob &&
           relPlayer.frame === wantedFrame)
         relPlayer.overlay.hidden = false;
@@ -2610,13 +2766,14 @@ let liveTimer = null;
  "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el", "rel-mid-int",
  "rel-mid-color"].forEach((id) =>
   $(id).addEventListener("input", () => {
-    clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 120);
+    clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 20);
   }));
 
 // Drag-the-light: a sun handle over the relight preview. Horizontal
 // position = key azimuth (0-360), vertical = elevation (-60..90, top
 // is high). Dragging drives the same sliders, so live relight, saved
 // presets and renders all see one source of truth.
+let relLightDragging = false;
 const lightHandle = $("rel-light-handle");
 function syncLightHandle() {
   const az = Number($("rel-az").value), el = Number($("rel-el").value);
@@ -2644,6 +2801,7 @@ function setLightFromPointer(e) {
 lightHandle.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   lightHandle.setPointerCapture(e.pointerId);
+  relLightDragging = true;
   lightHandle.classList.add("dragging");
   setLightFromPointer(e);
 });
@@ -2651,8 +2809,11 @@ lightHandle.addEventListener("pointermove", (e) => {
   if (lightHandle.classList.contains("dragging")) setLightFromPointer(e);
 });
 ["pointerup", "pointercancel"].forEach((ev) =>
-  lightHandle.addEventListener(ev, () =>
-    lightHandle.classList.remove("dragging")));
+  lightHandle.addEventListener(ev, () => {
+    relLightDragging = false;
+    lightHandle.classList.remove("dragging");
+    liveRelight(); // full preview resolution on release
+  }));
 lightHandle.addEventListener("keydown", (e) => {
   const step = e.shiftKey ? 15 : 5;
   let az = Number($("rel-az").value), el = Number($("rel-el").value);
@@ -2672,6 +2833,181 @@ lightHandle.addEventListener("keydown", (e) => {
   $(id).addEventListener("input", syncLightHandle));
 syncLightHandle();
 
+
+// MBL-style relight layout: move existing nodes (ids/listeners
+// preserved) into looks | preview | tools + bottom chain.
+const RELIGHT_STAGES = [
+  ["subject", "Subject", ["rel-alpha-bypass", "rel-plate-btn"]],
+  ["light", "Light", ["rel-az", "rel-el", "rel-int", "rel-color",
+    "rel-gobo", "rel-gobo-strength", "rel-gobo-angle",
+    "rel-gobo-scale", "rel-gobo-softness", "rel-gobo-image",
+    "rel-rays", "rel-rays-falloff"]],
+  ["matte", "Matte", ["rel-cel", "rel-spec", "rel-shadow",
+    "rel-shadow-tint", "rel-shadow-tint-strength"]],
+  ["lens", "Lens", ["rel-glow"]],
+  ["camera", "Camera", ["rel-anim", "rel-end-az", "rel-end-el",
+    "rel-end-int", "rel-end-color", "rel-easing", "rel-anim-loop",
+    "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el",
+    "rel-mid-int", "rel-mid-color"]],
+  ["post", "Post", ["rel-style", "rel-output-mode", "rel-imgfmt",
+    "rel-container", "rel-codec", "rel-crf", "rel-also-exr"]],
+];
+function buildMblLayout() {
+  const panel = document.querySelector("#section-relight .panel");
+  if (!panel || panel.querySelector(".mbl-grid")) return;
+  const grid = document.createElement("div");
+  grid.className = "mbl-grid";
+  const looks = document.createElement("div");
+  looks.className = "mbl-looks";
+  looks.innerHTML = "<h3>Looks</h3>";
+  const centre = document.createElement("div");
+  centre.className = "mbl-centre";
+  const tools = document.createElement("div");
+  tools.className = "mbl-tools";
+  tools.innerHTML = "<h3>Tools</h3>";
+  const previews = $("rel-previews");
+  const player = $("rel-player");
+  panel.insertBefore(grid, previews);
+  grid.append(looks, centre, tools);
+  looks.appendChild(previews);
+  centre.appendChild(player);
+  const scopes = $("rel-scopes");
+  centre.appendChild(scopes);
+  // Tools: every slider/control block after the player moves right,
+  // except status/progress/result which stay full-width below.
+  [...panel.children].forEach((el) => {
+    if (el === grid || el.id === "rel-status" ||
+        el.id === "rel-progress" || el.id === "rel-result" ||
+        el.id === "rel-om-hint") return;
+    if (el.querySelector && el.querySelector("#rel-job")) return;
+    tools.appendChild(el);
+  });
+  // Bottom chain: stage buttons filter the tools grid.
+  const chain = document.createElement("div");
+  chain.className = "mbl-chain";
+  chain.setAttribute("role", "tablist");
+  chain.setAttribute("aria-label", "Relight tool chain");
+  RELIGHT_STAGES.forEach(([id, label], i) => {
+    if (i) {
+      const arrow = document.createElement("span");
+      arrow.className = "chain-arrow"; arrow.textContent = "›";
+      chain.appendChild(arrow);
+    }
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label;
+    b.dataset.stage = id; b.setAttribute("role", "tab");
+    b.addEventListener("click", () => selectRelightStage(id));
+    chain.appendChild(b);
+  });
+  const all = document.createElement("button");
+  all.type = "button"; all.textContent = "All tools";
+  all.dataset.stage = "all";
+  all.addEventListener("click", () => selectRelightStage("all"));
+  chain.appendChild(all);
+  grid.after(chain);
+  selectRelightStage("all");
+}
+function selectRelightStage(stage) {
+  document.querySelectorAll(".mbl-chain button").forEach((b) =>
+    b.classList.toggle("on", b.dataset.stage === stage));
+  if (stage === "all") {
+    document.querySelectorAll(".mbl-tools > *").forEach(
+      (el) => { el.hidden = false; });
+    return;
+  }
+  const ids = (RELIGHT_STAGES.find(([id]) => id === stage) || [])[2] || [];
+  document.querySelectorAll(".mbl-tools > *").forEach((el) => {
+    const hit = ids.some((id) =>
+      el.id === id || (el.querySelector && el.querySelector("#" + id)));
+    el.hidden = !hit;
+  });
+}
+function drawRelightScopes(img) {
+  const canvas = $("rel-scopes");
+  if (!canvas || !img || !img.naturalWidth) return;
+  const ctx = canvas.getContext("2d");
+  const tmp = document.createElement("canvas");
+  tmp.width = 160; tmp.height = 90;
+  const tctx = tmp.getContext("2d");
+  try { tctx.drawImage(img, 0, 0, 160, 90); } catch (e) { return; }
+  let data;
+  try { data = tctx.getImageData(0, 0, 160, 90).data; }
+  catch (e) { return; }
+  const hist = [new Array(64).fill(0), new Array(64).fill(0),
+                new Array(64).fill(0)];
+  for (let i = 0; i < data.length; i += 16)
+    for (let c = 0; c < 3; c++) hist[c][data[i + c] >> 2]++;
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 480, 90);
+  const colours = ["rgba(255,80,80,.8)", "rgba(80,255,120,.8)",
+                   "rgba(90,140,255,.8)"];
+  const max = Math.max(...hist.flat(), 1);
+  hist.forEach((h, c) => {
+    ctx.fillStyle = colours[c];
+    h.forEach((v, x) => {
+      const bh = v / max * 86;
+      ctx.fillRect(x * 7.5, 90 - bh, 6, bh);
+    });
+  });
+}
+buildMblLayout();
+(async () => {
+  const sel = $("gen-pass-tool");
+  if (!sel) return;
+  const r = await api("GET", "/api/pass-tools").catch(() => null);
+  if (r && r.tools) sel.innerHTML = r.tools.map((t) =>
+    `<option value="${t.id}">${t.label}</option>`).join("");
+})();
+$("gen-pass-tool-run").addEventListener("click", async () => {
+  const job = ($("rel-job").value || "").trim();
+  if (!job) { $("gen-status").textContent =
+    "Pick a job folder in Relight first — pass tools run on its passes.";
+    return; }
+  const r = await api("POST", "/api/pass-tool",
+    { job_dir: job, pass: $("gen-pass-tool-pass").value,
+      op: $("gen-pass-tool").value }).catch((e) => ({ error: e.message }));
+  $("gen-status").textContent = r.error ? "Error: " + r.error
+    : `Pass tool ${r.op} on ${r.pass}: ${r.frames} frame(s) in ${r.out_dir}`;
+});
+
+// Extra relight tools (post chain + engine controls that had no
+// desktop UI): registry-built sliders, all live-preview wired.
+const RELIGHT_EXTRA_TOOLS = [{"key": "saturation", "label": "saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "vibrance", "label": "vibrance", "def": 0.0, "min": -1, "max": 1}, {"key": "temperature", "label": "temperature", "def": 0.0, "min": -1, "max": 1}, {"key": "tint", "label": "tint", "def": 0.0, "min": -1, "max": 1}, {"key": "highlights", "label": "highlights", "def": 0.0, "min": -1, "max": 1}, {"key": "shadows_lift", "label": "shadows lift", "def": 0.0, "min": -1, "max": 1}, {"key": "whites", "label": "whites", "def": 0.0, "min": -1, "max": 1}, {"key": "blacks", "label": "blacks", "def": 0.0, "min": -1, "max": 1}, {"key": "gamma", "label": "gamma", "def": 1.0, "min": 0.2, "max": 3}, {"key": "lift", "label": "lift", "def": 0.0, "min": -0.5, "max": 0.5}, {"key": "gain", "label": "gain", "def": 1.0, "min": 0, "max": 3}, {"key": "hue_shift", "label": "hue shift", "def": 0.0, "min": -180, "max": 180}, {"key": "split_shadow_strength", "label": "split shadow strength", "def": 0.0, "min": 0, "max": 1}, {"key": "split_highlight_strength", "label": "split highlight strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_strength", "label": "vignette strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_size", "label": "vignette size", "def": 0.7, "min": 0.1, "max": 1.5}, {"key": "grain_amount", "label": "grain amount", "def": 0.0, "min": 0, "max": 1}, {"key": "sharpen", "label": "sharpen", "def": 0.0, "min": 0, "max": 2}, {"key": "blur_amount", "label": "blur amount", "def": 0.0, "min": 0, "max": 1}, {"key": "chromatic_aberration", "label": "chromatic aberration", "def": 0.0, "min": 0, "max": 1}, {"key": "halation", "label": "halation", "def": 0.0, "min": 0, "max": 1}, {"key": "diffusion", "label": "diffusion", "def": 0.0, "min": 0, "max": 1}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": 0, "max": 1}, {"key": "focal_depth", "label": "focal depth", "def": 0.7, "min": 0, "max": 1}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": 0, "max": 1}, {"key": "edge_glow", "label": "edge glow", "def": 0.0, "min": 0, "max": 2}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": 0, "max": 1}, {"key": "posterize_mix", "label": "posterize mix", "def": 0.0, "min": 0, "max": 1}, {"key": "duotone_strength", "label": "duotone strength", "def": 0.0, "min": 0, "max": 1}, {"key": "sepia", "label": "sepia", "def": 0.0, "min": 0, "max": 1}, {"key": "bleach_bypass", "label": "bleach bypass", "def": 0.0, "min": 0, "max": 1}, {"key": "clarity", "label": "clarity", "def": 0.0, "min": -1, "max": 1}, {"key": "dehaze", "label": "dehaze", "def": 0.0, "min": 0, "max": 1}, {"key": "teal_orange", "label": "teal orange", "def": 0.0, "min": 0, "max": 1}, {"key": "cross_process", "label": "cross process", "def": 0.0, "min": 0, "max": 1}, {"key": "exposure", "label": "Exposure", "def": 1, "min": 0, "max": 3}, {"key": "ambient_intensity", "label": "Ambient intensity", "def": 0.22, "min": 0, "max": 1}, {"key": "cel_softness", "label": "Cel softness", "def": 0.25, "min": 0, "max": 1}, {"key": "normal_strength", "label": "Normal strength", "def": 1, "min": 0, "max": 2}, {"key": "diffuse_mix", "label": "Diffuse mix (basecolor)", "def": 1, "min": 0, "max": 1}, {"key": "roughness_scale", "label": "Roughness scale", "def": 1, "min": 0, "max": 2}, {"key": "metallic_scale", "label": "Metallic scale", "def": 1, "min": 0, "max": 2}, {"key": "ao_strength", "label": "AO strength", "def": 0.85, "min": 0, "max": 1}, {"key": "rim_strength", "label": "Rim strength", "def": 0.35, "min": 0, "max": 2}, {"key": "rim_power", "label": "Rim power", "def": 3, "min": 0, "max": 8}, {"key": "depth_strength", "label": "Depth relief", "def": 1, "min": 0, "max": 2}, {"key": "depth_black", "label": "Depth black point", "def": 0, "min": 0, "max": 1}, {"key": "depth_white", "label": "Depth white point", "def": 1, "min": 0, "max": 1}, {"key": "depth_gamma", "label": "Depth gamma", "def": 1, "min": 0.2, "max": 3}, {"key": "fog_strength", "label": "Fog strength", "def": 0, "min": 0, "max": 1}, {"key": "lineart_preserve", "label": "Line-art preserve", "def": 0.8, "min": 0, "max": 1}, {"key": "glow_threshold", "label": "Glow threshold", "def": 0.6, "min": 0, "max": 1}, {"key": "fill_intensity", "label": "Fill intensity", "def": 0.55, "min": 0, "max": 3}, {"key": "rim_intensity", "label": "Rim light intensity", "def": 1.1, "min": 0, "max": 3}, {"key": "back_intensity", "label": "Back intensity", "def": 0.8, "min": 0, "max": 3}, {"key": "key_distance", "label": "Key distance", "def": 2.2, "min": 0.2, "max": 6}, {"key": "key_radius", "label": "Key falloff radius", "def": 2.5, "min": 0.2, "max": 6}, {"key": "key_wrap", "label": "Key wrap", "def": 0.35, "min": 0, "max": 1}, {"key": "ambient_color", "label": "Ambient colour", "def": "#8899bb", "color": true}, {"key": "fog_color", "label": "Fog colour", "def": "#1a2030", "color": true}, {"key": "fill_color", "label": "Fill colour", "def": "#a8c8ff", "color": true}, {"key": "rim_color", "label": "Rim colour", "def": "#ffffff", "color": true}, {"key": "back_color", "label": "Back colour", "def": "#ff88cc", "color": true}];
+function buildRelightExtraTools() {
+  const host = document.querySelector(".mbl-tools");
+  if (!host || $("rel-extra-tools")) return;
+  const wrap = document.createElement("div");
+  wrap.id = "rel-extra-tools"; wrap.className = "sliders";
+  wrap.innerHTML = RELIGHT_EXTRA_TOOLS.map((t) => t.color
+    ? `<label>${t.label} <input type="color" id="rel-x-${t.key}" value="${t.def}"></label>`
+    : `<label>${t.label} <input type="range" id="rel-x-${t.key}" min="${t.min}" max="${t.max}" step="0.01" value="${t.def}"></label>`
+  ).join("");
+  host.appendChild(wrap);
+  wrap.querySelectorAll("input").forEach((el) =>
+    el.addEventListener("input", () => {
+      clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 20);
+    }));
+}
+function extraRelightSettings(settings) {
+  for (const t of RELIGHT_EXTRA_TOOLS) {
+    const el = $("rel-x-" + t.key);
+    if (!el) continue;
+    const v = t.color ? el.value : Number(el.value);
+    if (t.key.startsWith("fill_") || t.key.startsWith("rim_") &&
+        t.key !== "rim_strength" && t.key !== "rim_power" ||
+        t.key.startsWith("back_")) {
+      const [name, field] = t.key.split(/_(.+)/);
+      settings[name] = settings[name] || {};
+      settings[name][field] = v;
+      if (name === "back" && field === "intensity" && v > 0)
+        settings.back.enabled = true;
+    } else if (t.key.startsWith("key_")) {
+      settings.key[t.key.slice(4)] = v;
+    } else settings[t.key] = v;
+  }
+  return settings;
+}
+
+buildRelightExtraTools();
 let relLoadToken = 0;
 async function loadRelightSequence() {
   const job = $("rel-job").value.trim();
@@ -3463,6 +3799,25 @@ $("looks-pick").addEventListener("click", () => pickInto("looks-image"));
 // them; typed-but-invalid text also reads as "" (validity.badInput
 // tells it apart from a genuinely empty Scale, which means auto).
 // Refuse by field name, with the default, before any request.
+
+const STAGE_TOOLS = [{"key": "opacity", "label": "opacity", "def": 1.0, "min": 0, "max": 3}, {"key": "scale_x", "label": "scale x", "def": 1.0, "min": 0, "max": 3}, {"key": "scale_y", "label": "scale y", "def": 1.0, "min": 0, "max": 3}, {"key": "rotation_deg", "label": "rotation deg", "def": 0.0, "min": -2, "max": 2}, {"key": "flip_horizontal", "label": "flip horizontal", "def": 0.0, "min": -2, "max": 2}, {"key": "feather", "label": "feather", "def": 0.0, "min": -2, "max": 2}, {"key": "erode_alpha", "label": "erode alpha", "def": 0.0, "min": -2, "max": 2}, {"key": "dilate_alpha", "label": "dilate alpha", "def": 0.0, "min": -2, "max": 2}, {"key": "outline_width", "label": "outline width", "def": 0.0, "min": -2, "max": 2}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": -2, "max": 2}, {"key": "glow_strength", "label": "glow strength", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_offset_x", "label": "shadow offset x", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_offset_y", "label": "shadow offset y", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_blur_extra", "label": "shadow blur extra", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_color_mix", "label": "shadow color mix", "def": 0.0, "min": -2, "max": 2}, {"key": "contact_radius", "label": "contact radius", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_opacity", "label": "reflection opacity", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_blur", "label": "reflection blur", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_offset", "label": "reflection offset", "def": 0.0, "min": -2, "max": 2}, {"key": "color_match", "label": "color match", "def": 0.0, "min": -2, "max": 2}, {"key": "temperature_match", "label": "temperature match", "def": 0.0, "min": -2, "max": 2}, {"key": "brightness_match", "label": "brightness match", "def": 0.0, "min": -2, "max": 2}, {"key": "contrast_match", "label": "contrast match", "def": 0.0, "min": -2, "max": 2}, {"key": "saturation_match", "label": "saturation match", "def": 0.0, "min": -2, "max": 2}, {"key": "fog_strength", "label": "fog strength", "def": 0.0, "min": -2, "max": 2}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": -2, "max": 2}, {"key": "rim_width", "label": "rim width", "def": 0.0, "min": -2, "max": 2}, {"key": "rim_color_mix", "label": "rim color mix", "def": 0.0, "min": -2, "max": 2}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": -2, "max": 2}, {"key": "ambient_occlusion", "label": "ambient occlusion", "def": 0.0, "min": -2, "max": 2}, {"key": "ground_darkening", "label": "ground darkening", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_blur", "label": "backdrop blur", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_dim", "label": "backdrop dim", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_saturation", "label": "backdrop saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "character_saturation", "label": "character saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "character_brightness", "label": "character brightness", "def": 0.0, "min": -2, "max": 2}, {"key": "character_contrast", "label": "character contrast", "def": 1.0, "min": 0, "max": 3}, {"key": "character_temperature", "label": "character temperature", "def": 0.0, "min": -2, "max": 2}, {"key": "character_sharpen", "label": "character sharpen", "def": 0.0, "min": -2, "max": 2}, {"key": "character_blur", "label": "character blur", "def": 0.0, "min": -2, "max": 2}, {"key": "grain_match", "label": "grain match", "def": 0.0, "min": -2, "max": 2}, {"key": "vignette", "label": "vignette", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_screen", "label": "blend screen", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_multiply", "label": "blend multiply", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_overlay", "label": "blend overlay", "def": 0.0, "min": -2, "max": 2}];
+function buildStageTools() {
+  const host = $("stage-tools");
+  if (!host || host.children.length) return;
+  host.innerHTML = STAGE_TOOLS.map((t) =>
+    `<label>${t.label} <input type="range" id="stage-x-${t.key}" min="${t.min}" max="${t.max}" step="0.01" value="${t.def}"></label>`
+  ).join("");
+}
+function collectStageOptions() {
+  buildStageTools();
+  const out = {};
+  for (const t of STAGE_TOOLS) {
+    const el = $("stage-x-" + t.key);
+    if (el && Number(el.value) !== t.def) out[t.key] = Number(el.value);
+  }
+  return out;
+}
+buildStageTools();
 function readStageNumbers() {
   const fields = [["stage-cx", "Centre X", "0.5"],
     ["stage-by", "Feet Y", "1"],
@@ -3527,7 +3882,8 @@ async function runStage(outPath) {
     shadow_opacity: nums["stage-shadow-opacity"],
     shadow_softness: nums["stage-shadow-softness"],
     rim_strength: nums["stage-rim"],
-    look: $("stage-look").value || undefined };
+    look: $("stage-look").value || undefined,
+    stage_options: collectStageOptions() };
   if (nums.scale !== undefined) body.scale = nums.scale;
   if (outPath) body.out = outPath;
   let r;

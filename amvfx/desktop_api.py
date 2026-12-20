@@ -1028,7 +1028,8 @@ def _run_job(kind, body, progress, cancel_event=None):
                 settings_in_output_name=settings_in_output_name,
                 settings_suffix=settings_suffix,
                 onnx_provider=onnx_provider,
-                onnx_fp16=onnx_fp16)
+                onnx_fp16=onnx_fp16,
+                output_options=body.get("output_options"))
             cached, reason = check_resume(out, fingerprint)
             resumed = cached is not None
             if resumed:
@@ -1079,6 +1080,7 @@ def _run_job(kind, body, progress, cancel_event=None):
                        settings_in_output_name,
                        onnx_provider=onnx_provider,
                        onnx_fp16=onnx_fp16,
+                       output_options=body.get("output_options"),
                        progress=progress)
         out = manifest.get("output_dir") or out
         settings = user_settings.load_settings()
@@ -1154,7 +1156,11 @@ def _run_job(kind, body, progress, cancel_event=None):
             video_container=body.get("video_container") or "mp4",
             video_codec=body.get("video_codec") or "h264",
             video_crf=(18 if body.get("video_crf") is None
-                       else body.get("video_crf")))
+                       else body.get("video_crf")),
+            output_options=body.get("output_options"),
+            also_exr=body.get("also_exr") is True,
+            export_fps=body.get("export_fps") or 0,
+            encode_preset=body.get("encode_preset") or "medium")
         if settings is not None and settings.adjustments:
             # Imported/API settings pulled into the renderable
             # range: say so in the status line instead of silently
@@ -1269,7 +1275,8 @@ def status_payload():
         "app_dir": APP_DIR,
         "settings": settings,
         "settings_warnings": settings_warnings,
-        "presets": [{"id": n, "label": relight.preset_label(n)}
+        "presets": [{"id": n, "label": relight.preset_label(n),
+                     "settings": relight.preset_settings(n).to_dict()}
                     for n in relight.preset_names()],
         "custom_presets": list(user_settings.load_custom_presets()),
         "extensions": user_settings.list_extensions(APP_DIR),
@@ -1431,6 +1438,61 @@ def job_frames(job_dir, pass_name="source"):
             "output_mode": exports.get("output_mode")}
 
 
+_PREVIEW_CACHE = {}
+_PREVIEW_CACHE_LOCK = threading.Lock()
+
+
+def _preview_passes(job_dir, index, max_width):
+    """Decoded+downscaled passes for live preview, cached.
+
+    Dragging the key light used to re-read and re-decode every
+    full-res pass PNG and shade at full resolution on every move
+    (~13 s/frame measured on a synthetic 1080p all-passes job).
+    Cache key includes each pass file's mtime/size, so a
+    regenerated job never previews stale passes."""
+    from . import relight
+    import cv2
+    sig = []
+    for name in relight.PASS_NAMES:
+        files = relight._seq_files(job_dir, name)
+        path = files[min(index, len(files) - 1)] if files else \
+            relight._video_path(job_dir, name)
+        if path and os.path.isfile(path):
+            st = os.stat(path)
+            sig.append((name, st.st_mtime_ns, st.st_size))
+    key = (os.path.abspath(job_dir), index, max_width, tuple(sig))
+    with _PREVIEW_CACHE_LOCK:
+        hit = _PREVIEW_CACHE.get(key)
+    if hit is not None:
+        return hit
+    source = relight.read_pass_frame(job_dir, "source", index)
+    if source is None:
+        return None
+    h, w = source.shape[:2]
+    scale = min(1.0, max_width / float(w)) if max_width else 1.0
+    tw, th = max(2, int(round(w * scale))), max(2, int(round(h * scale)))
+    def shrink(arr):
+        if scale >= 1.0:
+            return arr
+        return cv2.resize(arr, (tw, th), interpolation=cv2.INTER_AREA)
+    passes = {}
+    for name in relight.PASS_NAMES:
+        if name == "source":
+            continue
+        arr = relight.read_pass_frame(job_dir, name, index)
+        if arr is not None:
+            if arr.shape[:2] != source.shape[:2]:
+                arr = cv2.resize(arr, (w, h))
+            if name == "depth":
+                arr = relight.internal_depth_frame(job_dir, arr)
+            passes[name] = shrink(arr)
+    entry = (shrink(source), passes, scale)
+    with _PREVIEW_CACHE_LOCK:
+        _PREVIEW_CACHE.clear()
+        _PREVIEW_CACHE[key] = entry
+    return entry
+
+
 def relight_frame_preview(body):
     """Relight ONE frame fast for the live player overlay."""
     from . import io_utils, relight
@@ -1455,23 +1517,18 @@ def relight_frame_preview(body):
     note = _frame_clamp_warning(requested, index, count)
     if note:
         warnings.append(note)
-    source = relight.read_pass_frame(job_dir, "source", index)
-    if source is None:
+    try:
+        max_width = int(body.get("preview_width") or 720)
+    except (TypeError, ValueError):
+        max_width = 720
+    max_width = max(160, min(1920, max_width))
+    started = time.perf_counter()
+    cached = _preview_passes(job_dir, index, max_width)
+    if cached is None:
         raise RuntimeError("no source frames - generate passes first")
+    source, passes, scale = cached
     settings = relight.interpolated_settings(
         settings, index / (count - 1) if count > 1 else 0.0)
-    passes = {}
-    for name in relight.PASS_NAMES:
-        if name == "source":
-            continue
-        arr = relight.read_pass_frame(job_dir, name, index)
-        if arr is not None:
-            if arr.shape[:2] != source.shape[:2]:
-                import cv2
-                arr = cv2.resize(arr, (source.shape[1], source.shape[0]))
-            if name == "depth":
-                arr = relight.internal_depth_frame(job_dir, arr)
-            passes[name] = arr
     img, comp = relight.relight_frame(source, passes, settings,
                                       return_components=True)
     out = os.path.join(job_dir, "relit_preview.png")
@@ -1486,6 +1543,9 @@ def relight_frame_preview(body):
             "frame_count": count, "path": out,
             "used_passes": comp["used_passes"],
             "derived": comp["derived"], "warnings": warnings,
+            "preview_width": int(source.shape[1]),
+            "preview_scale": scale,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000),
             "settings_warnings": list(settings.adjustments)}
 
 
@@ -1810,7 +1870,8 @@ def stage_preview(body):
         placed["rgb"], placed["alpha"], plate, depth=placed_depth,
         shadow_opacity=body.get("shadow_opacity", 0.55),
         shadow_softness=body.get("shadow_softness", 6),
-        rim_strength=body.get("rim_strength", 0.8))
+        rim_strength=body.get("rim_strength", 0.8),
+        options=body.get("stage_options"))
     image = result["image"]
     # Out-of-range stage numbers clamp in the engine; say so in
     # the status line (renderer shows warnings) instead of
@@ -2098,6 +2159,25 @@ def _handle(method, path, body=None):
             body.get("q", "depth"), limit)}
     if method == "POST" and path == "/api/relight-frame":
         return 200, relight_frame_preview(body)
+    if method == "GET" and path == "/api/pass-tools":
+        from . import pass_tools
+        return 200, {"tools": pass_tools.list_ops()}
+    if method == "POST" and path == "/api/pass-tool":
+        from . import pass_tools
+        _refuse_job_folder_busy("apply a pass tool",
+                                folders=[body["job_dir"]])
+        return 200, pass_tools.apply_to_job(
+            body["job_dir"], body.get("pass") or "alpha",
+            body["op"], out_dir=body.get("out") or None,
+            params=body.get("params"))
+    if method == "POST" and path == "/api/character-plate":
+        from . import character_plate
+        _refuse_job_folder_busy("export a character plate",
+                                folders=[body["job_dir"]])
+        return 200, character_plate.export_character_plate(
+            body["job_dir"], out_dir=body.get("out") or None,
+            decontaminate_edges=body.get("decontaminate", True) is not False,
+            premultiplied=body.get("premultiplied") is True)
     if method == "GET" and path == "/api/job-frames":
         return 200, job_frames(body.get("job_dir", ""),
                                body.get("pass", "source"))

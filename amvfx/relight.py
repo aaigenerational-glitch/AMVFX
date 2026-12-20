@@ -157,10 +157,65 @@ class RelightSettings:
     depth_black: float = 0.0    # depth cleanup (Levels/Curves in video)
     depth_white: float = 1.0
     depth_gamma: float = 1.0
+    # Gobo shadows (clean-room, 2026-12-20 reel reference): a
+    # pattern projected from the key light -- blinds / foliage /
+    # caustics procedural, or a custom image file (luminance =
+    # open). Projected along the light direction: moving the key
+    # (azimuth/elevation/drag) moves/shears the pattern.
+    gobo_pattern: str = "none"  # none|blinds|foliage|caustics|custom
+    gobo_strength: float = 0.0  # 0..1 how much pattern blocks light
+    gobo_angle: float = 0.0     # pattern rotation, degrees
+    gobo_scale: float = 1.0     # pattern frequency multiplier
+    gobo_softness: float = 0.35  # edge blur 0..1
+    gobo_image: str = ""        # custom pattern image path
+    # God rays / volumetric shafts from the key light, depth-aware
+    # (stronger over far background, occluded by near subject),
+    # streaked through the gobo when one is on.
+    god_rays_strength: float = 0.0
+    god_rays_falloff: float = 1.0
+    # Shadow tint: colour cast into cast/gobo shadow instead of
+    # neutral darkening (cool blue shade under warm window light).
+    shadow_tint: str = "#3355aa"
+    shadow_tint_strength: float = 0.0
     # Keyframed lights over time (start -> optional mid -> end): {"easing": "linear"|"smooth",
     # "end": {"key": {azimuth/elevation/intensity/color/...},
     #         "exposure": ..}} — start = the settings above, end is
     # reached on the last frame; azimuth takes the shortest arc.
+    saturation: float = 1.0  # post chain (MBL-style tools)
+    vibrance: float = 0.0  # post chain (MBL-style tools)
+    temperature: float = 0.0  # post chain (MBL-style tools)
+    tint: float = 0.0  # post chain (MBL-style tools)
+    highlights: float = 0.0  # post chain (MBL-style tools)
+    shadows_lift: float = 0.0  # post chain (MBL-style tools)
+    whites: float = 0.0  # post chain (MBL-style tools)
+    blacks: float = 0.0  # post chain (MBL-style tools)
+    gamma: float = 1.0  # post chain (MBL-style tools)
+    lift: float = 0.0  # post chain (MBL-style tools)
+    gain: float = 1.0  # post chain (MBL-style tools)
+    hue_shift: float = 0.0  # post chain (MBL-style tools)
+    split_shadow_strength: float = 0.0  # post chain (MBL-style tools)
+    split_highlight_strength: float = 0.0  # post chain (MBL-style tools)
+    vignette_strength: float = 0.0  # post chain (MBL-style tools)
+    vignette_size: float = 0.7  # post chain (MBL-style tools)
+    grain_amount: float = 0.0  # post chain (MBL-style tools)
+    sharpen: float = 0.0  # post chain (MBL-style tools)
+    blur_amount: float = 0.0  # post chain (MBL-style tools)
+    chromatic_aberration: float = 0.0  # post chain (MBL-style tools)
+    halation: float = 0.0  # post chain (MBL-style tools)
+    diffusion: float = 0.0  # post chain (MBL-style tools)
+    depth_blur: float = 0.0  # post chain (MBL-style tools)
+    focal_depth: float = 0.7  # post chain (MBL-style tools)
+    light_wrap: float = 0.0  # post chain (MBL-style tools)
+    edge_glow: float = 0.0  # post chain (MBL-style tools)
+    outline_strength: float = 0.0  # post chain (MBL-style tools)
+    posterize_mix: float = 0.0  # post chain (MBL-style tools)
+    duotone_strength: float = 0.0  # post chain (MBL-style tools)
+    sepia: float = 0.0  # post chain (MBL-style tools)
+    bleach_bypass: float = 0.0  # post chain (MBL-style tools)
+    clarity: float = 0.0  # post chain (MBL-style tools)
+    dehaze: float = 0.0  # post chain (MBL-style tools)
+    teal_orange: float = 0.0  # post chain (MBL-style tools)
+    cross_process: float = 0.0  # post chain (MBL-style tools)
     animation: dict = field(default_factory=dict)
     # Human-readable notes for values from_dict/apply_overrides had to
     # clamp into the renderable range (imported preset / API / CLI
@@ -226,6 +281,18 @@ class RelightSettings:
                     adjustments.append(
                         f"{lname} is not an object; ignored")
                     data.pop(lname)
+        # alpha_bypass (John 2026-12-20): relight the WHOLE scene,
+        # character + background, ignoring alpha isolation.
+        # Alias for composite_alpha=False; explicit composite_alpha
+        # wins when both are given.
+        if "alpha_bypass" in data:
+            bypass = data.pop("alpha_bypass")
+            if isinstance(bypass, bool):
+                data.setdefault("composite_alpha", not bypass)
+            else:
+                adjustments.append(
+                    f"alpha_bypass {bypass!r:.60} is not true/false; "
+                    "ignored")
         known = {}
         for k, v in data.items():
             if k in cls.__dataclass_fields__ and k not in (
@@ -274,7 +341,11 @@ _SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
                     "rim_strength", "rim_power", "depth_strength",
                     "shadow_strength", "fog_strength", "lineart_preserve",
                     "contrast", "glow_strength", "glow_threshold",
-                    "depth_black", "depth_white", "depth_gamma")
+                    "depth_black", "depth_white", "depth_gamma",
+                    "gobo_strength", "gobo_angle", "gobo_scale",
+                    "gobo_softness", "god_rays_strength",
+                    "god_rays_falloff", "shadow_tint_strength",
+                    "saturation", "vibrance", "temperature", "tint", "highlights", "shadows_lift", "whites", "blacks", "gamma", "lift", "gain", "hue_shift", "split_shadow_strength", "split_highlight_strength", "vignette_strength", "vignette_size", "grain_amount", "sharpen", "blur_amount", "chromatic_aberration", "halation", "diffusion", "depth_blur", "focal_depth", "light_wrap", "edge_glow", "outline_strength", "posterize_mix", "duotone_strength", "sepia", "bleach_bypass", "clarity", "dehaze", "teal_orange", "cross_process")
 
 # Renderable ranges for imported/API/CLI settings. Finite is not
 # enough: intensity=1e308 overflowed float32 shading into NaN
@@ -303,7 +374,13 @@ _SETTING_RANGES = {
     "glow_strength": (0.0, 10.0), "glow_threshold": (0.0, 1.0),
     "depth_black": (0.0, 1.0), "depth_white": (0.0, 1.0),
     "depth_gamma": (0.05, 10.0),
+    "gobo_strength": (0.0, 1.0), "gobo_angle": (-3600.0, 3600.0),
+    "gobo_scale": (0.05, 20.0), "gobo_softness": (0.0, 1.0),
+    "god_rays_strength": (0.0, 4.0), "god_rays_falloff": (0.05, 10.0),
+    "shadow_tint_strength": (0.0, 1.0),
+    "saturation": (0, 3), "vibrance": (-1, 1), "temperature": (-1, 1), "tint": (-1, 1), "highlights": (-1, 1), "shadows_lift": (-1, 1), "whites": (-1, 1), "blacks": (-1, 1), "gamma": (0.2, 3), "lift": (-0.5, 0.5), "gain": (0, 3), "hue_shift": (-180, 180), "split_shadow_strength": (0, 1), "split_highlight_strength": (0, 1), "vignette_strength": (0, 1), "vignette_size": (0.1, 1.5), "grain_amount": (0, 1), "sharpen": (0, 2), "blur_amount": (0, 1), "chromatic_aberration": (0, 1), "halation": (0, 1), "diffusion": (0, 1), "depth_blur": (0, 1), "focal_depth": (0, 1), "light_wrap": (0, 1), "edge_glow": (0, 2), "outline_strength": (0, 1), "posterize_mix": (0, 1), "duotone_strength": (0, 1), "sepia": (0, 1), "bleach_bypass": (0, 1), "clarity": (-1, 1), "dehaze": (0, 1), "teal_orange": (0, 1), "cross_process": (0, 1),
 }
+GOBO_PATTERNS = ("none", "blinds", "foliage", "caustics", "custom")
 
 
 def _note(adjustments, message):
@@ -435,7 +512,7 @@ def _clean_setting(key, value, fallback, adjustments=None):
                   f"cel_steps {num:g} is not a whole step count "
                   f"in 0..6; using {out}")
         return out
-    if key in ("ambient_color", "fog_color"):
+    if key in ("ambient_color", "fog_color", "shadow_tint"):
         try:
             return rgb_to_hex(hex_to_rgb(value))
         except (TypeError, ValueError):
@@ -449,6 +526,19 @@ def _clean_setting(key, value, fallback, adjustments=None):
         _note(adjustments,
               f"style {value!r:.60} is not anime/realistic; "
               f"using {fallback!r}")
+        return fallback
+    if key == "gobo_pattern":
+        if value in GOBO_PATTERNS:
+            return value
+        _note(adjustments,
+              f"gobo_pattern {value!r:.60} is not "
+              f"{'/'.join(GOBO_PATTERNS)}; using {fallback!r}")
+        return fallback
+    if key == "gobo_image":
+        if isinstance(value, str):
+            return value
+        _note(adjustments,
+              f"gobo_image {value!r:.60} is not a path; ignored")
         return fallback
     if key == "composite_alpha":
         if isinstance(value, bool):
@@ -680,6 +770,17 @@ PRESETS = {
         rim=dict(color="#ff5533", intensity=1.2),
         ambient_color="#2a0d0d", ambient_intensity=0.16, cel_steps=2,
         shadow_strength=0.7)),
+    "anime_window": ("Anime Window", lambda: _preset(
+        key=dict(azimuth=300, elevation=38, color="#ffe3b3",
+                 intensity=2.1),
+        fill=dict(color="#7a9cc6", intensity=0.35),
+        rim=dict(color="#fff3d6", intensity=1.2),
+        ambient_color="#54627e", ambient_intensity=0.2, cel_steps=3,
+        gobo_pattern="blinds", gobo_strength=0.75, gobo_angle=-18,
+        gobo_scale=1.0, gobo_softness=0.3,
+        god_rays_strength=0.55, god_rays_falloff=1.2,
+        shadow_tint="#3355aa", shadow_tint_strength=0.45,
+        glow_strength=0.15)),
     "golden_hour": ("Golden Hour", lambda: _preset(
         key=dict(azimuth=260, elevation=22, color="#ffc46b", intensity=1.9),
         fill=dict(color="#ffe8d0", intensity=0.45),
@@ -1290,6 +1391,268 @@ def _as_gray(arr, shape=None, name="pass"):
     return np.clip(a, 0.0, 1.0)
 
 
+_GOBO_CACHE = {}
+
+
+def _blur2d(a, passes):
+    for _ in range(max(0, int(passes))):
+        a = (a + _shift(a, 0, 1) + _shift(a, 0, -1)
+             + _shift(a, 1, 0) + _shift(a, -1, 0)) / 5.0
+    return a.astype(np.float32)
+
+
+def _value_noise(u, v, cells):
+    """Deterministic smooth value noise in [0,1] (foliage blobs)."""
+    gu, gv = u * cells, v * cells
+    iu, iv = np.floor(gu), np.floor(gv)
+    fu, fv = gu - iu, gv - iv
+    su = fu * fu * (3 - 2 * fu); sv = fv * fv * (3 - 2 * fv)
+    def h(i, j):
+        return np.abs(np.sin(i * 127.1 + j * 311.7) * 43758.5453) % 1.0
+    return ((h(iu, iv) * (1 - su) + h(iu + 1, iv) * su) * (1 - sv)
+            + (h(iu, iv + 1) * (1 - su) + h(iu + 1, iv + 1) * su) * sv)
+
+
+def gobo_pattern_map(settings, light, shape, derived=None):
+    """Projected gobo openness map in [0,1] (1 = light passes).
+
+    Coordinates rotate by gobo_angle, scale by gobo_scale, and are
+    offset/sheared by the key light direction so dragging or
+    keyframing the light moves the pattern like a real gobo in
+    front of a lamp. Custom pattern: image luminance, tiled.
+    Returns None when no gobo is active."""
+    pattern = getattr(settings, "gobo_pattern", "none")
+    strength = float(np.clip(settings.gobo_strength, 0, 1))
+    if pattern == "none" or strength <= 0:
+        return None
+    h, w = shape
+    aspect = w / max(h, 1)
+    xs = np.linspace(-aspect, aspect, w, dtype=np.float32)[None, :]
+    ys = np.linspace(1.0, -1.0, h, dtype=np.float32)[:, None]
+    x = np.repeat(xs, h, axis=0); y = np.repeat(ys, w, axis=1)
+    az = math.radians(light.azimuth); el = math.radians(light.elevation)
+    # Project: pattern plane offset opposite the light, sheared by
+    # elevation so a high window throws long slanted stripes.
+    x = x + math.sin(az) * 0.6 + light.x * 0.5
+    y = y + math.sin(el) * 0.4 + light.y * 0.5 + x * math.sin(el) * 0.25
+    ang = math.radians(float(settings.gobo_angle))
+    scale = max(float(settings.gobo_scale), 0.05)
+    u = (x * math.cos(ang) - y * math.sin(ang)) * scale
+    v = (x * math.sin(ang) + y * math.cos(ang)) * scale
+    if pattern == "blinds":
+        # Slats: open bands with soft edges, slight per-slat falloff.
+        frac = np.abs((v * 3.0) % 1.0 - 0.5) * 2.0
+        open_map = _smoothstep(0.85, 0.35, frac)
+    elif pattern == "foliage":
+        n = (0.55 * _value_noise(u, v, 3.0)
+             + 0.45 * _value_noise(u, v, 7.0))
+        open_map = _smoothstep(0.32, 0.62, n.astype(np.float32))
+    elif pattern == "caustics":
+        c = (np.sin(u * 9.0 + np.sin(v * 7.0) * 2.0)
+             + np.sin(v * 11.0 + np.sin(u * 5.0) * 2.0)
+             + np.sin((u + v) * 6.0))
+        open_map = _smoothstep(0.4, 2.2, np.abs(c).astype(np.float32))
+        open_map = 0.25 + 0.75 * open_map
+    elif pattern == "custom":
+        path = (settings.gobo_image or "").strip()
+        img = None
+        if path:
+            try:
+                stamp = os.path.getmtime(path)
+            except OSError:
+                stamp = None
+            cached = _GOBO_CACHE.get(path)
+            if cached and cached[0] == stamp:
+                img = cached[1]
+            elif stamp is not None:
+                try:
+                    from . import io_utils
+                    img = io_utils.load_image(path)
+                    _GOBO_CACHE[path] = (stamp, img)
+                except Exception:
+                    img = None
+        if img is None:
+            if derived is not None:
+                derived.append(
+                    "gobo=custom image unreadable "
+                    f"({path or 'no path set'}); no pattern applied")
+            return None
+        gray = _as_gray(img, None, "gobo")
+        gh, gw = gray.shape
+        iu = ((u * 0.5 + 0.5) % 1.0 * (gw - 1)).astype(np.int32)
+        iv = ((v * 0.5 + 0.5) % 1.0 * (gh - 1)).astype(np.int32)
+        open_map = gray[iv, iu].astype(np.float32)
+    else:
+        return None
+    soft = float(np.clip(settings.gobo_softness, 0, 1))
+    if soft > 0.02:
+        open_map = _blur2d(open_map, int(round(soft * 6)))
+    return np.clip(open_map, 0, 1).astype(np.float32)
+
+
+def god_rays_map(settings, light, depth, gobo_map=None):
+    """Volumetric shaft intensity in [0,~1] from the key light.
+
+    Angular streaks radiating from the light's screen position,
+    radial falloff, depth-aware (near subject occludes, far
+    background shows the shaft), and modulated by the gobo so
+    rays come through the blinds/foliage gaps."""
+    strength = float(settings.god_rays_strength)
+    if strength <= 0:
+        return None
+    h, w = depth.shape
+    aspect = w / max(h, 1)
+    lpos = light.position()
+    # Screen position of the light (may sit off-frame: rays then
+    # rake across the frame, the classic window-light look).
+    sx = (float(lpos[0]) / aspect * 0.5 + 0.5) * w
+    sy = (0.5 - float(lpos[1]) * 0.5) * h
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dx, dy = xx - sx, yy - sy
+    dist = np.hypot(dx, dy) / max(h, w)
+    ang = np.arctan2(dy, dx)
+    streaks = 0.55 + 0.45 * np.sin(ang * 18.0
+                                   + math.radians(settings.gobo_angle))
+    falloff = float(np.clip(settings.god_rays_falloff, 0.05, 10.0))
+    radial = 1.0 / (1.0 + (dist * 2.2 * falloff) ** 2)
+    depth_term = 0.30 + 0.70 * (1.0 - depth)  # near occludes
+    rays = streaks * radial * depth_term
+    if gobo_map is not None:
+        rays = rays * (0.25 + 0.75 * gobo_map)
+    return (rays * strength).astype(np.float32)
+
+
+def _blur_rgb(a, radius):
+    import cv2
+    k = max(1, int(radius)) * 2 + 1
+    return cv2.GaussianBlur(a, (k, k), 0)
+
+
+def apply_post_chain(out, settings, depth=None, alpha=None):
+    """MBL-style post tools, each neutral at its default so an
+    untouched look renders byte-identical to before."""
+    s = settings
+    out = np.clip(out, 0, 1).astype(np.float32)
+    lum = out.mean(axis=2, keepdims=True)
+    if s.temperature or s.tint:
+        out = out * np.array([1 + 0.25 * s.temperature,
+                              1 + 0.15 * s.tint,
+                              1 - 0.25 * s.temperature], np.float32)
+    if s.saturation != 1.0 or s.vibrance:
+        sat = float(s.saturation) + float(s.vibrance) * (1 - lum)
+        out = lum + (out - lum) * sat
+    if s.hue_shift:
+        import cv2
+        hsv = cv2.cvtColor((np.clip(out, 0, 1) * 255).astype(np.uint8),
+                           cv2.COLOR_RGB2HSV).astype(np.float32)
+        hsv[..., 0] = (hsv[..., 0] + s.hue_shift / 2) % 180
+        out = cv2.cvtColor(hsv.astype(np.uint8),
+                           cv2.COLOR_HSV2RGB).astype(np.float32) / 255
+    lum = out.mean(axis=2, keepdims=True)
+    if s.highlights:
+        out = out + s.highlights * 0.3 * np.clip(lum - 0.6, 0, None) / 0.4
+    if s.shadows_lift:
+        out = out + s.shadows_lift * 0.3 * np.clip(0.4 - lum, 0, None) / 0.4
+    if s.whites:
+        out = out + s.whites * 0.2 * lum ** 3
+    if s.blacks:
+        out = out + s.blacks * 0.2 * (1 - lum) ** 3 * -1
+    if s.lift or s.gain != 1.0:
+        out = out * float(s.gain) + float(s.lift)
+    if s.gamma != 1.0:
+        out = np.clip(out, 0, 1) ** (1.0 / float(s.gamma))
+    if s.split_shadow_strength or s.split_highlight_strength:
+        lum = out.mean(axis=2, keepdims=True)
+        out = out + (np.array([0.05, 0.1, 0.25], np.float32)
+                     * s.split_shadow_strength * (1 - lum)
+                     + np.array([0.25, 0.15, 0.02], np.float32)
+                     * s.split_highlight_strength * lum)
+    if s.teal_orange:
+        lum = out.mean(axis=2, keepdims=True)
+        grade = out.copy()
+        grade[..., 0] += 0.12 * lum[..., 0]
+        grade[..., 2] += 0.12 * (1 - lum[..., 0])
+        out = out * (1 - s.teal_orange) + grade * s.teal_orange
+    if s.sepia:
+        m = np.array([[0.393, 0.769, 0.189], [0.349, 0.686, 0.168],
+                      [0.272, 0.534, 0.131]], np.float32)
+        out = out * (1 - s.sepia) + (out @ m.T) * s.sepia
+    if s.bleach_bypass:
+        lum = out.mean(axis=2, keepdims=True)
+        out = out * (1 - s.bleach_bypass) + \
+            np.clip(lum * 1.4 - 0.2, 0, 1) * s.bleach_bypass
+    if s.cross_process:
+        cp = out.copy()
+        cp[..., 0] = np.clip(cp[..., 0] * 1.2, 0, 1)
+        cp[..., 1] = cp[..., 1] ** 1.3
+        cp[..., 2] = np.clip(cp[..., 2] * 0.85 + 0.08, 0, 1)
+        out = out * (1 - s.cross_process) + cp * s.cross_process
+    if s.duotone_strength:
+        lum = out.mean(axis=2, keepdims=True)
+        duo = (np.array([0.08, 0.1, 0.3], np.float32) * (1 - lum)
+               + np.array([1.0, 0.85, 0.6], np.float32) * lum)
+        out = out * (1 - s.duotone_strength) + duo * s.duotone_strength
+    if s.posterize_mix:
+        post = np.round(np.clip(out, 0, 1) * 5) / 5
+        out = out * (1 - s.posterize_mix) + post * s.posterize_mix
+    if s.dehaze:
+        out = np.clip((out - 0.08 * s.dehaze)
+                      / (1 - 0.16 * s.dehaze), 0, 1)
+    if s.clarity:
+        blur = _blur_rgb(out, 6)
+        out = out + (out - blur) * float(s.clarity)
+    if s.sharpen:
+        blur = _blur_rgb(out, 1)
+        out = out + (out - blur) * float(s.sharpen)
+    if s.blur_amount:
+        out = out * (1 - s.blur_amount) + \
+            _blur_rgb(out, 4) * s.blur_amount
+    if s.diffusion:
+        out = out * (1 - 0.6 * s.diffusion) + \
+            _blur_rgb(out, 8) * 0.6 * s.diffusion
+    if s.halation:
+        bright = np.clip(out - 0.65, 0, None)
+        halo = _blur_rgb(bright, 6) * np.array([1.0, 0.45, 0.2],
+                                                np.float32)
+        out = out + halo * float(s.halation)
+    if s.chromatic_aberration:
+        shift = max(1, int(round(s.chromatic_aberration * 6)))
+        out = np.dstack([_shift(out[..., 0], 0, shift), out[..., 1],
+                         _shift(out[..., 2], 0, -shift)])
+    if s.depth_blur and depth is not None:
+        blur = _blur_rgb(out, 6)
+        mask = np.clip(np.abs(depth - s.focal_depth) * 2, 0, 1)
+        mix = (mask * s.depth_blur)[..., None]
+        out = out * (1 - mix) + blur * mix
+    if s.light_wrap and alpha is not None:
+        blur = _blur_rgb(out, 8)
+        edge = np.clip(alpha - _blur_rgb(alpha, 4), 0, 1)
+        mix = (edge * s.light_wrap)[..., None]
+        out = out * (1 - mix) + blur * mix
+    if s.edge_glow and alpha is not None:
+        edge = np.clip(_blur_rgb(alpha, 2) - alpha, 0, 1)
+        out = out + edge[..., None] * float(s.edge_glow) * 0.5
+    if s.outline_strength:
+        lum2 = out.mean(axis=2)
+        gy, gx = np.gradient(lum2)
+        edge = np.clip(np.sqrt(gx * gx + gy * gy) * 4, 0, 1)
+        out = out * (1 - edge[..., None] * s.outline_strength)
+    if s.vignette_strength:
+        h, w = out.shape[:2]
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        dist = np.sqrt(((xx / max(w - 1, 1) - 0.5) * 2) ** 2
+                       + ((yy / max(h - 1, 1) - 0.5) * 2) ** 2)
+        vig = np.clip((dist - s.vignette_size) /
+                      max(1.4 - s.vignette_size, 0.1), 0, 1)
+        out = out * (1 - vig[..., None] * s.vignette_strength)
+    if s.grain_amount:
+        rng = np.random.default_rng(12345)
+        noise = rng.normal(0, 0.08 * s.grain_amount,
+                           out.shape[:2]).astype(np.float32)
+        out = out + noise[..., None]
+    return np.clip(out, 0, 1).astype(np.float32)
+
+
 def relight_frame(source, passes=None, settings=None,
                   return_components=False):
     """Relight one frame.
@@ -1324,9 +1687,14 @@ def relight_frame(source, passes=None, settings=None,
             return True
         if settings.style not in ("anime", "realistic"):
             return True
+        if settings.gobo_pattern not in GOBO_PATTERNS:
+            return True
+        if not isinstance(settings.gobo_image, str):
+            return True
         if not isinstance(settings.composite_alpha, bool):
             return True
-        for colour in (settings.ambient_color, settings.fog_color):
+        for colour in (settings.ambient_color, settings.fog_color,
+                       settings.shadow_tint):
             try:
                 hex_to_rgb(colour)
             except (TypeError, ValueError):
@@ -1403,7 +1771,7 @@ def relight_frame(source, passes=None, settings=None,
     # normal strength: blend toward flat (0,0,1), then renormalise
     flat = np.zeros_like(n); flat[..., 2] = 1.0
     n = flat + (n - flat) * float(settings.normal_strength)
-    n = n / (np.linalg.norm(n, axis=2, keepdims=True) + 1e-8)
+    n = n / (np.sqrt((n * n).sum(axis=2, keepdims=True)) + 1e-8)
 
     if "basecolor" in passes:
         albedo_srgb = _as_rgb(passes["basecolor"], (h, w), "basecolor")
@@ -1462,7 +1830,7 @@ def relight_frame(source, passes=None, settings=None,
                    axis=2).astype(np.float32)
     cam = np.array([0.0, 0.0, 3.0], np.float32)
     view = cam - pos
-    view /= (np.linalg.norm(view, axis=2, keepdims=True) + 1e-8)
+    view /= (np.sqrt((view * view).sum(axis=2, keepdims=True)) + 1e-8)
     ndv = np.clip(np.sum(n * view, axis=2), 0.0, 1.0)
 
     ambient = (_srgb_to_linear(np.array(hex_to_rgb(settings.ambient_color),
@@ -1471,13 +1839,21 @@ def relight_frame(source, passes=None, settings=None,
     diffuse_light = np.broadcast_to(ambient, (h, w, 3)).copy()
     specular_light = np.zeros((h, w, 3), np.float32)
     shadow_maps = {}
+    gobo_map = None
+    shadow_amount = np.zeros((h, w), np.float32)
+    key_light = next((l for l in settings.lights
+                      if l.name == "key" and l.enabled), None) or next(
+        (l for l in settings.lights if l.enabled), None)
+    if key_light is not None:
+        gobo_map = gobo_pattern_map(settings, key_light, (h, w),
+                                    derived)
 
     for light in settings.lights:
         if not light.enabled or light.intensity <= 0:
             continue
         lpos = light.position()
         to_light = lpos - pos
-        dist = np.linalg.norm(to_light, axis=2)
+        dist = np.sqrt((to_light * to_light).sum(axis=2))
         ldir = to_light / (dist[..., None] + 1e-8)
         atten = 1.0 / (1.0 + (dist / max(float(light.radius), 0.05)) ** 2)
         if light.kind == "spot":
@@ -1492,7 +1868,13 @@ def relight_frame(source, passes=None, settings=None,
             # rim lights bite mainly at grazing view angles (edges)
             atten = atten * (1.0 - ndv) ** 1.5
         shadow = _cast_shadow(depth, light, settings.shadow_strength)
+        if light is key_light and gobo_map is not None:
+            gobo_block = float(np.clip(settings.gobo_strength, 0, 1)) \
+                * (1.0 - gobo_map)
+            shadow = shadow * (1.0 - gobo_block)
+            shadow_maps["gobo"] = (1.0 - gobo_block).astype(np.float32)
         shadow_maps[light.name] = shadow
+        shadow_amount = np.maximum(shadow_amount, 1.0 - shadow)
         ndl_raw = np.sum(n * ldir, axis=2)
         wrap = float(np.clip(light.wrap, 0.0, 1.0))
         wrapped = np.clip((ndl_raw + wrap) / (1.0 + wrap), 0.0, 1.0)
@@ -1510,7 +1892,7 @@ def relight_frame(source, passes=None, settings=None,
 
         # GGX specular: D * F * G / (4 NdotV NdotL), anime-boosted
         half = ldir + view
-        half /= (np.linalg.norm(half, axis=2, keepdims=True) + 1e-8)
+        half /= (np.sqrt((half * half).sum(axis=2, keepdims=True)) + 1e-8)
         ndh = np.clip(np.sum(n * half, axis=2), 0.0, 1.0)
         vdh = np.clip(np.sum(view * half, axis=2), 0.0, 1.0)
         alpha_r = roughness ** 2
@@ -1539,6 +1921,21 @@ def relight_frame(source, passes=None, settings=None,
 
     diffuse = albedo * (1.0 - metallic[..., None]) * diffuse_light
     out_linear = (diffuse + specular_light + rim_term) * ao_term[..., None]
+    tint_strength = float(np.clip(settings.shadow_tint_strength, 0, 1))
+    if tint_strength > 0 and shadow_amount.max() > 0:
+        tint = _srgb_to_linear(np.array(
+            hex_to_rgb(settings.shadow_tint), np.float32))
+        lum = out_linear.mean(axis=2, keepdims=True)
+        tinted = tint * (0.25 + lum)
+        mix = (shadow_amount * tint_strength)[..., None]
+        out_linear = out_linear * (1.0 - mix) + tinted * mix
+    rays_map = None
+    if key_light is not None:
+        rays_map = god_rays_map(settings, key_light, depth, gobo_map)
+    if rays_map is not None:
+        ray_colour = _srgb_to_linear(np.array(
+            hex_to_rgb(key_light.color), np.float32))
+        out_linear = out_linear + ray_colour * rays_map[..., None] * 0.35
     out_linear *= float(settings.exposure)
 
     if settings.fog_strength > 0:
@@ -1560,6 +1957,8 @@ def relight_frame(source, passes=None, settings=None,
                  + _shift(glow[..., c], 4, 0) + _shift(glow[..., c], -4, 0)
                  for c in range(3)], axis=2)) / 5.0
         out = np.clip(out + glow * float(settings.glow_strength), 0, 1)
+
+    out = apply_post_chain(out, settings, depth=depth, alpha=alpha)
 
     if settings.lineart_preserve > 0:
         lum = src.mean(axis=2)
@@ -1584,6 +1983,8 @@ def relight_frame(source, passes=None, settings=None,
             "specular": np.clip(_linear_to_srgb(specular_light), 0, 1),
             "rim": np.clip(rim_term, 0, 1), "ao_term": ao_term,
             "shadows": shadow_maps, "depth": depth,
+            "gobo": gobo_map, "god_rays": rays_map,
+            "shadow_amount": shadow_amount,
         }
     return out
 
@@ -2168,7 +2569,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 progress=None, output_mode="sequence",
                 cancel_event=None, image_format="png",
                 video_container="mp4", video_codec="h264",
-                video_crf=18):
+                video_crf=18, output_options=None, also_exr=False,
+                export_fps=0, encode_preset="medium"):
     """Relight every frame of an AMVFX job folder, streaming.
 
     Exclusive primary output (same rule as Generate): output_mode
@@ -2212,6 +2614,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         raise ValueError(
             f"video_crf must be an integer in [0, 51], "
             f"got {video_crf!r}")
+    out_opts = output_module.validate_options(output_options)
+    if not isinstance(also_exr, bool):
+        raise ValueError("also_exr must be true or false")
     seq_ext = output_module.IMAGE_SPECS[image_format]["ext"]
     mode = str(output_mode or "sequence").lower()
     if mode not in ("sequence", "video"):
@@ -2251,7 +2656,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         mode = "sequence"
         warnings.append("single-frame job: video output forced to "
                         "image sequence")
-    fps = job_fps(job_dir)
+    fps = float(export_fps) if export_fps else job_fps(job_dir)
+    if not 0 < fps <= 240:
+        raise ValueError("export_fps must be in (0, 240]")
     os.makedirs(out_dir, exist_ok=True)
     relit_dir = os.path.join(out_dir, "relit")
     video_path = os.path.join(out_dir, f"relit.{video_container}")
@@ -2336,15 +2743,42 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             img, comp = relight_frame(src, frame_passes, frame_settings,
                                       return_components=True)
             used, derived = comp["used_passes"], comp["derived"]
+            frame_no = i + out_opts["starting_frame"]
+            alpha_arr = frame_passes.get("alpha")
+            if also_exr and io_utils.has_exr():
+                exr_passes = {"relit": img, "source": src}
+                for _n in PASS_NAMES:
+                    if _n in frame_passes:
+                        exr_passes[_n] = frame_passes[_n]
+                io_utils.write_multilayer_exr(
+                    os.path.join(work_dir, "exr",
+                                 f"frame_{frame_no:04d}.exr"),
+                    exr_passes, depth=out_opts["exr_depth"],
+                    compression=out_opts["exr_compression"])
             if mode == "video":
-                # Temp frames for the encoder are always PNG; they
-                # are never presented as a second exported sequence.
-                io_utils.save_png(
-                    os.path.join(work_dir, f"frame_{i:04d}.png"), img)
-            else:
                 io_utils.save_image(
-                    os.path.join(work_dir, f"frame_{i:04d}{seq_ext}"),
-                    img, fmt=image_format)
+                    os.path.join(work_dir, f"frame_{frame_no:04d}.png"),
+                    output_module.transform_frame(
+                        img, alpha_arr,
+                        {**out_opts, "channels": "rgb"}), "png")
+            else:
+                dest = os.path.join(
+                    work_dir, f"frame_{frame_no:04d}{seq_ext}")
+                existing = os.path.join(
+                    relit_dir, f"frame_{frame_no:04d}{seq_ext}")
+                if out_opts["skip_existing"] and \
+                        os.path.isfile(existing) and \
+                        os.path.getsize(existing) > 0:
+                    shutil.copy2(existing, dest)
+                else:
+                    io_utils.save_image(
+                        dest,
+                        output_module.transform_frame(
+                            img, alpha_arr, out_opts),
+                        fmt=image_format,
+                        quality=out_opts["jpeg_quality"],
+                        depth=out_opts["depth"],
+                        png_compression=out_opts["png_compression"])
             done = i + 1
             if progress:
                 progress(f"Relighting frame {done}/{count or done}",
@@ -2377,7 +2811,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             if not io_utils.encode_video(
                     work_dir, tmp_video, fps,
                     container=video_container, codec=video_codec,
-                    crf=video_crf):
+                    crf=video_crf, preset=encode_preset or "medium",
+                    options=out_opts):
                 raise RuntimeError(
                     "relight video encode failed: "
                     f"{io_utils.last_encode_error()} - the previous "
@@ -2407,7 +2842,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             ensure_snapshot()
             os.makedirs(relit_dir, exist_ok=True)
             published = set()
-            for i in range(done):
+            for i in range(out_opts["starting_frame"],
+                           out_opts["starting_frame"] + done):
                 fn = f"frame_{i:04d}{seq_ext}"
                 os.replace(os.path.join(work_dir, fn),
                            os.path.join(relit_dir, fn))
@@ -2421,6 +2857,17 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 stale = os.path.join(out_dir, "relit" + ext)
                 if os.path.isfile(stale):
                     os.remove(stale)
+        if also_exr and io_utils.has_exr():
+            exr_src = os.path.join(work_dir, "exr")
+            exr_dest = os.path.join(out_dir, "exr")
+            if os.path.isdir(exr_src):
+                os.makedirs(exr_dest, exist_ok=True)
+                for fn in os.listdir(exr_src):
+                    os.replace(os.path.join(exr_src, fn),
+                               os.path.join(exr_dest, fn))
+        elif also_exr:
+            warnings.append("OpenEXR not available; also-EXR "
+                            "companion was not written")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     record = {"preset": preset, "settings": settings.to_dict(),
@@ -2431,6 +2878,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
               "image_format": image_format,
               "video_container": video_container,
               "video_codec": video_codec, "video_crf": video_crf,
+              "output_options": out_opts, "also_exr": also_exr,
               "output_published": True,
               "previous_output_replaced": previous_output,
               "previous_snapshot": previous_snapshot[0],
@@ -2442,7 +2890,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                   "corrupt_frames": corrupt},
               "relit_dir": relit_dir if mode == "sequence" else None,
               "first_frame": (os.path.join(
-                                  relit_dir, f"frame_0000{seq_ext}")
+                                  relit_dir,
+                                  f"frame_{out_opts['starting_frame']:04d}{seq_ext}")
                               if mode == "sequence" else None),
               "relit_video": video_path if mode == "video" else None,
               "relit_mp4": (video_path if mode == "video"

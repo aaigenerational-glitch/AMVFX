@@ -393,3 +393,140 @@ def clean_managed_outputs(out_dir, passes, warnings=None):
         except OSError:
             pass
     return removed
+
+
+# --- AE Output Module / Format Options (John, 2026-12-20) ----------
+# One options dict honoured by Generate + Relight export. Every
+# control the UI shows must change the bytes written; validation
+# refuses values ffmpeg/the writers cannot honour instead of
+# silently ignoring them.
+OPTION_DEFAULTS = {
+    "channels": "rgb",            # rgb | alpha | rgb_alpha
+    "depth": 8,                   # 8 | 16 (sequence formats)
+    "premultiplied": True,        # AE Color: Premultiplied/Straight
+    "resize_width": 0, "resize_height": 0, "resize_percent": 0,
+    "lock_aspect": True,
+    "crop_top": 0, "crop_bottom": 0, "crop_left": 0, "crop_right": 0,
+    "jpeg_quality": 95, "png_compression": 3,
+    "rate_control": "crf",        # crf | cbr | vbr
+    "bitrate_mbps": 15.0, "max_bitrate_mbps": 0.0,
+    "keyframe_distance": 0,       # 0 = encoder default
+    "codec_profile": "", "codec_level": "",
+    "hardware_encoding": "software",  # software|auto|nvenc|qsv|videotoolbox|vaapi|amf
+    "prores_profile": 3,          # 0 proxy .. 5 4444 XQ
+    "skip_existing": False,
+    "starting_frame": 0,
+    "exr_depth": "half",          # half | float
+    "exr_compression": "zip",     # zip | none | rle | piz
+}
+_HARDWARE = ("software", "auto", "nvenc", "qsv", "videotoolbox",
+             "vaapi", "amf")
+
+
+def validate_options(options):
+    opts = dict(OPTION_DEFAULTS)
+    if options is None:
+        return opts
+    if not isinstance(options, dict):
+        raise ValueError("output_options must be an object")
+    unknown = set(options) - set(OPTION_DEFAULTS)
+    if unknown:
+        raise ValueError(
+            f"unknown output option(s) {sorted(unknown)}; valid: "
+            f"{sorted(OPTION_DEFAULTS)}")
+    opts.update(options)
+    if opts["channels"] not in ("rgb", "alpha", "rgb_alpha"):
+        raise ValueError("channels must be rgb, alpha or rgb_alpha")
+    if opts["depth"] not in (8, 16):
+        raise ValueError("depth must be 8 or 16")
+    if opts["rate_control"] not in ("crf", "cbr", "vbr"):
+        raise ValueError("rate_control must be crf, cbr or vbr")
+    if opts["hardware_encoding"] not in _HARDWARE:
+        raise ValueError(f"hardware_encoding must be one of {_HARDWARE}")
+    if opts["exr_depth"] not in ("half", "float"):
+        raise ValueError("exr_depth must be half or float")
+    if opts["exr_compression"] not in ("zip", "none", "rle", "piz"):
+        raise ValueError("exr_compression must be zip/none/rle/piz")
+    for k in ("resize_width", "resize_height", "crop_top",
+              "crop_bottom", "crop_left", "crop_right",
+              "keyframe_distance", "starting_frame"):
+        v = opts[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                or int(v) != v or v < 0:
+            raise ValueError(f"{k} must be a non-negative integer")
+        opts[k] = int(v)
+    for k, lo, hi in (("resize_percent", 0, 400),
+                      ("jpeg_quality", 1, 100),
+                      ("png_compression", 0, 9),
+                      ("bitrate_mbps", 0.1, 1000),
+                      ("max_bitrate_mbps", 0, 1000),
+                      ("prores_profile", 0, 5)):
+        v = opts[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                or not lo <= v <= hi:
+            raise ValueError(f"{k} must be in [{lo}, {hi}]")
+    for k in ("premultiplied", "lock_aspect", "skip_existing"):
+        if not isinstance(opts[k], bool):
+            raise ValueError(f"{k} must be true or false")
+    for k in ("codec_profile", "codec_level"):
+        if not isinstance(opts[k], str) or \
+                any(c in opts[k] for c in " \t;|&$`"):
+            raise ValueError(f"{k} must be a simple token")
+    return opts
+
+
+def transform_frame(arr, alpha, opts):
+    """Crop -> resize -> channels/premultiply, AE order."""
+    import numpy as np
+    a = np.asarray(arr, dtype=np.float32)
+    h, w = a.shape[:2]
+    t, b = opts["crop_top"], opts["crop_bottom"]
+    l, r = opts["crop_left"], opts["crop_right"]
+    if t or b or l or r:
+        if t + b >= h or l + r >= w:
+            raise ValueError(
+                f"crop {t}/{b}/{l}/{r} leaves nothing of {w}x{h}")
+        a = a[t:h - b or None, l:w - r or None]
+        if alpha is not None:
+            alpha = np.asarray(alpha, dtype=np.float32)[
+                t:h - b or None, l:w - r or None]
+        h, w = a.shape[:2]
+    tw, th = opts["resize_width"], opts["resize_height"]
+    if opts["resize_percent"]:
+        tw = max(1, round(w * opts["resize_percent"] / 100))
+        th = max(1, round(h * opts["resize_percent"] / 100))
+    elif tw or th:
+        if opts["lock_aspect"]:
+            if tw and not th:
+                th = max(1, round(h * tw / w))
+            elif th and not tw:
+                tw = max(1, round(w * th / h))
+            elif tw and th:
+                scale = min(tw / w, th / h)
+                tw, th = max(1, round(w * scale)), max(1, round(h * scale))
+        else:
+            tw, th = tw or w, th or h
+    if tw and th and (tw, th) != (w, h):
+        import cv2
+        interp = cv2.INTER_AREA if tw < w else cv2.INTER_LINEAR
+        a = cv2.resize(a, (tw, th), interpolation=interp)
+        if a.ndim == 2:
+            pass
+        if alpha is not None:
+            alpha = cv2.resize(np.asarray(alpha, dtype=np.float32),
+                               (tw, th), interpolation=interp)
+    if opts["channels"] == "alpha":
+        if alpha is None:
+            raise ValueError(
+                "channels=alpha needs an alpha pass in the job")
+        return np.clip(alpha, 0, 1).astype(np.float32)
+    if opts["channels"] == "rgb_alpha":
+        if alpha is None:
+            raise ValueError(
+                "channels=rgb_alpha needs an alpha pass in the job")
+        rgb = a if a.ndim == 3 else np.repeat(a[..., None], 3, axis=2)
+        al = np.clip(alpha, 0, 1)
+        if opts["premultiplied"]:
+            rgb = rgb * al[..., None]
+        return np.dstack([rgb, al]).astype(np.float32)
+    return a

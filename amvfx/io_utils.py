@@ -93,7 +93,22 @@ def save_png(path: str, arr: np.ndarray) -> None:
     _atomic_write_image(path, u8, ".png")
 
 
-def write_multilayer_exr(path: str, passes: dict) -> None:
+def save_png_rgba(path: str, arr: np.ndarray) -> None:
+    """Save float [0,1] (H,W,4) RGBA as 8-bit PNG with alpha.
+
+    save_png converts RGB->BGR and would mangle/drop the alpha
+    channel Z-Stack layers live by; this converts RGBA->BGRA."""
+    import cv2
+    u8 = to_uint8(arr)
+    if u8.ndim != 3 or u8.shape[2] != 4:
+        raise ValueError(f"save_png_rgba needs (H,W,4), got {u8.shape}")
+    _atomic_write_image(path, cv2.cvtColor(u8, cv2.COLOR_RGBA2BGRA),
+                        ".png")
+
+
+def write_multilayer_exr(path: str, passes: dict,
+                         depth: str = "half",
+                         compression: str = "zip") -> None:
     """Write one multi-layer half-float EXR.
 
     passes: name -> float array (H,W) or (H,W,3), values in [0,1]
@@ -140,11 +155,20 @@ def write_multilayer_exr(path: str, passes: dict) -> None:
         chan_names = ["red", "green", "blue"][: a.shape[2]]
         for i, cn in enumerate(chan_names):
             name = f"{layer}.{cn}"
-            channels[name] = Imath.Channel(Imath.PixelType(Imath.PixelType.HALF))
-            data[name] = a[:, :, i].astype(np.float16).tobytes()
+            ptype = (Imath.PixelType.FLOAT if depth == "float"
+                     else Imath.PixelType.HALF)
+            channels[name] = Imath.Channel(Imath.PixelType(ptype))
+            data[name] = a[:, :, i].astype(
+                np.float32 if depth == "float" else np.float16).tobytes()
     header = OpenEXR.Header(width, height)
     header["channels"] = channels
-    header["compression"] = Imath.Compression(Imath.Compression.ZIP_COMPRESSION)
+    _comp = {"zip": Imath.Compression.ZIP_COMPRESSION,
+             "none": Imath.Compression.NO_COMPRESSION,
+             "rle": Imath.Compression.RLE_COMPRESSION,
+             "piz": Imath.Compression.PIZ_COMPRESSION}
+    if compression not in _comp:
+        raise ValueError(f"exr compression must be one of {sorted(_comp)}")
+    header["compression"] = Imath.Compression(_comp[compression])
     _ensure_parent(path)
     out = OpenEXR.OutputFile(path, header)
     try:
@@ -615,6 +639,7 @@ def probe_video_fidelity(path: str) -> dict:
 # bool-only contract made every failure read "(is ffmpeg installed?)"
 # even when ffmpeg ran and rejected the job (e.g. odd dimensions).
 _last_encode_error = ""
+_last_encode_note = ""
 
 
 def last_encode_error() -> str:
@@ -725,7 +750,8 @@ _IMAGE_EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"),
                      "tiff": (".tif", ".tiff")}
 
 
-def save_image(path: str, arr, fmt: str = "png", quality: int = 95) -> str:
+def save_image(path: str, arr, fmt: str = "png", quality: int = 95,
+               depth: int = 8, png_compression: int = 3) -> str:
     """Save float [0,1] frame as PNG/JPEG/TIFF (16-bit TIFF).
 
     Atomic like save_png (temp file + os.replace): pass frames are
@@ -751,37 +777,93 @@ def save_image(path: str, arr, fmt: str = "png", quality: int = 95) -> str:
     a = np.asarray(arr)
     if a.ndim == 3 and a.shape[2] == 1:
         a = a[:, :, 0]
-    if a.ndim not in (2, 3) or (a.ndim == 3 and a.shape[2] != 3) \
+    if a.ndim not in (2, 3) or (a.ndim == 3 and a.shape[2] not in (3, 4)) \
             or 0 in a.shape:
         raise ValueError(
-            f"save_image needs a (H, W), (H, W, 1) or (H, W, 3) "
-            f"array, got shape {a.shape} -- convert/drop extra "
-            "channels explicitly instead of losing them silently")
-    if fmt == "tiff":
+            f"save_image needs a (H, W), (H, W, 1), (H, W, 3) or "
+            f"(H, W, 4) array, got shape {a.shape}")
+    if a.ndim == 3 and a.shape[2] == 4 and fmt == "jpeg":
+        raise ValueError("JPEG cannot carry alpha; use PNG/TIFF "
+                         "for RGB+Alpha channels")
+    if fmt == "tiff" or depth == 16:
+        if fmt == "jpeg":
+            raise ValueError("JPEG is 8-bit only; depth=16 needs "
+                             "PNG or TIFF")
         f = np.nan_to_num(np.asarray(a, dtype=np.float64),
                           nan=0.0, posinf=1.0, neginf=0.0)
-        # Round to nearest like to_uint8: bare astype truncated,
-        # biasing every 16-bit value down by up to 1 LSB.
         u16 = (np.clip(f, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
         if u16.ndim == 3:
-            u16 = cv2.cvtColor(u16, cv2.COLOR_RGB2BGR)
-        _atomic_write_image(path, u16, IMAGE_FORMATS[fmt])
+            u16 = cv2.cvtColor(
+                u16, cv2.COLOR_RGBA2BGRA if u16.shape[2] == 4
+                else cv2.COLOR_RGB2BGR)
+        params = ([cv2.IMWRITE_PNG_COMPRESSION,
+                   max(0, min(9, int(png_compression)))]
+                  if fmt == "png" else None)
+        _atomic_write_image(path, u16, IMAGE_FORMATS[fmt], params)
         return path
     u8 = to_uint8(a)
     if u8.ndim == 3:
-        u8 = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
+        u8 = cv2.cvtColor(
+            u8, cv2.COLOR_RGBA2BGRA if u8.shape[2] == 4
+            else cv2.COLOR_RGB2BGR)
     params = ([cv2.IMWRITE_JPEG_QUALITY,
                max(1, min(100, int(quality)))]
               if fmt == "jpeg" else
-              [cv2.IMWRITE_PNG_COMPRESSION, 3])
+              [cv2.IMWRITE_PNG_COMPRESSION,
+               max(0, min(9, int(png_compression)))])
     _atomic_write_image(path, u8, IMAGE_FORMATS[fmt], params)
     return path
+
+
+_HW_ENCODERS = {
+    "nvenc": {"h264": "h264_nvenc", "h265": "hevc_nvenc"},
+    "qsv": {"h264": "h264_qsv", "h265": "hevc_qsv"},
+    "videotoolbox": {"h264": "h264_videotoolbox",
+                     "h265": "hevc_videotoolbox"},
+    "vaapi": {"h264": "h264_vaapi", "h265": "hevc_vaapi"},
+    "amf": {"h264": "h264_amf", "h265": "hevc_amf"},
+}
+_encoder_cache = None
+
+
+def ffmpeg_encoders():
+    global _encoder_cache
+    if _encoder_cache is None:
+        import subprocess
+        try:
+            out = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-encoders"],
+                capture_output=True, text=True, timeout=20).stdout
+        except Exception:
+            out = ""
+        _encoder_cache = out
+    return _encoder_cache
+
+
+def hardware_encoder(codec, preference):
+    """(encoder_name, note). auto picks the first available HW
+    encoder, else software with the fallback named; an explicit
+    unavailable choice is an error, never a silent swap."""
+    if preference in (None, "software"):
+        return VIDEO_CODECS[codec], ""
+    available = ffmpeg_encoders()
+    order = list(_HW_ENCODERS) if preference == "auto" else [preference]
+    for hw in order:
+        name = _HW_ENCODERS.get(hw, {}).get(codec)
+        if name and name in available:
+            return name, f"hardware encoding via {name}"
+    if preference == "auto":
+        return VIDEO_CODECS[codec], \
+            "no hardware encoder available; used software"
+    raise ValueError(
+        f"hardware encoding {preference!r} is not available for "
+        f"{codec} in this ffmpeg build; choose Auto or Software")
 
 
 def encode_video(seq_dir: str, out_path: str, fps: float,
                  container: str = "mp4", codec: str = "h264",
                  crf: int = 18, seq_ext: str = ".png",
-                 preset: str = "medium") -> bool:
+                 preset: str = "medium", options=None) -> bool:
     """Encode a frame_%04d sequence to MP4/MOV/MKV/WebM via ffmpeg.
 
     ProRes (MOV) is the editing-friendly intermediate AE/Resolve love;
@@ -795,29 +877,57 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError(f"fps must be positive, got {fps!r}")
     _ensure_parent(out_path)
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i",
-           os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
-           "-c:v", VIDEO_CODECS[codec]]
+    opts = output_module.validate_options(options)
+    encoder, _hw_note = hardware_encoder(
+        codec, opts["hardware_encoding"])
+    global _last_encode_note
+    _last_encode_note = _hw_note
+    start_number = opts["starting_frame"]
+    cmd = ["ffmpeg", "-y", "-framerate", str(fps)]
+    if start_number:
+        cmd += ["-start_number", str(start_number)]
+    cmd += ["-i", os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
+            "-c:v", encoder]
+    rate = []
+    if opts["rate_control"] in ("cbr", "vbr") and codec != "prores":
+        target = f"{opts['bitrate_mbps']}M"
+        rate = ["-b:v", target]
+        if opts["rate_control"] == "cbr":
+            rate += ["-minrate", target, "-maxrate", target,
+                     "-bufsize", target]
+        elif opts["max_bitrate_mbps"]:
+            rate += ["-maxrate", f"{opts['max_bitrate_mbps']}M",
+                     "-bufsize", f"{opts['max_bitrate_mbps'] * 2}M"]
+    if opts["keyframe_distance"]:
+        rate += ["-g", str(opts["keyframe_distance"])]
     if codec == "prores":
+        pix = "yuva444p10le" if opts["prores_profile"] >= 4 \
+            else "yuv422p10le"
         cmd += ["-vf", _COLOUR_FILTER,
-                "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
+                "-profile:v", str(opts["prores_profile"]),
+                "-pix_fmt", pix]
     elif codec == "vp9":
         # x264 preset names map to VP9 speed: faster preset =
         # higher cpu-used + realtime deadline.
         cpu_used = {"ultrafast": 8, "superfast": 6, "veryfast": 5,
                     "faster": 4, "fast": 3, "medium": 2, "slow": 1,
                     "slower": 0, "veryslow": 0}.get(preset, 2)
-        cmd += ["-vf", _COLOUR_FILTER,
-                "-pix_fmt", "yuv420p", "-crf", str(crf), "-b:v", "0",
-                "-deadline", "realtime" if cpu_used >= 5 else "good",
+        cmd += ["-vf", _COLOUR_FILTER, "-pix_fmt", "yuv420p"]
+        cmd += rate if rate else ["-crf", str(crf), "-b:v", "0"]
+        cmd += ["-deadline", "realtime" if cpu_used >= 5 else "good",
                 "-cpu-used", str(cpu_used)]
     else:
         # h264/h265 yuv420p needs even dimensions (see _EVEN_PAD);
         # x265 also needs >=16px per side.
         cmd += ["-vf", (_X265_PAD if codec == "h265" else _EVEN_PAD)
-                + "," + _COLOUR_FILTER,
-                "-pix_fmt", "yuv420p",
-                "-crf", str(crf), "-preset", preset]
+                + "," + _COLOUR_FILTER, "-pix_fmt", "yuv420p"]
+        cmd += rate if rate else ["-crf", str(crf)]
+        if encoder == VIDEO_CODECS[codec]:
+            cmd += ["-preset", preset]
+        if opts["codec_profile"]:
+            cmd += ["-profile:v", opts["codec_profile"]]
+        if opts["codec_level"]:
+            cmd += ["-level", opts["codec_level"]]
         if container in ("mp4", "mov"):
             cmd += ["-movflags", "+faststart"]
         if codec == "h265" and container in ("mp4", "mov"):

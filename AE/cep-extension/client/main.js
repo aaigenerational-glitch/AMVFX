@@ -35,7 +35,7 @@ function cohereProfile() {
   return false;
 }
 var PRESETS = ["studio_anime","sunset","neon_night","moonlight",
-               "horror_red","golden_hour"];
+               "horror_red","anime_window","golden_hour"];
 var isWin = navigator.platform.indexOf("Win") !== -1;
 var state = { jobDir: "", frame: 0, frameCount: 0, selStart: -1, selEnd: -1,
               lights: defaultLights(), ambientColor: "#8899bb",
@@ -66,7 +66,14 @@ var LOOK = [
   ["specular_strength","Specular",0,2,0.01,1],
   ["shadow_strength","Cast shadows",0,1,0.01,0.45],
   ["rim_strength","Rim glow",0,1,0.01,0.35],
-  ["ambient_intensity","Ambient",0,1,0.01,0.22]
+  ["ambient_intensity","Ambient",0,1,0.01,0.22],
+  ["gobo_strength","Gobo strength",0,1,0.01,0],
+  ["gobo_angle","Gobo angle",-90,90,1,0],
+  ["gobo_scale","Gobo scale",0.25,4,0.05,1],
+  ["gobo_softness","Gobo softness",0,1,0.01,0.35],
+  ["god_rays_strength","God rays",0,2,0.01,0],
+  ["god_rays_falloff","God rays falloff",0.1,4,0.05,1],
+  ["shadow_tint_strength","Shadow tint",0,1,0.01,0]
 ];
 var look = {}; LOOK.forEach(function (l) { look[l[0]] = l[5]; });
 
@@ -1051,7 +1058,7 @@ function ensureJobDir(cb, onFail) {
 function setImportBusy(busy) {
   state.importBusy = busy;
   ["imp", "impRelight", "relBuild", "splitScenes",
-   "rejoinScenes", "readCompLights", "buildRig"].forEach(function (id) {
+   "rejoinScenes", "zstack", "readCompLights", "buildRig"].forEach(function (id) {
     var el = $(id); if (el) el.disabled = busy;
   });
 }
@@ -1129,6 +1136,24 @@ $("splitScenes").addEventListener("click", function () {
   sceneAction("split"); });
 $("rejoinScenes").addEventListener("click", function () {
   sceneAction("rejoin"); });
+$("zstack").addEventListener("click", function () {
+  if (state.importBusy || state.busy) {
+    status("Another AMVFX job is running — wait, then Z-Stack.",
+           "err"); return;
+  }
+  var dir = $("jobDir").value.trim() || state.jobDir || "";
+  if (!dir) { status("Pick a passes folder first.", "err"); return; }
+  runEngine(["-m", "amvfx", "zstack", dir, "--layers", "6"],
+    "Exporting Z-Stack depth bands", function (err) {
+      if (err) return;
+      setImportBusy(true);
+      host("amvfxBuildZStackJson", { jobDir: dir }, function (res) {
+        setImportBusy(false);
+        var msg = hostResult(res); if (msg === null) return;
+        status(msg + ".", "ok");
+      });
+    });
+});
 $("openStudio1").addEventListener("click", function () { showTab("studio"); });
 $("openStudio2").addEventListener("click", function () {
   setJobDir($("jobDir").value.trim()); showTab("studio"); });
@@ -1190,6 +1215,9 @@ function relightSettings() {
             ambient_color: ($("ambientColor") || {}).value ||
               state.ambientColor || "#8899bb" };
   LOOK.forEach(function (l) { s[l[0]] = look[l[0]]; });
+  s.gobo_pattern = ($("goboPattern") || {}).value || "none";
+  s.gobo_image = (($("goboImage") || {}).value || "").trim();
+  s.shadow_tint = ($("shadowTint") || {}).value || "#3355aa";
   return s;
 }
 /* The preset dropdown used to be decorative: render/preview always

@@ -222,13 +222,13 @@
           clip or capping width is the fastest way to a quicker
           generate.</p>
 
-        <label for="gen-output-mode">Output module (one primary output)</label>
+        <label for="gen-output-mode">Format (Output Module — one primary output)</label>
         <select id="gen-output-mode">
-          <option value="sequence">Image sequence (per pass)</option>
-          <option value="video">Video (per pass, video input only)</option>
-          <option value="exr">Multi-layer EXR only</option></select>
+          <option value="sequence">PNG Sequence</option>
+          <option value="video">Video</option>
+          <option value="exr">OpenEXR Sequence (multi-layer)</option></select>
         <label class="check"><input type="checkbox" id="gen-exr-companion">
-          Also write multi-layer EXR companion</label>
+          Also export EXR with all passes</label>
         <div class="sliders">
           <label data-om="sequence">Image sequence format
             <select id="gen-imgfmt"><option value="png">PNG</option>
@@ -257,6 +257,15 @@
           Reuse a completed identical job in the output folder
           (verified file by file; changed settings or missing files
           regenerate)</label>
+        <details class="format-options"><summary>Format Options… (Render Settings)</summary><div id="gen-format-options" class="sliders"></div></details>
+        <p class="hint" id="gen-format-force" aria-live="polite"></p>
+        <div class="row"><label>Pass tool <select id="gen-pass-tool"></select></label>
+          <label>on pass <select id="gen-pass-tool-pass">
+            <option>alpha</option><option>depth</option><option>normal</option>
+            <option>source</option><option>basecolor</option><option>ao</option>
+            <option>roughness</option><option>metallic</option><option>specular</option>
+          </select></label>
+          <button id="gen-pass-tool-run" type="button">Apply pass tool</button></div>
         <p class="hint" id="gen-om-hint"></p>
         <p class="hint" id="gen-ffmpeg-status">FFmpeg: checking…</p>
         <button id="gen-ffmpeg-install" type="button">Install / repair FFmpeg</button>
@@ -326,7 +335,13 @@
             <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
-        <label class="check"><input type="checkbox" id="rel-live" checked>
+        <canvas id="rel-scopes" width="480" height="90" aria-label="RGB histogram scope"></canvas>
+        <div id="rel-extra-tools" class="sliders"></div>
+        <label class="check"><input type="checkbox" id="rel-alpha-bypass">
+          Relight whole scene — bypass alpha (character + background)</label>
+        <div class="row"><button id="rel-plate-btn">Export character plate for staging</button>
+          <label class="check"><input type="checkbox" id="rel-plate-premult"> Premultiplied plate</label></div>
+                <label class="check"><input type="checkbox" id="rel-live" checked>
           Live relight in player (updates while playing, dragging sliders, or dragging the ☀ light on the preview)</label>
         <div id="rel-previews" class="thumb-grid"></div>
         <div class="sliders">
@@ -338,6 +353,16 @@
           <label>Specular <input type="range" id="rel-spec" min="0" max="2" step="0.05" value="0.7"> <output class="slider-value" id="rel-spec-value" for="rel-spec"></output></label>
           <label>Shadows <input type="range" id="rel-shadow" min="0" max="1" step="0.05" value="0.55"> <output class="slider-value" id="rel-shadow-value" for="rel-shadow"></output></label>
           <label>Glow <input type="range" id="rel-glow" min="0" max="1" step="0.05" value="0.25"> <output class="slider-value" id="rel-glow-value" for="rel-glow"></output></label>
+          <label>Gobo pattern <select id="rel-gobo"><option value="none">None</option><option value="blinds">Window blinds</option><option value="foliage">Foliage</option><option value="caustics">Caustics</option><option value="custom">Custom image</option></select></label>
+          <label>Gobo strength <input type="range" id="rel-gobo-strength" min="0" max="1" step="0.05" value="0"> <output class="slider-value" id="rel-gobo-strength-value" for="rel-gobo-strength"></output></label>
+          <label>Gobo angle <input type="range" id="rel-gobo-angle" min="-90" max="90" step="1" value="0"> <output class="slider-value" id="rel-gobo-angle-value" for="rel-gobo-angle"></output></label>
+          <label>Gobo scale <input type="range" id="rel-gobo-scale" min="0.25" max="4" step="0.05" value="1"> <output class="slider-value" id="rel-gobo-scale-value" for="rel-gobo-scale"></output></label>
+          <label>Gobo softness <input type="range" id="rel-gobo-softness" min="0" max="1" step="0.05" value="0.35"> <output class="slider-value" id="rel-gobo-softness-value" for="rel-gobo-softness"></output></label>
+          <label>Gobo image (custom) <input id="rel-gobo-image" placeholder="/path/to/pattern.png"></label>
+          <label>God rays <input type="range" id="rel-rays" min="0" max="2" step="0.05" value="0"> <output class="slider-value" id="rel-rays-value" for="rel-rays"></output></label>
+          <label>God rays falloff <input type="range" id="rel-rays-falloff" min="0.1" max="4" step="0.05" value="1"> <output class="slider-value" id="rel-rays-falloff-value" for="rel-rays-falloff"></output></label>
+          <label>Shadow tint <input type="color" id="rel-shadow-tint" value="#3355aa"></label>
+          <label>Shadow tint strength <input type="range" id="rel-shadow-tint-strength" min="0" max="1" step="0.05" value="0"> <output class="slider-value" id="rel-shadow-tint-strength-value" for="rel-shadow-tint-strength"></output></label>
           <label>Style <select id="rel-style"><option value="anime">Anime</option>
             <option value="realistic">Realistic</option></select></label>
         </div>
@@ -363,9 +388,9 @@
           <label>Mid colour <input type="color" id="rel-mid-color" value="#ffffff"></label>
         </div>
         <div class="row">
-          <label>Output <select id="rel-output-mode">
-            <option value="sequence">Image sequence (relit/frame_*)</option>
-            <option value="video">Video only (relit.&lt;container&gt;)</option>
+          <label>Format <select id="rel-output-mode">
+            <option value="sequence">PNG Sequence</option>
+            <option value="video">Video</option>
           </select></label>
           <button class="primary big" id="rel-render">Render relit clip</button>
           <input id="rel-custom-name" aria-label="Custom preset name" placeholder="Save as custom preset…">
@@ -388,6 +413,8 @@
           <label data-rom="video">Quality (CRF, lower = better)
             <input type="number" id="rel-crf" min="0" max="51" step="1" value="18"></label>
         </div>
+        <details class="format-options"><summary>Format Options… (Render Settings)</summary><div id="rel-format-options" class="sliders"></div></details>
+        <label class="check"><input type="checkbox" id="rel-also-exr"> Also export EXR with all passes</label>
         <p class="hint" id="rel-om-hint"></p>
         <div class="progress" id="rel-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
@@ -434,6 +461,8 @@
           <label>Rim strength <input type="number" id="stage-rim"
             min="0" max="4" step="0.1" value="0.8"></label>
         </div>
+        <details class="format-options"><summary>Stage tools (45)</summary>
+          <div id="stage-tools" class="sliders"></div></details>
         <button class="primary" id="stage-run">Composite preview</button>
         <button id="stage-save">Save composite…</button>
         <button id="stage-reset">Reset placement</button>

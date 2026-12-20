@@ -65,7 +65,7 @@ def _fake_video_job(monkeypatch, tmp_path, encode_ok=True, **run_kwargs):
     monkeypatch.setattr(io_utils, "has_exr", lambda: False)
     encoded = []
 
-    def fake_encode(seq_dir, out_path, fps, container, codec, crf, preset='medium'):
+    def fake_encode(seq_dir, out_path, fps, container, codec, crf, preset='medium', **kwargs):
         # The sequence handed to ffmpeg must really exist on disk.
         assert os.path.exists(os.path.join(seq_dir, "frame_0000.png"))
         assert os.path.exists(os.path.join(seq_dir, "frame_0001.png"))

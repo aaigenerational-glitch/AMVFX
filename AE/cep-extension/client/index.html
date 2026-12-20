@@ -96,6 +96,7 @@
     <button id="impRelight" class="ghost">Import + Build Relight Comp (record-only controls)</button>
     <button id="splitScenes" class="ghost">Split Scenes (one comp per shot)</button>
     <button id="rejoinScenes" class="ghost">Rejoin Scenes (master comp)</button>
+    <button id="zstack" class="ghost">Z-Stack (depth-sliced 3D layers + camera)</button>
     <p class="hint">Split uses the manifest's scene cuts: each
       scene comp holds the pass layers trimmed to that shot.
       Rejoin sequences the scene comps into a master comp.</p>
@@ -132,6 +133,7 @@
           <option value="neon_night">Neon Night</option>
           <option value="moonlight">Moonlight</option>
           <option value="horror_red">Horror Red</option>
+          <option value="anime_window">Anime Window</option>
           <option value="golden_hour">Golden Hour</option>
         </select></div>
       <div><label for="relStyle">Style</label>
@@ -160,6 +162,18 @@
     <div class="row center"><span class="grow">Ambient colour</span>
       <input type="color" id="ambientColor" value="#8899bb"
         aria-label="Ambient colour"></div>
+    <div class="row">
+      <div><label for="goboPattern">Gobo pattern (from key light)</label>
+        <select id="goboPattern"><option value="none">None</option>
+        <option value="blinds">Window blinds</option>
+        <option value="foliage">Foliage</option>
+        <option value="caustics">Caustics</option>
+        <option value="custom">Custom image</option></select></div>
+      <div><label for="shadowTint">Shadow tint</label>
+        <input type="color" id="shadowTint" value="#3355aa"></div>
+    </div>
+    <label for="goboImage">Gobo custom image path</label>
+    <input id="goboImage" placeholder="/path/to/pattern.png">
     <div class="sliders" id="lookSliders"></div>
     <h4>Third-party plugins <span class="pill warn">WIP</span></h4>
     <p class="hint">Detect Optical Flares, Saber, Deep Glow, Magic Bullet

@@ -219,14 +219,24 @@ def profile_verdicts(facts):
                           f"Marigold on {torch_dev}")
             else:
                 device = f"alpha/depth on {onnx_dev}"
+            # VRAM-mode label (reel reference: light 2-4 GB /
+            # full 6-8 GB classes). Estimated class from the
+            # profile's model sizes, NOT a measurement on this
+            # machine -- labelled as such wherever shown.
+            if profile == "lite" or speed in ("ultra", "speed"):
+                vram_mode = "light (~2-4 GB VRAM class, est.)"
+            else:
+                vram_mode = "full (~6-8 GB VRAM class, est.)"
             verdicts.append({
+                "vram_mode": vram_mode,
                 "profile": profile,
                 "speed_profile": speed,
                 "ready": not needs,
                 "status": "ready" if not needs else "needs",
                 "needs": needs,
-                "detail": ("ready -- " + device if not needs
-                           else "needs " + "; ".join(needs)),
+                "detail": (("ready -- " + device if not needs
+                            else "needs " + "; ".join(needs))
+                           + f" [{vram_mode}]"),
                 "device": device,
             })
     return verdicts

@@ -165,7 +165,7 @@ def test_tiff_rounds_not_truncates(tmp_path):
     assert int(raw[0, 0]) == 32768
 
 
-@pytest.mark.parametrize("shape", [(4, 4, 4), (4, 4, 2), (4,),
+@pytest.mark.parametrize("shape", [(4, 4, 2), (4,),
                                    (4, 4, 0), (2, 2, 2, 2)])
 def test_save_image_unsupported_channels_value_error(tmp_path, shape):
     with pytest.raises(ValueError, match="save_image needs"):

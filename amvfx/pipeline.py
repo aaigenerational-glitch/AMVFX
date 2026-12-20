@@ -292,7 +292,8 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                         settings_in_output_name=False,
                         settings_suffix="",
                         temporal_deflicker=0.0,
-                        onnx_provider="auto", onnx_fp16=False):
+                        onnx_provider="auto", onnx_fp16=False,
+                        output_options=None):
     """Everything that decides a job's output, for resume matching.
 
     The manifest used to record only the input's basename, so two
@@ -427,6 +428,12 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
             "video_codec": codec if video else None,
             "video_crf": video_crf if crf_matters else None,
             "export_fps": export_fps,
+            "output_options": (
+                {k: v for k, v in
+                 output_module.validate_options(
+                     output_options).items()
+                 if v != output_module.OPTION_DEFAULTS[k]}
+                or None),
             # Exported-depth flip decides the depth pass bytes;
             # without a depth pass it decides nothing (canonical
             # None, like the other pass-scoped settings).
@@ -1785,7 +1792,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         settings_in_output_name: bool = False,
         temporal_deflicker: float = 0.0,
         onnx_provider: str = "auto",
-        onnx_fp16: bool = False):
+        onnx_fp16: bool = False,
+        output_options=None):
     """Full job: load input, generate passes, export Beeble-style outputs.
 
     start_frame / end_frame trim a video by frame index (end exclusive);
@@ -1846,6 +1854,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Output Module first: exclusive mode + container/codec matrix
     # rejected before any decode/model work (an invalid pair used to
     # burn the whole generate, then fail inside ffmpeg).
+    out_opts = output_module.validate_options(output_options)
     om = output_module.resolve(
         input_path, output_mode=output_mode,
         exr_companion=exr_companion, export_png=export_png,
@@ -1957,7 +1966,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         settings_in_output_name=settings_in_output_name,
         settings_suffix=settings_suffix,
         temporal_deflicker=temporal_deflicker,
-        onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+        onnx_provider=onnx_provider, onnx_fp16=onnx_fp16,
+        output_options=out_opts)
     # Resume/cache: an identical, verified-complete job in the folder
     # is reused instead of re-burning the model generate. Only the
     # overwrite policy can resume (version/fail chose a different
@@ -2284,9 +2294,26 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     # Exactly one sequence in the chosen format. The old
                     # PNG mirror next to JPEG/TIFF was a second exported
                     # sequence; relight now reads jpg/tif directly.
-                    io_utils.save_image(
-                        os.path.join(pdir, f"frame_{i:04d}{seq_ext}"),
-                        d[pname], image_format)
+                    frame_no = i + out_opts["starting_frame"]
+                    dest = os.path.join(
+                        pdir, f"frame_{frame_no:04d}{seq_ext}")
+                    existing = os.path.join(
+                        out_dir, pname,
+                        f"frame_{frame_no:04d}{seq_ext}")
+                    if out_opts["skip_existing"] and \
+                            os.path.isfile(existing) and \
+                            os.path.getsize(existing) > 0:
+                        os.makedirs(pdir, exist_ok=True)
+                        shutil.copy2(existing, dest)
+                    else:
+                        io_utils.save_image(
+                            dest,
+                            output_module.transform_frame(
+                                d[pname], d.get("alpha"), out_opts),
+                            image_format,
+                            quality=out_opts["jpeg_quality"],
+                            depth=out_opts["depth"],
+                            png_compression=out_opts["png_compression"])
                     export_frame_done(
                         f"Exporting {pname} sequence — frame "
                         f"{i + 1}/{len(per_frame)}")
@@ -2308,9 +2335,14 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                             cancel_event,
                             f"exporting {pname} video frames "
                             f"{i + 1}/{len(per_frame)}")
-                        io_utils.save_png(
-                            os.path.join(pdir, f"frame_{i:04d}.png"),
-                            d[pname])
+                        frame_no = i + out_opts["starting_frame"]
+                        io_utils.save_image(
+                            os.path.join(pdir,
+                                         f"frame_{frame_no:04d}.png"),
+                            output_module.transform_frame(
+                                d[pname], d.get("alpha"),
+                                {**out_opts, "channels": "rgb"}),
+                            "png")
                         export_frame_done(
                             f"Exporting {pname} video frames — "
                             f"frame {i + 1}/{len(per_frame)}")
@@ -2321,7 +2353,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     ok = io_utils.encode_video(
                         pdir, os.path.join(staging, out_name),
                         effective_fps, video_container, video_codec,
-                        video_crf, preset=eff["encode_preset"])
+                        video_crf, preset=eff["encode_preset"],
+                        options=out_opts)
                     _check_cancel(cancel_event,
                                   f"encoding {pname} video")
                     if ok:
@@ -2338,7 +2371,11 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                               f"exporting EXR frame "
                               f"{i + 1}/{len(per_frame)}")
                 io_utils.write_multilayer_exr(
-                    os.path.join(exr_dir, f"frame_{i:04d}.exr"), d)
+                    os.path.join(
+                        exr_dir,
+                        f"frame_{i + out_opts['starting_frame']:04d}.exr"),
+                    d, depth=out_opts["exr_depth"],
+                    compression=out_opts["exr_compression"])
                 export_frame_done(
                     f"Exporting EXR — frame {i + 1}/{len(per_frame)}")
             exr_written = True
@@ -2356,13 +2393,15 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 " — previous job in the folder was left untouched")
         expected = []
         if om["mode"] == "sequence":
-            expected += [os.path.join(p, f"frame_{i:04d}{seq_ext}")
-                         for p in produced
-                         for i in range(len(per_frame))]
+            expected += [os.path.join(
+                p, f"frame_{i + out_opts['starting_frame']:04d}{seq_ext}")
+                for p in produced for i in range(len(per_frame))]
         expected += list(video_files)
         if om["mode"] == "exr" or (om["exr_companion"] and exr_written):
-            expected += [os.path.join("exr", f"frame_{i:04d}.exr")
-                         for i in range(len(per_frame))]
+            expected += [os.path.join(
+                "exr",
+                f"frame_{i + out_opts['starting_frame']:04d}.exr")
+                for i in range(len(per_frame))]
         incomplete = [rel for rel in expected
                       if not os.path.isfile(os.path.join(staging, rel))
                       or os.path.getsize(os.path.join(staging, rel)) == 0]
@@ -2530,6 +2569,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     "output_published": True,
                     "previous_job_replaced": bool(previous_job and collision_policy == "overwrite"),
                     "exr_companion": om["exr_companion"],
+                    "output_options": out_opts,
                     "files": output_module.describe(om, produced)
                     + ([contact_sheet.CONTACT_SHEET_FILENAME]
                        if contact_report.get("file") else []),

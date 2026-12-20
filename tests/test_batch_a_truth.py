@@ -392,7 +392,7 @@ def test_video_temp_export_progress_and_cancel(tmp_path, monkeypatch):
     encoded = []
 
     def fake_encode(seq_dir, out_path, fps, container, codec, crf,
-                    preset="medium"):
+                    preset="medium", **kwargs):
         encoded.append(sorted(os.listdir(seq_dir)))
         with open(out_path, "wb") as f:
             f.write(b"movie")
@@ -430,7 +430,7 @@ def test_exr_export_progress_and_cancel(tmp_path, monkeypatch):
     src = _video(tmp_path / "clip.mp4", frames=2)
     written = []
 
-    def fake_exr(path, passes):
+    def fake_exr(path, passes, **kwargs):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(b"exr")

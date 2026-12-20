@@ -116,7 +116,11 @@ def suggest(frames_estimate=1, width=0, height=0, hold_ratio=0.0,
     # a previously-unticked guard off while claiming the
     # suggested profile's reuse. Only a real False opts out;
     # anything else sanitises to the safe default.
-    return {"speed_profile": profile, "reason": reason,
+    vram_mode = ("light (~2-4 GB VRAM class, est.)"
+                 if profile in ("ultra", "speed")
+                 else "full (~6-8 GB VRAM class, est.)")
+    return {"speed_profile": profile, "vram_mode": vram_mode,
+            "reason": reason + f" [{vram_mode}]",
             "keep_blinks": keep_blinks is not False,
             "hold_ratio": hold,
             "effective_frames": round(effective)}

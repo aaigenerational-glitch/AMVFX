@@ -444,7 +444,8 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
 
 
 def composite(character_rgb, alpha, plate, depth=None,
-              shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8):
+              shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8,
+              options=None):
     """Full Character Stage composite preview on the plate. Returns
     {image, shadow, plate_sample}; the plate's sampled light drives
     both the shadow direction and the rim colour/direction."""
@@ -464,7 +465,218 @@ def composite(character_rgb, alpha, plate, depth=None,
     lit = rim_light(char, a, sample["bright_color"],
                     azimuth_deg=sample["azimuth_deg"],
                     strength=rim_strength, adjustments=adjustments)
-    grounded = plate_rgb * (1.0 - shadow[:, :, None])
-    image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
+    opts = validate_stage_options(options)
+    if options:
+        image, shadow = _apply_stage_options(
+            lit, a, plate_rgb, shadow, sample, opts)
+    else:
+        grounded = plate_rgb * (1.0 - shadow[:, :, None])
+        image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
     return {"image": np.clip(image, 0.0, 1.0), "shadow": shadow,
             "plate_sample": sample, "adjustments": adjustments}
+
+
+# --- Stage options (John 2026-12-20, 150-features bundle 3/3) -----
+STAGE_OPTION_DEFAULTS = {
+    "opacity": 1.0, "scale_x": 1.0, "scale_y": 1.0,
+    "rotation_deg": 0.0, "flip_horizontal": 0.0, "feather": 0.0,
+    "erode_alpha": 0.0, "dilate_alpha": 0.0, "outline_width": 0.0,
+    "outline_strength": 0.0, "glow_strength": 0.0,
+    "shadow_offset_x": 0.0, "shadow_offset_y": 0.0,
+    "shadow_blur_extra": 0.0, "shadow_color_mix": 0.0,
+    "contact_radius": 0.0, "reflection_opacity": 0.0,
+    "reflection_blur": 0.0, "reflection_offset": 0.0,
+    "color_match": 0.0, "temperature_match": 0.0,
+    "brightness_match": 0.0, "contrast_match": 0.0,
+    "saturation_match": 0.0, "fog_strength": 0.0,
+    "depth_blur": 0.0, "rim_width": 0.0, "rim_color_mix": 0.0,
+    "light_wrap": 0.0, "ambient_occlusion": 0.0,
+    "ground_darkening": 0.0, "backdrop_blur": 0.0,
+    "backdrop_dim": 0.0, "backdrop_saturation": 1.0,
+    "character_saturation": 1.0, "character_brightness": 0.0,
+    "character_contrast": 1.0, "character_temperature": 0.0,
+    "character_sharpen": 0.0, "character_blur": 0.0,
+    "grain_match": 0.0, "vignette": 0.0, "blend_screen": 0.0,
+    "blend_multiply": 0.0, "blend_overlay": 0.0,
+}
+
+
+def validate_stage_options(options):
+    opts = dict(STAGE_OPTION_DEFAULTS)
+    if options is None:
+        return opts
+    if not isinstance(options, dict):
+        raise ValueError("stage options must be an object")
+    unknown = set(options) - set(STAGE_OPTION_DEFAULTS)
+    if unknown:
+        raise ValueError(f"unknown stage option(s) {sorted(unknown)}")
+    for k, v in options.items():
+        if isinstance(v, bool):
+            v = 1.0 if v else 0.0
+        opts[k] = float(_finite(v, k, -10, 10))
+    return opts
+
+
+def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
+    import cv2
+    h, w = a.shape
+    if o["flip_horizontal"] >= 0.5:
+        char, a = char[:, ::-1].copy(), a[:, ::-1].copy()
+    if o["rotation_deg"] or o["scale_x"] != 1 or o["scale_y"] != 1:
+        m = cv2.getRotationMatrix2D((w / 2, h / 2),
+                                    o["rotation_deg"], 1.0)
+        m[0, 0] *= o["scale_x"]; m[0, 1] *= o["scale_x"]
+        m[1, 0] *= o["scale_y"]; m[1, 1] *= o["scale_y"]
+        char = cv2.warpAffine(char, m, (w, h))
+        a = cv2.warpAffine(a, m, (w, h))
+    if o["erode_alpha"] > 0:
+        a = cv2.erode(a, np.ones((3, 3), np.uint8),
+                      iterations=max(1, int(o["erode_alpha"])))
+    if o["dilate_alpha"] > 0:
+        a = cv2.dilate(a, np.ones((3, 3), np.uint8),
+                       iterations=max(1, int(o["dilate_alpha"])))
+    if o["feather"] > 0:
+        k = max(1, int(o["feather"])) * 2 + 1
+        a = cv2.GaussianBlur(a, (k, k), 0)
+    # character colour
+    lum = char.mean(axis=2, keepdims=True)
+    char = lum + (char - lum) * o["character_saturation"]
+    char = (char - 0.5) * o["character_contrast"] + 0.5 \
+        + o["character_brightness"]
+    if o["character_temperature"]:
+        char = char * np.array(
+            [1 + 0.2 * o["character_temperature"], 1.0,
+             1 - 0.2 * o["character_temperature"]], np.float32)
+    if o["character_sharpen"]:
+        char = char + (char - cv2.GaussianBlur(char, (3, 3), 0)) \
+            * o["character_sharpen"]
+    if o["character_blur"]:
+        char = char * (1 - o["character_blur"]) + \
+            cv2.GaussianBlur(char, (7, 7), 0) * o["character_blur"]
+    # plate matching
+    plate_mean = plate_rgb.reshape(-1, 3).mean(axis=0)
+    char_mean = char.reshape(-1, 3).mean(axis=0)
+    if o["color_match"]:
+        char = char + (plate_mean - char_mean) * o["color_match"] * 0.5
+    if o["temperature_match"]:
+        char = char * (1 + (plate_mean - char_mean)
+                       * o["temperature_match"] * 0.5)
+    if o["brightness_match"]:
+        char = char + (plate_mean.mean() - char_mean.mean()) \
+            * o["brightness_match"]
+    if o["contrast_match"]:
+        char = (char - 0.5) * (1 + o["contrast_match"] * 0.5) + 0.5
+    if o["saturation_match"]:
+        lum = char.mean(axis=2, keepdims=True)
+        char = lum + (char - lum) * (1 + o["saturation_match"] * 0.5)
+    char = np.clip(char, 0, 1)
+    # backdrop
+    plate = plate_rgb
+    if o["backdrop_blur"]:
+        plate = plate * (1 - o["backdrop_blur"]) + \
+            cv2.GaussianBlur(plate, (15, 15), 0) * o["backdrop_blur"]
+    if o["backdrop_dim"]:
+        plate = plate * (1 - 0.6 * o["backdrop_dim"])
+    if o["backdrop_saturation"] != 1:
+        lum = plate.mean(axis=2, keepdims=True)
+        plate = lum + (plate - lum) * o["backdrop_saturation"]
+    if o["fog_strength"]:
+        fog = np.array(sample.get("bright_color", (0.7, 0.75, 0.85)),
+                       np.float32)
+        plate = plate * (1 - o["fog_strength"] * 0.5) \
+            + fog * o["fog_strength"] * 0.5
+    if o["ground_darkening"]:
+        grad = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+        plate = plate * (1 - grad * o["ground_darkening"] * 0.6)
+    # shadow shaping
+    if o["shadow_offset_x"] or o["shadow_offset_y"]:
+        shadow = _shift(shadow, int(round(o["shadow_offset_y"])),
+                        int(round(o["shadow_offset_x"])))
+    if o["shadow_blur_extra"] > 0:
+        k = max(1, int(o["shadow_blur_extra"])) * 2 + 1
+        shadow = cv2.GaussianBlur(shadow, (k, k), 0)
+    if o["contact_radius"] > 0:
+        contact = cv2.GaussianBlur(
+            a, (max(1, int(o["contact_radius"])) * 2 + 1,) * 2, 0)
+        shadow = np.clip(shadow + contact * 0.3, 0, 1)
+    if o["ambient_occlusion"]:
+        ao = cv2.GaussianBlur(a, (21, 21), 0)
+        shadow = np.clip(shadow + ao * o["ambient_occlusion"] * 0.4,
+                         0, 1)
+    grounded = plate * (1.0 - shadow[:, :, None])
+    if o["shadow_color_mix"]:
+        tint = np.array(sample.get("bright_color", (0.3, 0.35, 0.6)),
+                        np.float32)
+        grounded = grounded * (1 - shadow[:, :, None]
+                               * o["shadow_color_mix"] * 0.5) \
+            + tint * shadow[:, :, None] * o["shadow_color_mix"] * 0.2
+    # reflection under the character
+    if o["reflection_opacity"]:
+        # Anchor the reflection at the character's feet (alpha
+        # bbox bottom), not the frame bottom.
+        rows = np.where(a.max(axis=1) > 0.5)[0]
+        bottom = int(rows.max()) if len(rows) else h - 1
+        anchor = 2 * bottom - h + 1
+        refl = np.stack([_shift(char[::-1][..., c], anchor, 0)
+                         for c in range(3)], axis=2)
+        refl_a = _shift(a[::-1].copy(), anchor, 0)
+        off = int(round(o["reflection_offset"]))
+        if off:
+            refl = np.stack([_shift(refl[..., c], off, 0)
+                             for c in range(3)], axis=2)
+            refl_a = _shift(refl_a, off, 0)
+        if o["reflection_blur"]:
+            refl = cv2.GaussianBlur(refl, (9, 9), 0)
+        mix = refl_a * o["reflection_opacity"] * (1 - a)
+        grounded = grounded * (1 - mix[..., None]) \
+            + refl * mix[..., None]
+    # rim width / colour, light wrap, outline, glow
+    if o["rim_width"] or o["rim_color_mix"] or o["light_wrap"]:
+        edge = np.clip(a - cv2.GaussianBlur(
+            a, (max(1, int(o["rim_width"]) + 1) * 2 + 1,) * 2, 0),
+            0, 1) * 2
+        tint = np.array(sample.get("bright_color", (1, 1, 1)),
+                        np.float32)
+        strength = max(o["rim_color_mix"], o["light_wrap"], 0.3)
+        char = np.clip(char + edge[..., None] * tint * strength, 0, 1)
+    alpha_eff = np.clip(a * o["opacity"], 0, 1)
+    image = char * alpha_eff[:, :, None] \
+        + grounded * (1.0 - alpha_eff[:, :, None])
+    if o["outline_strength"]:
+        edge = np.clip(cv2.dilate(
+            a, np.ones((3, 3), np.uint8),
+            iterations=max(1, int(o["outline_width"]) or 1)) - a, 0, 1)
+        image = image * (1 - edge[..., None] * o["outline_strength"])
+    if o["glow_strength"]:
+        glow = cv2.GaussianBlur(alpha_eff, (15, 15), 0)
+        image = np.clip(image + glow[..., None]
+                        * o["glow_strength"] * 0.4, 0, 1)
+    if o["depth_blur"]:
+        image = image * (1 - o["depth_blur"] * 0.5) + \
+            cv2.GaussianBlur(image, (9, 9), 0) * o["depth_blur"] * 0.5
+    # blend modes (mix amounts)
+    if o["blend_screen"]:
+        screen = 1 - (1 - image) * (1 - char)
+        image = image * (1 - o["blend_screen"] * alpha_eff[..., None]) \
+            + screen * o["blend_screen"] * alpha_eff[..., None]
+    if o["blend_multiply"]:
+        mult = image * char
+        image = image * (1 - o["blend_multiply"] * alpha_eff[..., None]) \
+            + mult * o["blend_multiply"] * alpha_eff[..., None]
+    if o["blend_overlay"]:
+        overlay = np.where(image < 0.5, 2 * image * char,
+                           1 - 2 * (1 - image) * (1 - char))
+        image = image * (1 - o["blend_overlay"] * alpha_eff[..., None]) \
+            + overlay * o["blend_overlay"] * alpha_eff[..., None]
+    if o["grain_match"]:
+        rng = np.random.default_rng(11)
+        image = image + rng.normal(
+            0, 0.04 * o["grain_match"], (h, w)).astype(np.float32)[
+                ..., None]
+    if o["vignette"]:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        d = np.sqrt(((xx / max(w - 1, 1) - 0.5) * 2) ** 2
+                    + ((yy / max(h - 1, 1) - 0.5) * 2) ** 2)
+        image = image * (1 - np.clip(d - 0.7, 0, 1)[..., None]
+                         * o["vignette"] * 0.7)
+    return np.clip(image, 0, 1), shadow

@@ -109,7 +109,7 @@ from bpy.types import Operator, Panel, PropertyGroup
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 240, 1),
+    "version": (0, 248, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -5419,7 +5419,7 @@ class AMVFX_OT_ground_plane(Operator):
 
 class AMVFX_OT_depth_layers(Operator):
     bl_idname = "amvfx.add_depth_layers"
-    bl_label = "Add Depth-Layer Stage"
+    bl_label = "Add Z-Stack (Depth-Layer Stage)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):

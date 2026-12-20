@@ -7,6 +7,88 @@ import sys
 from .pipeline import ALL_PASSES, run
 
 
+def zstack_main(argv):
+    """python -m amvfx zstack JOB_DIR [--layers 6] [--out DIR]
+    — depth-sliced RGBA layer sequences + zstack.json for AE/
+    Blender 3D stacking (Z-Stack)."""
+    import argparse as _ap
+    import json as _json
+    from . import zstack
+    ap = _ap.ArgumentParser(
+        prog="amvfx zstack",
+        description="Slice a job's plate into depth bands "
+                    "(layer_00 nearest) as RGBA PNG sequences "
+                    "for 3D stacking/parallax in AE or Blender.")
+    ap.add_argument("job_dir")
+    ap.add_argument("-o", "--out", default="")
+    ap.add_argument("--layers", type=int, default=6)
+    ap.add_argument("--feather", type=float, default=0.08)
+    ap.add_argument("--z-spacing", type=float, default=120.0,
+                    help="AE z units between bands")
+    args = ap.parse_args(argv)
+    try:
+        manifest = zstack.zstack_job(
+            args.job_dir, out_dir=args.out or None,
+            layers=args.layers, feather=args.feather,
+            z_spacing=args.z_spacing)
+    except (ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(_json.dumps(manifest))
+    return 0
+
+
+def plate_main(argv):
+    """python -m amvfx plate JOB_DIR [-o DIR] [--premultiplied]
+    [--no-decontaminate] — staging-ready character plate."""
+    import argparse as _ap
+    import json as _json
+    from . import character_plate
+    ap = _ap.ArgumentParser(
+        prog="amvfx plate",
+        description="Export an alpha-isolated RGBA character "
+                    "plate + passes bundle for Character Stage.")
+    ap.add_argument("job_dir")
+    ap.add_argument("-o", "--out", default="")
+    ap.add_argument("--premultiplied", action="store_true")
+    ap.add_argument("--no-decontaminate", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        manifest = character_plate.export_character_plate(
+            args.job_dir, out_dir=args.out or None,
+            decontaminate_edges=not args.no_decontaminate,
+            premultiplied=args.premultiplied)
+    except (ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(_json.dumps(manifest))
+    return 0
+
+
+def pass_tool_main(argv):
+    """python -m amvfx pass-tool JOB PASS OP [-o DIR]"""
+    import argparse as _ap
+    import json as _json
+    from . import pass_tools
+    ap = _ap.ArgumentParser(prog="amvfx pass-tool",
+        description="Apply one of 45 pass tools to a pass sequence.")
+    ap.add_argument("job_dir"); ap.add_argument("pass_name")
+    ap.add_argument("op", nargs="?", default="")
+    ap.add_argument("-o", "--out", default="")
+    ap.add_argument("--list", action="store_true")
+    args = ap.parse_args(argv)
+    if args.list or not args.op:
+        print(_json.dumps(pass_tools.list_ops(), indent=1))
+        return 0
+    try:
+        print(_json.dumps(pass_tools.apply_to_job(
+            args.job_dir, args.pass_name, args.op,
+            out_dir=args.out or None)))
+    except (ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr); return 2
+    return 0
+
+
 def relight_main(argv):
     """python -m amvfx relight JOB_DIR [--preset sunset]
     [--settings relight_settings.json] [--set key.intensity=2.2 ...]
@@ -234,6 +316,8 @@ def stage_main(argv):
                     help="depth pass image (near = bright) for a "
                          "depth-aware shadow")
     ap.add_argument("--shadow-opacity", type=float, default=0.55)
+    ap.add_argument("--stage-options", default="",
+                    help="JSON object of stage tool options")
     ap.add_argument("--shadow-softness", type=float, default=6)
     ap.add_argument("--rim-strength", type=float, default=0.8)
     ap.add_argument("--look", default="",
@@ -357,6 +441,8 @@ def _stage_one_arrays(args, char, alpha, plate, depth):
     result = character_stage.composite(
         char, alpha, plate, depth=depth,
         shadow_opacity=args.shadow_opacity,
+        options=(json.loads(args.stage_options)
+                 if getattr(args, "stage_options", "") else None),
         shadow_softness=args.shadow_softness,
         rim_strength=args.rim_strength)
     image = result["image"]
@@ -1250,6 +1336,12 @@ def main(argv=None):
         return 0
     if argv and argv[0] == "relight":
         return relight_main(argv[1:])
+    if argv and argv[0] == "pass-tool":
+        return pass_tool_main(argv[1:])
+    if argv and argv[0] == "plate":
+        return plate_main(argv[1:])
+    if argv and argv[0] == "zstack":
+        return zstack_main(argv[1:])
     if argv and argv[0] == "stage":
         return stage_main(argv[1:])
     if argv and argv[0] == "look":

@@ -1,5 +1,135 @@
 # AMVFX Changelog
 
+## v0.248.0 — 45 stage tools (150-features bundle 3/3)
+
+- Character Stage composite options (45): opacity, scale X/Y,
+  rotation, flip, feather/erode/dilate alpha, outline, glow,
+  shadow offset/blur/colour, contact radius, reflection
+  opacity/blur/offset, colour/temperature/brightness/contrast/
+  saturation plate matching, fog, depth blur, rim width/colour,
+  light wrap, ambient occlusion, ground darkening, backdrop
+  blur/dim/saturation, character colour/sharpen/blur, grain
+  match, vignette, screen/multiply/overlay blend mixes.
+  Desktop Stage tools panel, /api/stage stage_options, CLI
+  --stage-options JSON. Unknown options refused.
+
+## v0.247.0 — 45 pass tools (150-features bundle 2/3)
+
+- amvfx/pass_tools.py: 45 operations on pass sequences (invert,
+  levels, gamma, blur/sharpen/denoise, edge/emboss, threshold,
+  posterize, dilate/erode/open/close, median/bilateral, CLAHE,
+  equalize, normalize, flips/rotates/transpose, crop/pad/resize,
+  grayscale/sepia/hue/saturation/brightness/contrast/temperature,
+  vignette/grain/pixelate/solarize, channel swap/isolate,
+  alpha-from-luma). Originals never overwritten; output folder
+  + pass_tool.json provenance. Desktop picker, /api/pass-tool,
+  CLI `python -m amvfx pass-tool JOB PASS OP [--list]`.
+
+## v0.246.0 — 63 relight tools (150-features bundle 1/3)
+
+- 35 new post-chain settings in the relight engine (saturation,
+  vibrance, temperature/tint, highlights/shadows/whites/blacks,
+  gamma/lift/gain, hue shift, split toning, vignette, grain,
+  sharpen/blur, chromatic aberration, halation, diffusion,
+  depth blur + focal depth, light wrap, edge glow, outline,
+  posterize, duotone, sepia, bleach bypass, clarity, dehaze,
+  teal-orange, cross process) — neutral defaults render
+  byte-identical, all clamped/recorded like other settings.
+- 28 engine controls that had no desktop UI now have sliders
+  (fill/rim/back lights, key distance/radius/wrap, ambient,
+  exposure, cel softness, normal/diffuse/roughness/metallic/AO,
+  rim, depth levels, fog, line-art, glow threshold), all
+  live-preview wired in the MBL tools grid.
+
+## v0.245.0 — Magic-Bullet-Looks-style Relight layout
+
+- Relight section redesigned (inspiration only, AMVFX identity):
+  Looks browser left (preset previews on your clip), large
+  centre preview with RGB histogram scope, Tools grid right,
+  bottom tool chain Subject > Light > Matte > Lens > Camera >
+  Post filtering the tools. Every existing control keeps its
+  id/behaviour; themes, reduced motion and forced-colors
+  honoured; collapses to one column on narrow windows.
+
+## v0.244.0 — AE Output Module encoding (John 2026-12-20)
+
+- One Format dropdown (PNG Sequence / Video / OpenEXR) in
+  Generate + Relight; still/image-model input forces PNG
+  Sequence with the reason shown and Video disabled.
+- Format Options panel (AE Render Settings style): Channels
+  RGB/Alpha/RGB+Alpha, Depth 8/16, Premultiplied/Straight,
+  Resize W/H/% + lock aspect, Crop, JPEG quality, PNG
+  compression, CBR/VBR/CRF + target/max bitrate, keyframe
+  distance, codec profile/level, hardware encoding
+  (NVENC/QSV/VideoToolbox/VAAPI/AMF/auto with honest fallback,
+  explicit-unavailable refused), ProRes profile, starting
+  frame #, skip existing frames, EXR depth/compression.
+  Backend honours every control (output_module.validate_options
+  + transform_frame, io_utils encode/save/EXR); fingerprint +
+  manifest record them.
+- Bottom checkbox in both sections: "Also export EXR with all
+  passes" (Relight EXR carries relit + source + all passes).
+
+## v0.243.0 — alpha bypass + character plate
+
+- Relight whole scene: alpha_bypass setting (desktop toggle,
+  CLI/API --set alpha_bypass=true) relights character AND
+  background, ignoring alpha isolation; explicit
+  composite_alpha still wins.
+- Character plate export (amvfx/character_plate.py, CLI
+  `python -m amvfx plate`, desktop button, /api/character-plate):
+  alpha-isolated RGBA sequence with edge decontamination
+  (straight or premultiplied) + passes bundle + plate.json;
+  the folder is job-shaped so Stage/Relight/AE read it directly.
+
+## v0.242.0 — preset-click fix + live preview speed (John 2026-12-20)
+
+- Preset bug root cause: every preset render overwrites the same
+  first-frame path and the renderer re-assigned the identical
+  image URL, so the browser kept showing the first preset
+  (Sunset through Golden Hour/Horror Red). Result URL is now
+  cache-busted, status names the preset, and clicking a preset
+  moves the sliders/light handle to that preset.
+- Live preview: decoded passes are cached (mtime/size signature)
+  and downscaled — 480px while dragging the key, 720px on
+  release — instead of re-decoding and shading full-res per
+  move. Synthetic 1080p all-passes job: ~13,000 ms/move before,
+  ~470 ms cached at 560px after (noise passes, this VM).
+  Debounce 120 ms -> 20 ms with in-flight coalescing kept.
+
+## v0.241.0 — gobo shadows, god rays, shadow tint, Anime Window, Z-Stack
+
+Clean-room response to the zlunyiko "Volumetric Relight" reel
+(John, 2026-12-20; marketing preview, no independent benchmarks).
+
+- Gobo shadows in the relight engine: procedural window
+  blinds / foliage / caustics or a custom image, projected from
+  the key light (dragging/keyframing the light moves/shears the
+  pattern), with strength/angle/scale/softness. Desktop, CEP
+  and ScriptUI controls + CLI --set; unreadable custom image is
+  named in derived notes, never silently dropped.
+- God rays: depth-aware volumetric shafts from the key light
+  (near subject occludes, far background shows them), streaked
+  through the gobo when one is on; strength/falloff controls
+  on the same surfaces.
+- Shadow tint: colour cast into cast/gobo shadow instead of
+  neutral darkening, with strength control.
+- Anime Window preset (blinds gobo + rays + cool shadow tint);
+  preset previews still render on the user's own clip.
+- Z-Stack: `python -m amvfx zstack JOB --layers 6` slices the
+  plate into depth bands (soft edges, alpha-aware) as RGBA PNG
+  sequences + zstack.json; CEP/ScriptUI button exports and
+  builds an AE comp of 3D layers at band Z + camera. Blender's
+  depth-layer stage relabelled Z-Stack (same band semantics).
+- VRAM-mode labels (light ~2-4 GB / full ~6-8 GB class,
+  estimated, not measured) in System Check verdicts and
+  Suggest Settings.
+- Research addendum (docs/RESEARCH_2026-12-19.md): RAFT
+  BSD-3-Clause verified (anti-flicker candidate, not wired),
+  DA3/Lotus licence traps re-verified, Cycles-via-Blender
+  headless route assessed WIP - experimental, may not work yet
+  (no Blender/GPU on the build VM; not shipped as a button).
+
 ## v0.240.1 — model discovery: Distill-Any-Depth, LoFT, SAM 3.1, ViGeo 1.1
 
 - Four verified catalog candidates (none wired without a

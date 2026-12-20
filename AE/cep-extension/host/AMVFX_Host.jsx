@@ -1318,6 +1318,70 @@ function amvfxImportFolderJson(json) {
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Import passes failed"); }
 }
+
+/* Z-Stack comp: import the engine's depth-sliced RGBA layer
+ * sequences (zstack/layer_NN, 00 nearest) as 3D layers at the
+ * manifest ae_z positions + a camera, so camera moves parallax
+ * and AE lights can sit between bands. Engine export first
+ * (python -m amvfx zstack JOB); missing export names the fix. */
+function amvfxBuildZStackJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        var meta = amvfxReadJsonFile(arg.jobDir + "/zstack",
+                                     "zstack.json");
+        if (!meta || meta.kind !== "amvfx-zstack" ||
+                !(meta.bands && meta.bands.length))
+            return "ERROR:No Z-Stack export in " + arg.jobDir +
+                "/zstack -- run the panel's Z-Stack export (or " +
+                "python -m amvfx zstack) first. Nothing created.";
+        app.beginUndoGroup("AMVFX: Z-Stack comp");
+        try {
+            var items = [], i, band, dir, files;
+            for (i = 0; i < meta.bands.length; i++) {
+                band = meta.bands[i];
+                dir = new Folder(arg.jobDir + "/zstack/" +
+                                 band.folder);
+                files = dir.exists ? amvfxSortedPngs(dir) : [];
+                if (!files.length)
+                    throw new Error("Z-Stack band " + band.folder +
+                                    " has no frames");
+                var item = amvfxImportFile(
+                    files[0], files.length > 1,
+                    "AMVFX_ZStack_" + band.folder, null);
+                if (meta.fps > 0 && item.mainSource) {
+                    try { item.mainSource.conformFrameRate =
+                              meta.fps; } catch (e2) {}
+                }
+                items.push(item);
+            }
+            var w = items[0].width, h = items[0].height;
+            var dur = Math.max(meta.frames || 1, 1) /
+                      (meta.fps > 0 ? meta.fps : 24);
+            var comp = app.project.items.addComp(
+                amvfxCompNameFromJob(arg.jobDir) + "_ZStack",
+                w, h, 1, dur, meta.fps > 0 ? meta.fps : 24);
+            /* Farthest first so nearest ends on top. */
+            for (i = items.length - 1; i >= 0; i--) {
+                var layer = comp.layers.add(items[i]);
+                layer.threeDLayer = true;
+                layer.property("Position").setValue(
+                    [w / 2, h / 2, meta.bands[i].ae_z || 0]);
+                layer.name = "ZStack_" + meta.bands[i].folder +
+                    (i === 0 ? " (nearest)" : "");
+            }
+            var cam = comp.layers.addCamera("AMVFX Camera",
+                                            [w / 2, h / 2]);
+            cam.property("Position").setValue(
+                [w / 2, h / 2, -Math.max(w, h) * 1.2]);
+            comp.openInViewer();
+            app.endUndoGroup();
+            return "OK:Z-Stack comp " + comp.name + " built: " +
+                items.length + " depth bands as 3D layers + camera" +
+                " (move the camera for parallax; lights between" +
+                " bands relight that depth slice)";
+        } catch (e) { app.endUndoGroup(); throw e; }
+    } catch (e) { return amvfxErr(e, "Z-Stack comp failed"); }
+}
 function amvfxSplitScenesJson(json) {
     try {
         var arg = amvfxParse(json);
