@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>AMVFX</title>
-<link rel="icon" href="favicon.ico" sizes="any">
-<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/svg+xml" sizes="any" href="../assets/icon-small.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0b0b14">
 <link rel="stylesheet" href="styles.css">
@@ -16,26 +16,52 @@
       <img class="brand-mark" src="../assets/icon.svg" alt="AMVFX">
       <div><div class="brand-name">AMVFX</div>
       <div class="brand-sub" id="version">v…</div></div>
+      <button type="button" id="palette-open" class="palette-open"
+        aria-haspopup="dialog"
+        title="Command palette — jump to a tab, tool, effect, preset or action (Ctrl+K)">⌕<span>Ctrl K</span></button>
     </div>
-    <nav id="nav-items">
-      <button data-section="home" class="active"><span>◆</span>Home</button>
-      <button data-section="generate"><span>✦</span>Generate Passes</button>
-      <button data-section="relight"><span>☀</span>Anime Relight</button>
-      <button data-section="stage"><span>◐</span>Stage &amp; Looks</button>
-      <button data-section="presets"><span>▦</span>Presets</button>
-      <button data-section="models"><span>⬇</span>Models</button>
-      <button data-section="extensions"><span>⧉</span>Extensions</button>
-      <button data-section="updates"><span>↻</span>Updates</button>
-      <button data-section="latest"><span>★</span>Latest Update</button>
-      <button data-section="archive"><span>☰</span>Update Archive</button>
-      <button data-section="settings"><span>⚙</span>Customize</button>
+    <nav id="nav-items" aria-label="Sections">
+      <button data-section="home" class="active" aria-current="page"><span aria-hidden="true">◆</span>Home</button>
+      <button data-section="generate"><span aria-hidden="true">✦</span>Generate Passes</button>
+      <button data-section="relight"><span aria-hidden="true">☀</span>Anime Relight</button>
+      <button data-section="stage"><span aria-hidden="true">◐</span>Stage &amp; Looks</button>
+      <button data-section="color"><span aria-hidden="true">◑</span>Color Correction</button>
+      <button data-section="presets"><span aria-hidden="true">▦</span>Presets</button>
+      <button data-section="models"><span aria-hidden="true">⬇</span>Models</button>
+      <button data-section="extensions"><span aria-hidden="true">⧉</span>Extensions</button>
+      <button data-section="updates"><span aria-hidden="true">↻</span>Updates</button>
+      <button data-section="latest"><span aria-hidden="true">★</span>Latest Update</button>
+      <button data-section="archive"><span aria-hidden="true">☰</span>Update Archive</button>
+      <button data-section="settings"><span aria-hidden="true">⚙</span>Customize</button>
     </nav>
-    <div class="nav-foot">Passes · Relight · AE / Blender / Resolve</div>
+    <div class="nav-foot">Passes · Relight · AE / Blender / Resolve
+      <button type="button" id="shortcuts-open"
+        aria-haspopup="dialog">Keyboard shortcuts (?)</button>
+    </div>
   </aside>
 
   <main id="content">
+    <div id="engine-banner" class="engine-banner" role="alert" hidden>
+      <div class="engine-banner-main">
+        <b>AMVFX engine offline</b>
+        <span id="engine-banner-text">The local engine is not
+          responding.</span>
+        <span class="engine-banner-guide">Your settings, presets,
+          models and Color Correction draft are kept on this
+          machine. Retry first; if it stays offline, restart AMVFX
+          (a running job will stop) and copy the diagnostics if it
+          keeps happening.</span>
+      </div>
+      <div class="engine-banner-actions">
+        <button type="button" id="engine-retry" class="primary">Retry connection</button>
+        <button type="button" id="engine-restart">Restart AMVFX</button>
+        <button type="button" id="engine-copy-diagnostics">Copy diagnostics</button>
+        <button type="button" id="engine-banner-dismiss"
+          aria-label="Dismiss engine offline banner">Dismiss</button>
+      </div>
+    </div>
     <!-- HOME -->
-    <section id="section-home" class="section active">
+    <section id="section-home" class="section active" aria-label="Home">
       <div class="hero">
         <canvas id="hero-canvas"></canvas>
         <img id="hero-media" alt="" hidden>
@@ -92,20 +118,104 @@
           <div class="hero-actions">
             <button class="primary" data-goto="generate">Generate passes</button>
             <button data-goto="relight">Anime Relight</button>
+            <button data-goto="color">Color Correction</button>
+            <button data-goto="stage">Stage &amp; Looks</button>
           </div>
         </div>
       </div>
-      <div class="cards">
-        <div class="card"><h3>✦ Pass generator</h3><p>Beeble-style VFX passes from any clip or image, local and open-source.</p></div>
-        <div class="card"><h3>☀ All-passes relight</h3><p>Point / spot / rim lights, cel bands, GGX specular, cast shadows, glow.</p></div>
-        <div class="card"><h3>▦ Presets on your clip</h3><p>Every preset thumbnail is rendered on your own footage first.</p></div>
-        <div class="card"><h3>⧉ Host extensions</h3><p>After Effects, Blender, DaVinci Resolve, Fusion/Nuke EXR.</p></div>
+      <div id="home-first-run" class="home-first-run" hidden>
+        <h3>First run — three steps to a relit scene</h3>
+        <ol>
+          <li><button data-goto="models">Install the lite models</button>
+            <span>CPU-friendly alpha + depth to start.</span></li>
+          <li><button data-goto="generate">Generate passes</button>
+            <span>Pick a clip or image; passes land in a job folder.</span></li>
+          <li><button data-goto="relight">Relight it</button>
+            <span>Then grade the chain in
+            <button data-goto="color">Color Correction</button>.</span></li>
+        </ol>
       </div>
-      <p class="hint" id="home-status"></p>
+      <div class="home-grid">
+        <section class="panel home-panel" aria-labelledby="home-recent-title">
+          <div class="home-panel-head"><h3 id="home-recent-title">Recent jobs</h3>
+            <button data-goto="generate">New job</button></div>
+          <div id="home-recent"><p class="hint">Loading recent jobs…</p></div>
+        </section>
+        <section class="panel home-panel" aria-labelledby="home-system-title">
+          <div class="home-panel-head"><h3 id="home-system-title">System status</h3>
+            <button data-goto="updates">Updates</button></div>
+          <div id="home-system" class="home-system">
+            <p class="hint">Checking engine, models and FFmpeg…</p></div>
+        </section>
+      </div>
+      <div class="home-grid home-workspace-grid">
+        <section class="panel home-panel project-panel" id="project-panel"
+          aria-labelledby="project-title">
+          <div class="home-panel-head"><h3 id="project-title">Project</h3>
+            <span class="hint">.amvfxproj</span></div>
+          <p class="hint">Save the whole workspace — jobs, Generate
+            fields, Relight settings, Color Correction stack,
+            timeline, settings and queued renders — to one
+            <b>.amvfxproj</b> file, or open one to restore it.
+            Opening never starts a render: queued renders come
+            back paused. You can also drop a .amvfxproj file here.</p>
+          <div class="row project-row">
+            <input id="project-name" placeholder="Project name…"
+              aria-label="Project name">
+            <button type="button" class="primary" id="project-save">Save project</button>
+            <button type="button" id="project-open">Open project…</button>
+            <input type="file" id="project-file"
+              accept=".amvfxproj,application/json" hidden
+              aria-label="Choose a .amvfxproj project file">
+          </div>
+          <div class="recent-projects">
+            <div class="home-panel-head"><h4>Recent projects</h4>
+              <button type="button" id="recent-projects-clear"
+                disabled>Clear recents</button></div>
+            <div id="recent-projects-list" role="list"
+              aria-label="Recent projects">
+              <p class="hint">No recent projects yet — saving or
+                opening a project pins it here for one-click
+                reopen (queued renders still come back paused).</p>
+            </div>
+          </div>
+          <p class="hint" id="project-status" role="status"
+            aria-live="polite"></p>
+        </section>
+        <section class="panel home-panel render-queue-panel"
+          id="render-queue-panel" aria-labelledby="rq-title">
+          <div class="home-panel-head"><h3 id="rq-title">Render queue</h3>
+            <span class="hint" id="rq-count"></span></div>
+          <p class="hint">Queue Relight, Color Correction and
+            timeline renders with <b>Queue render</b> beside each
+            Render button. They run one at a time, in order, from
+            the settings snapshot you queued — keep working while
+            they render.</p>
+          <div class="row rq-controls">
+            <button type="button" id="rq-pause">Pause queue</button>
+            <button type="button" id="rq-clear-history">Clear history</button>
+            <button type="button" id="rq-refresh">Refresh</button>
+          </div>
+          <div id="rq-items" class="rq-items" role="list"
+            aria-label="Queued and running renders"></div>
+          <h4 class="rq-history-title">History</h4>
+          <div id="rq-history" class="rq-items rq-history" role="list"
+            aria-label="Finished renders"></div>
+          <p class="hint" id="rq-status" role="status"
+            aria-live="polite"></p>
+        </section>
+      </div>
+      <div class="cards">
+        <button class="card home-card" data-goto="generate"><h3>✦ Pass generator</h3><p>Beeble-style VFX passes from any clip or image, local and open-source.</p></button>
+        <button class="card home-card" data-goto="relight"><h3>☀ All-passes relight</h3><p>Point / spot / rim lights, cel bands, GGX specular, cast shadows, glow.</p></button>
+        <button class="card home-card" data-goto="color"><h3>◑ Color Correction</h3><p>62 compound effects as a layer chain — looks, scopes, before/after, render/export.</p></button>
+        <button class="card home-card" data-goto="stage"><h3>◐ Stage &amp; Looks</h3><p>Composite the character on a plate, then finish with a look.</p></button>
+      </div>
+      <p class="hint" id="home-status" role="status"></p>
     </section>
 
     <!-- GENERATE -->
-    <section id="section-generate" class="section">
+    <section id="section-generate" class="section" aria-label="Generate Passes">
       <h2>Generate Passes</h2>
       <div class="panel">
         <label for="gen-input">Clip or image</label>
@@ -120,11 +230,18 @@
             <div class="player-empty" id="gen-empty">Pick a clip to preview it here</div>
           </div>
           <input type="range" class="playhead" id="gen-seek" min="0" max="1000" value="0" aria-label="Seek">
+          <div class="audio-wave" id="gen-audio-wave" hidden>
+            <canvas id="gen-waveform" width="960" height="48" role="img"
+              aria-label="Audio waveform — click to seek"></canvas>
+            <span class="audio-wave-note hint" id="gen-waveform-note" role="status"></span>
+          </div>
           <div class="player-controls">
             <button id="gen-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
-            <button id="gen-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
-            <button id="gen-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
-            <span class="player-time" id="gen-time">0:00.00 / 0:00.00 · frame 0</span>
+            <button id="gen-back10" class="step10" title="Back 10 frames" aria-label="Back 10 frames">−10</button>
+            <button id="gen-prev" title="Previous frame (←, Shift-click = 10)" aria-label="Previous frame">⏮</button>
+            <button id="gen-next" title="Next frame (→, Shift-click = 10)" aria-label="Next frame">⏭</button>
+            <button id="gen-fwd10" class="step10" title="Forward 10 frames" aria-label="Forward 10 frames">+10</button>
+            <span class="player-time" id="gen-time" title="Timecode (HH:MM:SS:FF) / duration · frame">00:00:00:00 / 00:00:00:00 · frame 0</span>
             <select id="gen-speed" title="Playback speed" aria-label="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
               <option value="1" selected>1×</option><option value="1.5">1.5×</option>
@@ -132,9 +249,27 @@
             </select>
             <label class="check"><input type="checkbox" id="gen-loop" checked> Loop</label>
             <button id="gen-mute" title="Mute (M)" aria-label="Mute or unmute" aria-pressed="false">🔊</button>
+            <label class="volume-control">Volume
+              <input type="range" id="gen-volume" min="0" max="100" value="100"
+                aria-label="Playback volume">
+              <output class="slider-value" id="gen-volume-value" for="gen-volume">100%</output></label>
             <button id="gen-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
+        <details class="ui-group" open><summary>Passes to generate</summary>
+        <div class="ui-group-body">
+        <p class="hint" id="gen-pass-summary" aria-live="polite"></p>
+        <div id="gen-pass-cards" class="gen-pass-cards" role="group"
+          aria-label="Passes to generate (toggle cards)"></div>
+        <div class="row"><button type="button" id="gen-pass-defaults">
+          Use profile defaults</button>
+          <span class="hint">Thumbnails are schematics of what each
+            pass encodes, not your clip. GPU passes on the lite
+            profile switch that job to the GPU profile.</span></div>
+        <p class="hint" id="gen-pass-note" aria-live="polite"></p>
+        </div></details>
+        <details class="ui-group" open><summary>Profile, device &amp; speed</summary>
+        <div class="ui-group-body">
         <label for="gen-profile">Profile</label>
         <select id="gen-profile"><option value="lite">Lite (ONNX depth/alpha)</option>
           <option value="gpu">GPU quality (Marigold + 1024 alpha)</option></select>
@@ -160,6 +295,9 @@
           <option value="speed">Speed (alpha 512, depth 256, Marigold 2 steps, fast encode)</option>
           <option value="balanced" selected>Balanced (alpha 512, depth 384, Marigold 4 steps)</option>
           <option value="quality">Quality (alpha 1024, depth 518, Marigold 8 steps, slow encode)</option></select>
+        <div id="gen-speed-compare" class="gen-speed-compare" role="group"
+          aria-label="Compare speed profiles"></div>
+        <p class="hint" id="gen-speed-compare-note" aria-live="polite"></p>
         <div class="sliders">
           <label>Alpha size
             <select id="gen-alpha-size">
@@ -207,7 +345,10 @@
           clip_amvfx — off by default</label>
         <p class="hint" id="gen-effective-settings" aria-live="polite"></p>
         <p class="hint" id="gen-device-hint"></p>
+        </div></details>
 
+        <details class="ui-group"><summary>Trim &amp; size</summary>
+        <div class="ui-group-body">
         <div class="sliders">
           <label>Trim start frame (0 = first)
             <input type="number" id="gen-start" min="0" step="1" value="0"></label>
@@ -221,7 +362,9 @@
           different input; max width is remembered. Trimming a long
           clip or capping width is the fastest way to a quicker
           generate.</p>
+        </div></details>
 
+        <h3 class="panel-subhead">Output</h3>
         <label for="gen-output-mode">Format (Output Module — one primary output)</label>
         <select id="gen-output-mode">
           <option value="sequence">PNG Sequence</option>
@@ -257,8 +400,10 @@
           Reuse a completed identical job in the output folder
           (verified file by file; changed settings or missing files
           regenerate)</label>
-        <details class="format-options"><summary>Format Options… (Render Settings)</summary><div id="gen-format-options" class="sliders"></div></details>
+        <details class="format-options"><summary>Format Options… (Render Settings)</summary><p class="hint fo-note">Only the fields the selected format honours are shown.</p><div id="gen-format-options" class="fo-groups"></div></details>
         <p class="hint" id="gen-format-force" aria-live="polite"></p>
+        <details class="ui-group"><summary>Pass tools &amp; FFmpeg</summary>
+        <div class="ui-group-body">
         <div class="row"><label>Pass tool <select id="gen-pass-tool"></select></label>
           <label>on pass <select id="gen-pass-tool-pass">
             <option>alpha</option><option>depth</option><option>normal</option>
@@ -276,7 +421,16 @@
         <p class="hint" id="gen-settings-note"></p>
         <p class="hint">Missing models for the profile install
           automatically when you generate.</p>
-        <button class="primary big" id="gen-run">Generate passes</button>
+        </div></details>
+        <div id="gen-preflight" class="gen-preflight">
+          <h3>Preflight checklist</h3>
+          <ul id="gen-preflight-list" class="gen-preflight-list"></ul>
+        </div>
+        <div class="row gen-run-row">
+          <button class="primary big" id="gen-run">Generate passes</button>
+          <button type="button" id="gen-queue-add"
+            title="Queue this clip with its current settings, then pick the next clip and queue it too">Add clip to batch queue</button>
+        </div>
         <div class="progress" id="gen-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
@@ -290,6 +444,30 @@
         </div>
         <div id="gen-previews" class="thumb-grid"></div>
       </div>
+      <div class="panel gen-queue-panel">
+        <div class="gen-queue-head">
+          <h3>Batch queue</h3>
+          <span class="hint" id="gen-queue-count" role="status"></span>
+          <button type="button" id="gen-queue-run" class="primary" disabled>Run queue</button>
+          <button type="button" id="gen-queue-clear" disabled>Clear finished</button>
+        </div>
+        <p class="hint">Queue several clips, each with its own
+          settings snapshot (passes, profile, speed, trim, output).
+          <b>Edit</b> loads a queued clip back into the form above;
+          change anything, then <b>Update queued clip</b>. Clips run
+          one at a time in order; a failure is named on its row and
+          the queue carries on. The queue lives for this session.</p>
+        <div class="progress gen-queue-overall" id="gen-queue-progress"
+          hidden role="progressbar" aria-label="Batch queue progress"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress-head"><span class="progress-stage">Queued</span><b class="progress-pct">0%</b></div>
+          <div class="progress-bar"><div class="progress-fill"></div></div>
+        </div>
+        <div id="gen-queue-list" class="gen-queue-list" role="list"
+          aria-label="Queued clips"></div>
+        <p class="hint" id="gen-queue-status" role="status"
+          aria-live="polite"></p>
+      </div>
       <div class="panel">
         <h3>Recent jobs</h3>
         <p class="hint">Finished desktop and Gradio generates, newest
@@ -299,17 +477,18 @@
         <button id="gen-history-clear" type="button">Clear history</button>
         <p class="hint" id="gen-history-status" role="status" aria-live="polite"></p>
       </div>
-      <div class="panel effects-panel">
-        <h3>Effects &amp; Colour</h3>
-        <p class="hint">DaVinci-style colour + AE-style effects stack
-          (all 153 tools, categorised). Add, reorder, bypass, mix;
-          preview is pass-aware with scopes.</p>
-        <div id="fx-generate"></div>
+      <div class="panel cc-link-card">
+        <h3>Color Correction</h3>
+        <p class="hint">Looks, the 62 compound effects (342 typed
+          settings) and layer chain live in their own studio tab —
+          same job folder, no slider wall here.</p>
+        <button type="button" class="primary cc-open"
+          data-goto="color" data-cc-from="generate">Open Color Correction</button>
       </div>
     </section>
 
     <!-- RELIGHT -->
-    <section id="section-relight" class="section">
+    <section id="section-relight" class="section" aria-label="Anime Relight">
       <h2>Anime Relight</h2>
       <div class="panel">
         <label for="rel-job">Job folder (generated passes)</label>
@@ -322,27 +501,75 @@
             <video id="rel-video" playsinline></video>
             <img id="rel-frame" alt="" hidden>
             <img id="rel-overlay" alt="" hidden>
+            <img id="rel-reference-overlay" alt="" hidden>
+            <span id="rel-reference-label" class="reference-label"
+              hidden></span>
+            <div id="rel-guides-overlay" class="preview-guides" hidden
+              aria-hidden="true"><div class="guides-frame">
+              <div class="guides-safe-action"></div>
+              <div class="guides-safe-graphics"></div>
+              <div class="guides-thirds"></div>
+              <div class="guides-centre"></div></div></div>
             <button type="button" id="rel-light-handle" class="light-handle"
-              aria-label="Key light position — drag, or focus and use arrow keys">☀</button>
-            <div class="player-empty" id="rel-empty">Pick a clip to preview it here</div>
+              aria-label="Key light position — drag, or focus and use arrow keys"><span aria-hidden="true">☀</span><span class="light-handle-label" aria-hidden="true">key</span></button>
+            <div class="player-empty" id="rel-empty">Pick a job folder to preview the relight here</div>
           </div>
           <input type="range" class="playhead" id="rel-seek" min="0" max="1000" value="0" aria-label="Seek">
+          <div class="audio-wave" id="rel-audio-wave" hidden>
+            <canvas id="rel-waveform" width="960" height="48" role="img"
+              aria-label="Audio waveform — click to seek"></canvas>
+            <span class="audio-wave-note hint" id="rel-waveform-note" role="status"></span>
+          </div>
           <div class="player-controls">
             <button id="rel-play" title="Play/Pause (Space)" aria-label="Play or pause">▶</button>
-            <button id="rel-prev" title="Previous frame (←, Shift = 10)" aria-label="Previous frame">⏮</button>
-            <button id="rel-next" title="Next frame (→, Shift = 10)" aria-label="Next frame">⏭</button>
-            <span class="player-time" id="rel-time">0:00.00 / 0:00.00 · frame 0</span>
+            <button id="rel-back10" class="step10" title="Back 10 frames" aria-label="Back 10 frames">−10</button>
+            <button id="rel-prev" title="Previous frame (←, Shift-click = 10)" aria-label="Previous frame">⏮</button>
+            <button id="rel-next" title="Next frame (→, Shift-click = 10)" aria-label="Next frame">⏭</button>
+            <button id="rel-fwd10" class="step10" title="Forward 10 frames" aria-label="Forward 10 frames">+10</button>
+            <span class="player-time" id="rel-time" title="Timecode (HH:MM:SS:FF) / duration · frame">00:00:00:00 / 00:00:00:00 · frame 0</span>
             <select id="rel-speed" title="Playback speed" aria-label="Playback speed">
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
               <option value="1" selected>1×</option><option value="1.5">1.5×</option>
               <option value="2">2×</option><option value="4">4×</option>
             </select>
             <label class="check"><input type="checkbox" id="rel-loop" checked> Loop</label>
+            <span class="zoom-controls" role="group" aria-label="Relight preview zoom">
+              <button type="button" id="rel-zoom-out" title="Zoom preview out (mouse wheel on the preview zooms to the cursor)" aria-label="Zoom preview out">−</button>
+              <span class="zoom-level" id="rel-zoom-level" aria-live="polite">Fit</span>
+              <button type="button" id="rel-zoom-in" title="Zoom preview in (mouse wheel on the preview zooms to the cursor; drag to pan when zoomed)" aria-label="Zoom preview in">+</button>
+              <button type="button" id="rel-zoom-fit" title="Fit the whole frame in the preview">Fit</button>
+              <button type="button" id="rel-zoom-100" title="Zoom to 100% — one image pixel per screen pixel">100%</button>
+            </span>
             <button id="rel-mute" title="Mute (M)" aria-label="Mute or unmute" aria-pressed="false">🔊</button>
+            <label class="volume-control">Volume
+              <input type="range" id="rel-volume" min="0" max="100" value="100"
+                aria-label="Playback volume">
+              <output class="slider-value" id="rel-volume-value" for="rel-volume">100%</output></label>
+            <label class="proxy-quality" title="Live preview resolution only — renders are always full resolution. Proxy is fastest on big jobs; Full grades/shades every source pixel.">Preview
+              <select id="rel-preview-quality" aria-label="Relight preview quality">
+                <option value="proxy">Proxy 480</option>
+                <option value="balanced" selected>Balanced 960</option>
+                <option value="full">Full</option>
+              </select></label>
             <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
-        <canvas id="rel-scopes" width="480" height="90" role="img" aria-label="RGB histogram scope"></canvas>
+<div class="work-area" id="rel-work-area" aria-label="Render work area">
+            <label class="check" title="Render only the work-area frames (in to out, inclusive) instead of the whole job. Sequence names keep original frame numbers; video audio is trimmed to the same range.">
+              <input type="checkbox" id="rel-wa-use"> Work area</label>
+            <button type="button" id="rel-wa-set-in"
+              title="Set work-area in point at the current frame (I)">Set in</button>
+            <label>In <input type="number" id="rel-wa-in" min="1" step="1" value="1"
+              aria-label="Work area in frame (1-based)"></label>
+            <button type="button" id="rel-wa-set-out"
+              title="Set work-area out point at the current frame (O)">Set out</button>
+            <label>Out <input type="number" id="rel-wa-out" min="1" step="1" value="1"
+              aria-label="Work area out frame (1-based, inclusive)"></label>
+            <button type="button" id="rel-wa-clear"
+              title="Clear the work area — renders cover the whole job again">Clear</button>
+            <span class="hint work-area-note" id="rel-wa-note" role="status"></span>
+          </div>
+          <canvas id="rel-scopes" width="480" height="90" role="img" aria-label="RGB histogram scope"></canvas>
         <div id="rel-extra-tools" class="sliders"></div>
         <label class="check"><input type="checkbox" id="rel-alpha-bypass">
           Relight whole scene — bypass alpha (character + background)</label>
@@ -350,6 +577,8 @@
           <label class="check"><input type="checkbox" id="rel-plate-premult"> Premultiplied plate</label></div>
                 <label class="check"><input type="checkbox" id="rel-live" checked>
           Live relight in player (updates while playing, dragging sliders, or dragging the ☀ light on the preview)</label>
+        <div class="row"><button type="button" id="rel-grab-still"
+          title="Render this relit frame and save it to the gallery stills library (compare it in Color Correction)">Grab still to gallery</button></div>
         <div id="rel-previews" class="thumb-grid"></div>
         <div class="sliders">
           <label>Key azimuth <input type="range" id="rel-az" min="0" max="360" value="315"> <output class="slider-value" id="rel-az-value" for="rel-az"></output></label>
@@ -368,13 +597,33 @@
           <label>Gobo image (custom) <input id="rel-gobo-image" placeholder="/path/to/pattern.png"></label>
           <label>God rays <input type="range" id="rel-rays" min="0" max="2" step="0.05" value="0"> <output class="slider-value" id="rel-rays-value" for="rel-rays"></output></label>
           <label>God rays falloff <input type="range" id="rel-rays-falloff" min="0.1" max="4" step="0.05" value="1"> <output class="slider-value" id="rel-rays-falloff-value" for="rel-rays-falloff"></output></label>
+          <label>Volumetric cone <input type="range" id="rel-cone" min="0" max="2" step="0.05" value="0"> <output class="slider-value" id="rel-cone-value" for="rel-cone"></output></label>
+          <p class="hint">Volumetric cone draws a visible light cone from every enabled light toward the plate centre (shaped by each light's cone angle/softness in the light editor, occluded by the subject, gated by light linking). Light linking lives in the light editor Beam tab: Both / Subject only / Background only.</p>
           <label>Shadow tint <input type="color" id="rel-shadow-tint" value="#3355aa"></label>
           <label>Shadow tint strength <input type="range" id="rel-shadow-tint-strength" min="0" max="1" step="0.05" value="0"> <output class="slider-value" id="rel-shadow-tint-strength-value" for="rel-shadow-tint-strength"></output></label>
           <label>Style <select id="rel-style"><option value="anime">Anime</option>
             <option value="realistic">Realistic</option></select></label>
         </div>
         <label class="check"><input type="checkbox" id="rel-anim">
-          Animate key light over the clip (start = sliders above, end = below; scrub the player to preview)</label>
+          Animate lights over the clip (each light keyframes on its own; scrub the player to preview)</label>
+        <div class="rel-anim-lights" id="rel-anim-lights">
+          <div class="rel-anim-head">
+            <b>Animated lights</b>
+            <span class="hint" id="rel-anim-summary" role="status"></span>
+          </div>
+          <div class="row rel-anim-row">
+            <label>Light
+              <select id="rel-anim-light" aria-label="Light to keyframe"></select></label>
+            <label class="check"><input type="checkbox" id="rel-anim-light-on">
+              Animate this light</label>
+            <button type="button" id="rel-solo-clear" hidden>Clear solo</button>
+          </div>
+          <p class="hint" id="rel-solo-status" role="status"
+            aria-live="polite">Solo (in the light list) previews one
+            light's contribution alone — the render keeps the full
+            rig. End/mid values below belong to the light chosen
+            here; start values are that light's current settings.</p>
+        </div>
         <div class="sliders">
           <label>End azimuth <input type="range" id="rel-end-az" min="0" max="360" value="90"> <output class="slider-value" id="rel-end-az-value" for="rel-end-az"></output></label>
           <label>End elevation <input type="range" id="rel-end-el" min="-60" max="90" value="20"> <output class="slider-value" id="rel-end-el-value" for="rel-end-el"></output></label>
@@ -394,12 +643,26 @@
           <label>Mid intensity <input type="range" id="rel-mid-int" min="0" max="3" step="0.05" value="2"> <output class="slider-value" id="rel-mid-int-value" for="rel-mid-int"></output></label>
           <label>Mid colour <input type="color" id="rel-mid-color" value="#ffffff"></label>
         </div>
+        <div class="rel-curve-box" id="rel-curve-box">
+          <div class="rel-curve-head"><b>Light animation curve</b>
+            <span class="hint" id="rel-curve-readout" role="status"></span></div>
+          <canvas id="rel-curve" width="560" height="150" tabindex="0"
+            role="img"
+            aria-label="Light animation easing curve from start through the optional mid keyframe to the end. Drag the mid marker sideways to move the mid keyframe; arrow keys nudge it."></canvas>
+          <p class="hint">Selected light's intensity over the clip
+            with the chosen easing. Drag the mid marker to retime
+            the mid keyframe; the curve is the same easing the
+            render uses (linear / smooth per segment, ping-pong
+            returns).</p>
+        </div>
         <div class="row">
           <label>Format <select id="rel-output-mode">
             <option value="sequence">PNG Sequence</option>
             <option value="video">Video</option>
           </select></label>
           <button class="primary big" id="rel-render">Render relit clip</button>
+          <button type="button" id="rel-queue-render"
+            title="Queue this relight render (settings snapshot) in the render queue on Home">Queue render</button>
           <input id="rel-custom-name" aria-label="Custom preset name" placeholder="Save as custom preset…">
           <button id="rel-save-custom">Save preset</button>
         </div>
@@ -420,7 +683,7 @@
           <label data-rom="video">Quality (CRF, lower = better)
             <input type="number" id="rel-crf" min="0" max="51" step="1" value="18"></label>
         </div>
-        <details class="format-options" id="rel-format-details"><summary>Format Options… (Render Settings)</summary><div id="rel-format-options" class="sliders"></div></details>
+        <details class="format-options" id="rel-format-details"><summary>Format Options… (Render Settings)</summary><p class="hint fo-note">Only the fields the selected format honours are shown.</p><div id="rel-format-options" class="fo-groups"></div></details>
         <label class="check"><input type="checkbox" id="rel-also-exr"> Also export EXR with all passes</label>
         <p class="hint" id="rel-om-hint"></p>
         <div class="progress" id="rel-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -430,18 +693,19 @@
         <p class="hint" id="rel-status" role="status" aria-live="polite"></p>
         <img id="rel-result" class="result-img" alt="" hidden>
       </div>
-      <div class="panel effects-panel">
-        <h3>Effects &amp; Colour</h3>
-        <p class="hint">DaVinci-style colour + AE-style effects stack
-          (all 153 tools, categorised). Add, reorder, bypass, mix;
-          preview is pass-aware with scopes.</p>
-        <div id="fx-relight"></div>
+      <div class="panel cc-link-card">
+        <h3>Color Correction</h3>
+        <p class="hint">Looks, the 62 compound effects (342 typed
+          settings) and layer chain live in their own studio tab —
+          same job folder, no slider wall here.</p>
+        <button type="button" class="primary cc-open"
+          data-goto="color" data-cc-from="relight">Open Color Correction</button>
       </div>
     </section>
 
     <!-- STAGE & LOOKS (WIP) -->
-    <section id="section-stage" class="section">
-      <h2>Character Stage &amp; AMV Looks <span class="pill">WIP</span></h2>
+    <section id="section-stage" class="section" aria-label="Stage and Looks">
+      <h2>Stage &amp; Looks <span class="pill">WIP</span></h2>
       <div class="panel">
         <h3>Character Stage</h3>
         <p class="hint">Place an alpha-isolated character on your background
@@ -454,9 +718,41 @@
           <button id="stage-char-job">Use Relight job</button></div>
         <label for="stage-plate">Background plate (image, or a job folder)</label>
         <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png or job folder">
-          <button id="stage-plate-pick">Browse…</button></div>
+          <button id="stage-plate-pick">Browse…</button>
+          <button id="stage-plate-job">Use Relight job</button></div>
+        <div class="stage-picker-previews">
+          <figure class="stage-picker-preview" id="stage-char-preview">
+            <div class="stage-picker-media stage-picker-checker">
+              <img id="stage-char-preview-img" alt="" hidden>
+              <video id="stage-char-preview-video" muted playsinline
+                preload="metadata" hidden></video>
+              <span class="stage-picker-empty">No character picked yet</span>
+            </div>
+            <figcaption id="stage-char-preview-caption">Character preview</figcaption>
+          </figure>
+          <figure class="stage-picker-preview" id="stage-plate-preview">
+            <div class="stage-picker-media">
+              <img id="stage-plate-preview-img" alt="" hidden>
+              <video id="stage-plate-preview-video" muted playsinline
+                preload="metadata" hidden></video>
+              <span class="stage-picker-empty">No plate picked yet</span>
+            </div>
+            <figcaption id="stage-plate-preview-caption">Plate / background preview</figcaption>
+          </figure>
+        </div>
         <div class="row"><label>Job frame <input type="number"
-          id="stage-frame" min="0" step="1" value="0"></label></div>
+          id="stage-frame" min="0" step="1" value="0"></label>
+          <label>Depth order <input type="number"
+            id="stage-depth-order" step="1" value="0"
+            title="Smaller = farther back (drawn first); larger = nearer (drawn over, shadow falls on characters behind)"></label></div>
+        <div class="stage-extras-head">
+          <h4>More characters</h4>
+          <button type="button" id="stage-add-character">Add character</button>
+          <span class="hint">Stage 2+ characters on one plate —
+            depth order decides who is in front (smaller =
+            farther back).</span>
+        </div>
+        <div id="stage-extras" class="stage-extras"></div>
         <div class="row">
           <label>Scale <input type="number" id="stage-scale" min="0.05" max="4"
             step="0.05" placeholder="auto"></label>
@@ -495,7 +791,7 @@
             </select></label>
         </div>
         <div class="row stage-light-row">
-          <div id="stage-light-pad" role="slider" aria-label="Light X and Z position (drag)"
+          <div id="stage-light-pad" role="slider" tabindex="0" aria-label="Light X and Z position (drag, or arrow keys)"
                title="Drag: left/right = light X, up = behind character, down = front"
                style="position:relative;width:140px;height:140px;border:1px solid var(--border,#555);border-radius:10px;flex:none;cursor:crosshair">
             <div id="stage-light-dot" style="position:absolute;width:16px;height:16px;border-radius:50%;background:#ffd76a;box-shadow:0 0 12px #ffd76a;transform:translate(-50%,-50%)"></div>
@@ -513,19 +809,41 @@
           </div>
         </div>
         <details class="format-options"><summary>Stage tools (45)</summary>
-          <div id="stage-tools" class="sliders"></div></details>
+          <input type="search" id="stage-tool-search" class="group-search"
+            placeholder="Search stage tools…"
+            aria-label="Search stage tools">
+          <p class="hint" id="stage-tool-search-empty" hidden>
+            No stage tools match that search.</p>
+          <div id="stage-tools" class="stage-tool-groups"></div></details>
         <button class="primary" id="stage-run">Composite preview</button>
         <button id="stage-save">Save composite…</button>
         <button id="stage-reset">Reset placement</button>
         <p class="hint" id="stage-status" role="status" aria-live="polite"></p>
-        <img id="stage-img" class="result-img" alt="" hidden>
+        <div class="row stage-compare-bar" role="group"
+          aria-label="Stage preview compare">
+          <button type="button" data-stage-compare="after" disabled>Composite</button>
+          <button type="button" data-stage-compare="before" disabled>Before (plate)</button>
+          <button type="button" data-stage-compare="split" disabled>Split</button>
+          <button type="button" data-stage-compare="shadow" disabled>Shadow</button>
+          <label class="stage-split-label" hidden>Split
+            <input type="range" id="stage-split" min="0" max="100"
+              value="50" aria-label="Before after split position"></label>
+        </div>
+        <div id="stage-compare" class="stage-compare" hidden>
+          <img id="stage-img" class="result-img" alt="" hidden>
+          <img id="stage-before-img" class="stage-compare-before" alt="" hidden>
+          <img id="stage-shadow-img" class="stage-compare-shadow" alt="" hidden>
+          <span class="stage-compare-tag stage-compare-tag-before" hidden>Before</span>
+          <span class="stage-compare-tag stage-compare-tag-after" hidden>After</span>
+        </div>
       </div>
-      <div class="panel effects-panel">
-        <h3>Effects &amp; Colour</h3>
-        <p class="hint">DaVinci-style colour + AE-style effects stack
-          (all 153 tools, categorised). Add, reorder, bypass, mix;
-          preview is pass-aware with scopes.</p>
-        <div id="fx-stage"></div>
+      <div class="panel cc-link-card">
+        <h3>Color Correction</h3>
+        <p class="hint">Looks, the 62 compound effects (342 typed
+          settings) and layer chain live in their own studio tab —
+          same job folder, no slider wall here.</p>
+        <button type="button" class="primary cc-open"
+          data-goto="color" data-cc-from="stage">Open Color Correction</button>
       </div>
 
       <div class="panel">
@@ -543,7 +861,14 @@
         <p class="hint" id="looks-status" role="status" aria-live="polite"></p>
         <div id="looks-strip" class="thumb-grid"></div>
         <h3>Make your own look</h3>
-        <div class="sliders" id="look-sliders"></div>
+        <p class="hint">70 sliders in five groups — open one, or
+          search. Changed sliders are counted on each group.</p>
+        <input type="search" id="look-search" class="group-search"
+          placeholder="Search look sliders…"
+          aria-label="Search look sliders">
+        <p class="hint" id="look-search-empty" hidden>
+          No look sliders match that search.</p>
+        <div class="look-groups" id="look-sliders"></div>
         <div class="row"><input id="look-name" aria-label="Custom look name" placeholder="My look name">
           <button id="look-save">Save custom look</button>
           <button id="look-export">Export look file</button>
@@ -553,22 +878,385 @@
       </div>
     </section>
 
+    <!-- COLOR CORRECTION (MBL-style studio, v0.260.0) -->
+    <section id="section-color" class="section cc-section" aria-label="Color Correction">
+      <div class="cc-studio">
+        <header class="cc-head">
+          <h2>Color Correction</h2>
+          <label class="cc-job-label" for="cc-job">Job folder</label>
+          <input id="cc-job" placeholder="/path/to/clip_amvfx">
+          <button type="button" id="cc-pick">Browse…</button>
+          <label class="cc-frame-label" for="cc-frame">Frame
+            <input type="number" id="cc-frame" min="0" step="1" value="0"></label>
+          <button type="button" id="cc-load-stack">Load stack from job</button>
+          <button type="button" id="cc-save-stack">Save stack to job</button>
+          <button type="button" id="cc-preview-btn">Preview</button>
+          <label class="cc-export-label" for="cc-export-mode">Export
+            <select id="cc-export-mode">
+              <option value="sequence" selected>Image sequence (PNG)</option>
+              <option value="video">Video (MP4 H.264)</option>
+            </select></label>
+          <button type="button" id="cc-lut-import"
+            title="Import a 3D .cube LUT as a new layer">Import LUT (.cube)</button>
+          <input type="file" id="cc-lut-file" accept=".cube" hidden
+            aria-label="Choose a .cube LUT file">
+          <label class="cc-lut-size-label">LUT size
+            <select id="cc-lut-size" aria-label="Exported LUT size">
+              <option value="17">17</option>
+              <option value="25">25</option>
+              <option value="33" selected>33</option>
+            </select></label>
+          <button type="button" id="cc-lut-export"
+            title="Bake a colour-only chain into a .cube LUT">Export .cube</button>
+          <button type="button" class="primary" id="cc-export">Render / Export</button>
+          <button type="button" id="cc-queue-render"
+            title="Queue this colour render (stack snapshot) in the render queue on Home">Queue render</button>
+        </header>
+        <div class="cc-grid">
+          <aside class="cc-col cc-looks" aria-label="Looks browser">
+            <div class="cc-col-head"><h3>Looks</h3>
+              <button type="button" id="cc-look-thumbs"
+                title="Render look + stack-preset thumbnails on your job frame">Thumbnails on my frame</button></div>
+            <input type="search" id="cc-look-search" class="cc-search"
+              placeholder="Search looks &amp; stack presets…"
+              aria-label="Search looks and stack presets">
+            <div id="cc-look-cats" class="cc-chips" role="group"
+              aria-label="Look categories"></div>
+            <div id="cc-look-list" class="cc-look-list" role="list"
+              aria-label="Looks and stack presets"></div>
+            <div class="cc-preset-crud">
+              <input id="cc-preset-name" placeholder="Stack preset name"
+                aria-label="Stack preset name">
+              <button type="button" id="cc-preset-save">Save preset</button>
+              <button type="button" id="cc-preset-delete">Delete preset</button>
+            </div>
+          </aside>
+          <div class="cc-col cc-centre">
+            <div class="cc-toolbar">
+              <label>Compare
+                <select id="cc-compare">
+                  <option value="after" selected>After</option>
+                  <option value="before">Before</option>
+                  <option value="split">Split</option>
+                  <option value="grades">Split two grades</option>
+                </select></label>
+              <button type="button" id="cc-grade-swap" hidden
+                title="Swap grades: the snapshot (B) becomes the chain (A), the old chain becomes B — undoable">Swap A/B</button>
+              <button type="button" id="cc-grade-clear" hidden
+                title="Clear grade B — back to comparing against Before">Clear B</button>
+              <label class="cc-split-label">Split
+                <input type="range" id="cc-split" min="0" max="100" value="50"
+                  aria-label="Split compare position"></label>
+              <button type="button" id="cc-hold-before"
+                aria-label="Hold to view the before frame"
+                title="Hold (or hold the \ key) to peek at the before frame">Hold for Before</button>
+              <button type="button" id="cc-undo" disabled
+                title="Undo the last chain edit (Ctrl+Z)">Undo</button>
+              <button type="button" id="cc-redo" disabled
+                title="Redo (Ctrl+Y / Ctrl+Shift+Z)">Redo</button>
+              <button type="button" id="cc-snapshot"
+                title="Freeze this chain as a snapshot to compare or restore">Snapshot</button>
+              <button type="button" id="cc-grab-still"
+                title="Render this graded frame and save it to the gallery stills library">Grab still</button>
+              <span class="zoom-controls" role="group" aria-label="Color Correction preview zoom">
+                <button type="button" id="cc-zoom-out" title="Zoom preview out (mouse wheel on the preview zooms to the cursor)" aria-label="Zoom preview out">−</button>
+                <span class="zoom-level" id="cc-zoom-level" aria-live="polite">Fit</span>
+                <button type="button" id="cc-zoom-in" title="Zoom preview in (mouse wheel on the preview zooms to the cursor; drag to pan when zoomed)" aria-label="Zoom preview in">+</button>
+                <button type="button" id="cc-zoom-fit" title="Fit the whole frame in the preview">Fit</button>
+                <button type="button" id="cc-zoom-100" title="Zoom to 100% — one image pixel per screen pixel">100%</button>
+              </span>
+              <label>Guides
+                <select id="cc-guides" aria-label="Preview guides">
+                  <option value="off" selected>Off</option>
+                  <option value="safe">Safe margins</option>
+                  <option value="thirds">Rule of thirds</option>
+                  <option value="centre">Centre cross</option>
+                  <option value="all">All guides</option>
+                </select></label>
+              <button type="button" id="cc-focus-preview"
+                aria-pressed="false"
+                title="Focus the preview — hide Looks, Tools and the chain (Esc brings them back)">Focus preview</button>
+              <label class="proxy-quality" title="Live preview resolution only — Render / Export is always full resolution. Proxy is fastest on big jobs; Full grades every source pixel.">Preview
+                <select id="cc-preview-quality" aria-label="Color Correction preview quality">
+                  <option value="proxy">Proxy 480</option>
+                  <option value="balanced" selected>Balanced 960</option>
+                  <option value="full">Full</option>
+                </select></label>
+              <span class="cc-toolbar-note">Layers run left → right in the chain below</span>
+            </div>
+            <div id="cc-draft-banner" class="cc-draft-banner" hidden>
+              <div class="cc-draft-main">
+                <b>Recover autosaved chain?</b>
+                <span id="cc-draft-name"></span>
+                <span class="hint">Autosave is paused until you
+                  choose, so this draft cannot be overwritten.</span>
+              </div>
+              <div class="cc-draft-actions">
+                <button type="button" id="cc-draft-restore"
+                  class="primary">Restore draft</button>
+                <button type="button" id="cc-draft-discard">Discard draft</button>
+              </div>
+            </div>
+            <p class="hint cc-draft-status" id="cc-draft-status"
+              role="status" aria-live="polite"></p>
+            <div id="cc-snapshots" class="cc-snapshots"
+              aria-label="Chain snapshots"></div>
+            <details id="cc-history-panel" class="history-panel">
+              <summary id="cc-history-summary">History
+                <span class="cc-count" id="cc-history-count"></span>
+              </summary>
+              <p class="hint">Every chain edit, oldest first.
+                Click a step to jump the chain to it — steps
+                after it stay redoable until you edit again.
+                A slider drag is one step.</p>
+              <ol id="cc-history-list" class="history-list"
+                aria-label="Chain edit history"></ol>
+            </details>
+            <div class="cc-gallery" aria-label="Gallery stills">
+              <div class="cc-gallery-head">
+                <h3>Gallery stills</h3>
+                <span class="cc-count" id="cc-gallery-count"></span>
+                <label class="cc-wipe-label">Wipe
+                  <input type="range" id="cc-still-wipe" min="0"
+                    max="100" value="50" disabled
+                    aria-label="Still compare wipe position"></label>
+                <button type="button" id="cc-still-clear" disabled>
+                  Clear compare</button>
+                <label class="cc-match-strength-label">Match strength
+                  <input type="range" id="cc-match-strength" min="0"
+                    max="100" value="80" step="5"
+                    aria-label="Shot match strength percent">
+                  <output id="cc-match-strength-value"
+                    for="cc-match-strength">80%</output></label>
+              </div>
+              <p class="hint cc-match-note"><b>Match to still</b>
+                estimates white balance / exposure / saturation
+                from overall colour statistics — an estimate, not
+                a local match. It adds editable
+                “Shot match (estimate)” layers; moving Match
+                strength re-estimates in place.</p>
+              <div id="cc-reference-drop" class="cc-reference-drop"
+                tabindex="0" role="button"
+                aria-label="Drop a reference image here, or activate to pick one, to match this frame to it">
+                <b>Match frame to reference:</b> drop a reference
+                image here (or click to pick one) — it joins the
+                gallery and the shot-match estimate runs toward it.
+                <input type="file" id="cc-reference-file"
+                  accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
+                  hidden aria-label="Choose a reference image">
+              </div>
+              <div id="cc-gallery-list" class="cc-gallery-list"
+                role="list" aria-label="Saved stills"></div>
+              <p class="hint cc-gallery-status"
+                id="cc-gallery-status" role="status"
+                aria-live="polite"></p>
+            </div>
+            <div class="cc-stage" id="cc-stage">
+              <img id="cc-after" alt="Colour-corrected preview" hidden>
+              <img id="cc-before" alt="Original frame (before)" hidden>
+              <img id="cc-grade-b" alt="Grade B (snapshot) preview" hidden>
+              <span id="cc-grade-a-label" class="cc-grade-label cc-grade-a-label" hidden>A · current chain</span>
+              <span id="cc-grade-b-label" class="cc-grade-label cc-grade-b-label" hidden>B</span>
+              <img id="cc-still-overlay" alt="Gallery still (wipe compare)" hidden>
+              <span id="cc-still-label" class="cc-still-label" hidden></span>
+              <div id="cc-guides-overlay" class="preview-guides" hidden
+                aria-hidden="true"><div class="guides-frame">
+                <div class="guides-safe-action"></div>
+                <div class="guides-safe-graphics"></div>
+                <div class="guides-thirds"></div>
+                <div class="guides-centre"></div></div></div>
+              <div id="cc-window-overlay" class="cc-window-overlay"
+                hidden role="slider" tabindex="0"
+                aria-label="Power window — drag to move, arrow keys nudge"></div>
+              <div class="cc-empty" id="cc-empty">Pick a job folder, add a
+                tool or look, and the preview renders here — pass-aware,
+                on your own frame.</div>
+            </div>
+            <div class="cc-transport" id="cc-transport"
+              aria-label="Color Correction preview transport">
+              <button type="button" id="cc-back10" class="step10"
+                title="Back 10 frames" aria-label="Back 10 frames">−10</button>
+              <button type="button" id="cc-prev-frame"
+                title="Previous frame (←, Shift-click = 10)"
+                aria-label="Previous frame">⏮</button>
+              <button type="button" id="cc-play" aria-pressed="false"
+                aria-label="Play" title="Play (Space)">▶</button>
+              <button type="button" id="cc-next-frame"
+                title="Next frame (→, Shift-click = 10)"
+                aria-label="Next frame">⏭</button>
+              <button type="button" id="cc-fwd10" class="step10"
+                title="Forward 10 frames" aria-label="Forward 10 frames">+10</button>
+              <input type="range" class="playhead cc-seek" id="cc-seek"
+                min="0" max="0" step="1" value="0" disabled
+                aria-label="Seek frame">
+              <span class="player-time cc-time" id="cc-time"
+                title="Timecode (HH:MM:SS:FF) / duration · frame">frame 0 — pick a job folder</span>
+              <select id="cc-play-speed" title="Playback speed"
+                aria-label="Playback speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+              </select>
+              <label class="check"><input type="checkbox" id="cc-loop"
+                checked> Loop</label>
+              <label class="check" title="Stepping, scrubbing or playing here moves the Relight playhead to the same frame of the same job (and vice versa)">
+                <input type="checkbox" id="cc-sync-relight" checked>
+                Sync frame with Relight</label>
+            </div>
+<div class="work-area" id="cc-work-area" aria-label="Render work area">
+            <label class="check" title="Render only the work-area frames (in to out, inclusive) instead of the whole job. Sequence names keep original frame numbers; video audio is trimmed to the same range.">
+              <input type="checkbox" id="cc-wa-use"> Work area</label>
+            <button type="button" id="cc-wa-set-in"
+              title="Set work-area in point at the current frame (I)">Set in</button>
+            <label>In <input type="number" id="cc-wa-in" min="1" step="1" value="1"
+              aria-label="Work area in frame (1-based)"></label>
+            <button type="button" id="cc-wa-set-out"
+              title="Set work-area out point at the current frame (O)">Set out</button>
+            <label>Out <input type="number" id="cc-wa-out" min="1" step="1" value="1"
+              aria-label="Work area out frame (1-based, inclusive)"></label>
+            <button type="button" id="cc-wa-clear"
+              title="Clear the work area — renders cover the whole job again">Clear</button>
+            <span class="hint work-area-note" id="cc-wa-note" role="status"></span>
+          </div>
+          <p class="hint cc-transport-note">Playback renders each
+              frame through the engine with your chain — on a heavy
+              chain it shows the latest rendered frame and may skip
+              display frames rather than fall behind.</p>
+            <div class="cc-scopes-dock">
+              <div class="cc-scopes-head">
+                <h3>Scopes</h3>
+                <select id="cc-scope-mode" aria-label="Scope type">
+                  <option value="histogram" selected>Histogram</option>
+                  <option value="waveform">Waveform</option>
+                  <option value="parade">Parade</option>
+                  <option value="vectorscope">Vectorscope</option>
+                  <option value="gamut">Gamut warning</option>
+                </select>
+                <select id="cc-scope-source" aria-label="Scope source">
+                  <option value="after" selected>After</option>
+                  <option value="before">Before</option>
+                </select>
+                <select id="cc-scope-layout" aria-label="Scope layout">
+                  <option value="single" selected>Single</option>
+                  <option value="2up">2-up</option>
+                  <option value="4up">4-up</option>
+                </select>
+                <label class="check cc-skin-label">
+                  <input type="checkbox" id="cc-scope-skin">
+                  Skin-tone line</label>
+              </div>
+              <canvas id="cc-scopes" width="640" height="150" role="img"
+                aria-label="Colour scope"></canvas>
+              <p class="hint cc-clipping" id="cc-clipping"
+                role="status" aria-live="polite"></p>
+              <details class="cc-hdr-notes" id="cc-hdr-notes">
+                <summary>HDR / wide gamut — what AMVFX does</summary>
+                <p class="hint">AMVFX grades in 8-bit SDR sRGB/BT.709.
+                  HDR input (PQ/HLG, 10-bit) is converted to 8-bit SDR
+                  on decode, so highlight range above SDR white is
+                  clipped in every pass — it is not tone-mapped and
+                  no HDR metadata is written; exports are tagged
+                  BT.709 SDR. Wide-gamut input (Rec.2020 / Display P3)
+                  converts to sRGB, so colours outside sRGB clip to
+                  the gamut edge and can shift hue. Tools: add
+                  <b>Soft clip (HDR roll-off)</b> as the last layer to
+                  roll highlights/shadows toward the rail instead of
+                  hard-clipping, and watch the <b>Gamut warning</b>
+                  scope — it marks saturated pixels with a channel on
+                  the rail (the sRGB edge), per column, with the
+                  percentage under the scope. For a true HDR finish,
+                  grade the exported passes in Resolve/AE from the
+                  original HDR source.</p>
+              </details>
+            </div>
+            <div class="progress" id="cc-progress" hidden role="progressbar" aria-label="Colour render progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
+              <div class="progress-bar"><div class="progress-fill"></div></div>
+            </div>
+            <p class="hint cc-status" id="cc-status" role="status"
+              aria-live="polite"></p>
+          </div>
+          <aside class="cc-col cc-right" aria-label="Tools and inspector">
+            <div class="cc-tools">
+              <div class="cc-col-head"><h3>Tools</h3>
+                <span class="cc-count" id="cc-tool-count"></span></div>
+              <input type="search" id="cc-tool-search" class="cc-search"
+                placeholder="Search 62 effects…"
+                aria-label="Search effects">
+              <div id="cc-tool-grid" class="cc-tool-grid"
+                aria-label="Effects — click or drag to add"></div>
+            </div>
+            <div class="cc-inspector-wrap">
+              <div class="cc-col-head"><h3>Inspector</h3></div>
+              <div id="cc-inspector" class="cc-inspector"></div>
+            </div>
+          </aside>
+        </div>
+        <div class="cc-chainbar">
+          <div class="cc-chain-head">
+            <h3>Layer chain</h3>
+            <span class="cc-view-toggle" role="group"
+              aria-label="Chain view">
+              <button type="button" id="cc-view-cards"
+                aria-pressed="true">Cards</button>
+              <button type="button" id="cc-view-nodes"
+                aria-pressed="false"
+                title="Node graph: layers as nodes left to right — click to select, drag to reorder">Nodes</button>
+            </span>
+            <div id="cc-stage-filter" class="cc-chips" role="group"
+              aria-label="Filter chain by stage"></div>
+            <button type="button" id="cc-group"
+              title="Wrap the selected layer in a folder group — drag layers onto the folder to add them">Group</button>
+            <button type="button" id="cc-copy-grade"
+              title="Copy this grade to paste on another job">Copy grade</button>
+            <button type="button" id="cc-paste-grade"
+              title="Paste a copied grade (append; Shift-click replaces the chain)">Paste grade</button>
+            <button type="button" id="cc-bypass-all">Bypass all</button>
+            <button type="button" id="cc-clear">Clear chain</button>
+          </div>
+          <div id="cc-chain" class="cc-chain" role="list"
+            aria-label="Effect layers in execution order"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- PRESETS -->
-    <section id="section-presets" class="section">
+    <section id="section-presets" class="section" aria-label="Presets">
       <h2>Presets</h2>
-      <p class="hint">Built-in looks preview on your clip in Anime Relight.
-        Custom presets are yours forever — updates never remove them.</p>
-      <div id="preset-list" class="cards"></div>
-      <h3>Your custom presets</h3>
-      <div class="row"><button id="preset-import">Import preset file…</button>
+      <p class="hint">One shelf for everything: relight presets,
+        your custom presets, AMV looks, custom looks and Color
+        Correction stack presets. Custom items are yours forever —
+        updates never remove them.</p>
+      <div class="panel cc-link-card">
+        <h3>Grade in Color Correction</h3>
+        <p class="hint">Looks and stack presets apply as layers in
+          the Color Correction studio (thumbnails on your own
+          frame in its Looks browser); relight presets apply in
+          Anime Relight; looks can also finish a Stage composite.</p>
+        <button type="button" class="primary cc-open"
+          data-goto="color" data-cc-from="presets">Open Color Correction</button>
+      </div>
+      <div class="row preset-browser-tools">
+        <input id="preset-search" type="search"
+          aria-label="Search presets, looks and stack presets"
+          placeholder="Search presets, looks, stack presets…">
+        <button id="preset-import">Import preset file…</button>
         <input type="file" id="preset-import-file" aria-label="Import preset file" accept=".json,application/json" hidden>
-        <span class="hint" id="preset-status"></span></div>
-      <div id="custom-preset-list" class="cards"></div>
+        <span class="hint" id="preset-status" role="status"
+          aria-live="polite"></span>
+      </div>
+      <div id="preset-cats" class="look-cats" role="group"
+        aria-label="Preset categories"></div>
+      <p class="hint" id="preset-count" role="status"
+        aria-live="polite"></p>
+      <div id="preset-browser" class="cards preset-cards"></div>
     </section>
 
     <!-- MODELS -->
-    <section id="section-models" class="section">
-      <h2>Model Library</h2>
+    <section id="section-models" class="section" aria-label="Models">
+      <h2>Models</h2>
       <p class="hint" id="models-status" role="status" aria-live="polite"></p>
       <div class="row">
         <button class="primary" id="models-install-lite">Install Lite models</button>
@@ -576,12 +1264,17 @@
         <button id="models-refresh">Refresh</button>
         <input id="models-filter" aria-label="Filter models" placeholder="Filter models (pass, licence, repo…)">
       </div>
+      <div id="model-profiles" class="model-profiles"
+        aria-label="Profile readiness"></div>
+      <div id="model-chips" class="look-cats" role="group"
+        aria-label="Model quick filters"></div>
       <div class="progress" id="models-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
         <div class="progress-bar"><div class="progress-fill"></div></div>
       </div>
       <div id="model-list" class="cards"></div>
-      <h3>Online discovery (Hugging Face)</h3>
+      <details class="ui-group ui-group-wide"><summary>Online discovery (Hugging Face)</summary>
+      <div class="ui-group-body">
       <div class="row">
         <select id="discover-pass" aria-label="Discovery pass type">
           <option value="depth">Depth</option><option value="normal">Normals</option>
@@ -594,21 +1287,28 @@
         <button class="primary" id="discover-run">Search online</button>
       </div>
       <div id="discover-list" class="cards"></div>
+      </div></details>
     </section>
 
     <!-- EXTENSIONS -->
-    <section id="section-extensions" class="section">
+    <section id="section-extensions" class="section" aria-label="Extensions">
       <h2>Extensions</h2>
-      <p class="hint">Host integrations for the apps you edit in. Drop a
-        manifest JSON into <code>~/.amvfx/extensions/</code> to add your own.</p>
-      <div id="extension-list" class="cards"></div>
+      <p class="hint">Host integrations for the apps you edit in —
+        one card per host, with the version each host copy is
+        synced at and where it installs. Drop a manifest JSON into
+        <code>~/.amvfx/extensions/</code> to add your own.</p>
+      <p class="hint" id="extensions-status" role="status"
+        aria-live="polite"></p>
+      <div id="extension-list" class="cards host-cards"></div>
     </section>
 
     <!-- UPDATES -->
-    <section id="section-updates" class="section">
+    <section id="section-updates" class="section" aria-label="Updates">
       <h2>Updates</h2>
       <div class="panel">
         <p id="update-status">Checking…</p>
+        <div id="update-journey" class="update-journey"
+          aria-label="Version journey"></div>
         <div id="update-countdown" class="countdown" hidden>
           <span id="countdown-text"></span>
           <button id="countdown-cancel">Cancel auto-update</button>
@@ -619,10 +1319,14 @@
           <button id="open-installer">Open installer GUI</button>
           <button id="sync-extensions">Sync host extensions</button>
           <button id="system-check">System Check</button>
+        </div>
+        <p class="hint" id="system-check-out"></p>
+        <details class="ui-group"><summary>Diagnostics &amp; cleanup</summary>
+        <div class="ui-group-body">
+        <div class="row">
           <button id="diagnostics-export">Download diagnostics</button>
           <button id="workspace-cleanup">Workspace cleanup…</button>
         </div>
-        <p class="hint" id="system-check-out"></p>
         <p class="hint">Diagnostics is opt-in and stays on your
           machine until you share the downloaded file: version,
           system check, settings, recent job summaries and host
@@ -631,6 +1335,9 @@
           sending it to anyone.</p>
         <p class="hint" id="diagnostics-out"></p>
         <p class="hint" id="workspace-cleanup-out"></p>
+        </div></details>
+        <details class="ui-group"><summary>Auto-update settings</summary>
+        <div class="ui-group-body">
         <label class="check"><input type="checkbox" id="upd-auto"> Auto-update</label>
         <label>Check every (hours)
           <input type="number" id="upd-interval" min="1" max="720" value="24"></label>
@@ -642,39 +1349,75 @@
           Your models, venv, settings, custom presets and outputs are
           preserved. A model is removed only when a release replaces or
           retires it — and you are notified first.</p>
+        </div></details>
         <div class="progress" id="upd-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="progress-head"><span class="progress-stage">Starting…</span><b class="progress-pct">0%</b></div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
-        <ul id="update-notes"></ul>
+        <div id="update-sync" aria-label="Host extension sync"></div>
+        <div id="update-notes"></div>
+      </div>
+      <h3>What's new</h3>
+      <div id="update-changelog" class="cards changelog-cards"></div>
+      <div class="row">
+        <button type="button" data-goto="latest">Latest Update</button>
+        <button type="button" data-goto="archive">Full update archive</button>
       </div>
     </section>
 
     <!-- LATEST UPDATE -->
-    <section id="section-latest" class="section">
+    <section id="section-latest" class="section" aria-label="Latest Update">
       <h2>Latest Update</h2>
       <div class="panel" id="latest-update"><p class="hint">Loading…</p></div>
     </section>
 
     <!-- UPDATE ARCHIVE -->
-    <section id="section-archive" class="section">
+    <section id="section-archive" class="section" aria-label="Update Archive">
       <h2>Update Archive</h2>
       <p class="hint">Every AMVFX version from the original release to today.</p>
       <div id="archive-list"></div>
     </section>
 
     <!-- SETTINGS -->
-    <section id="section-settings" class="section">
+    <section id="section-settings" class="section" aria-label="Customize">
       <h2>Customize</h2>
       <div class="panel">
+        <details class="ui-group" open><summary>Appearance</summary>
+        <div class="ui-group-body">
+        <div class="customize-preview" id="customize-preview"
+          data-theme="midnight" data-density-preview="comfortable"
+          aria-label="Live appearance preview">
+          <div class="preview-head"><b>Live preview</b>
+            <span class="hint" id="preview-note">Saved appearance — hover or
+              focus a theme, accent or density to preview it here;
+              click applies and saves it.</span></div>
+          <div class="preview-body">
+            <div class="preview-nav"><span class="preview-nav-on">Home</span>
+              <span>Generate</span><span>Color Correction</span></div>
+            <div class="preview-main">
+              <button type="button" class="primary" tabindex="-1">Primary action</button>
+              <label class="preview-slider">Strength
+                <input type="range" value="65" tabindex="-1"
+                  aria-label="Preview slider (decorative)">
+                <span class="slider-value">65%</span></label>
+              <div class="preview-chain" aria-label="Color Correction stage colours">
+                <span class="cc-stage-chip cc-stage-subject">Subject</span>
+                <span class="cc-stage-chip cc-stage-matte">Matte</span>
+                <span class="cc-stage-chip cc-stage-lens">Lens</span>
+                <span class="cc-stage-chip cc-stage-camera">Camera</span>
+                <span class="cc-stage-chip cc-stage-post">Post</span>
+              </div>
+            </div>
+          </div>
+        </div>
         <label>Theme</label>
         <div class="row" id="theme-row">
-          <button data-theme="midnight">Midnight</button>
-          <button data-theme="sakura">Sakura</button>
-          <button data-theme="neon">Neon City</button>
-          <button data-theme="mono">Mono Ink</button>
-          <button data-theme="sunset">Sunset Gel</button>
-          <button data-theme="forest">Forest Stage</button>
+          <button data-theme="midnight"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#14142b,#ff2e63,#08d9d6)"></span>Midnight</button>
+          <button data-theme="sakura"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#2b1630,#ff7eb6,#ffd166)"></span>Sakura</button>
+          <button data-theme="neon"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#0a1430,#00e5ff,#ff2e63)"></span>Neon City</button>
+          <button data-theme="mono"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#1a1a1a,#f4f1ff,#8a8a8a)"></span>Mono Ink</button>
+          <button data-theme="sunset"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#2c1620,#ff7b00,#ff2e63)"></span>Sunset Gel</button>
+          <button data-theme="forest"><span class="theme-swatch" aria-hidden="true" style="background:linear-gradient(90deg,#12261d,#2ee66b,#08d9d6)"></span>Forest Stage</button>
         </div>
         <label>Accent presets</label>
         <div class="row" id="accent-row">
@@ -703,6 +1446,9 @@
             <option value="full">Full motion</option>
             <option value="reduced">Reduced motion</option>
           </select></label>
+        </div></details>
+        <details class="ui-group"><summary>Home hero media</summary>
+        <div class="ui-group-body">
         <label for="set-hero">Your hero media (anime edit clip / GIF, optional)</label>
         <div class="row"><input id="set-hero" placeholder="/path/to/your-edit.mp4">
           <button id="set-hero-pick">Browse…</button></div>
@@ -711,7 +1457,22 @@
           images freeze to a still when motion is reduced). Built-in
           artwork is original; your clips stay on your machine.</p>
         <p class="hint" id="hero-note" role="status"></p>
-        <button class="primary" id="set-save">Save customization</button>
+        </div></details>
+        <details class="ui-group"><summary>Workspace &amp; tour</summary>
+        <div class="ui-group-body">
+        <p class="hint">AMVFX remembers your last section, which
+          panels you left open or collapsed, and autosaves your
+          Color Correction chain as a named draft you can recover
+          after a restart.</p>
+        <div class="row">
+          <button type="button" id="tour-replay">Replay guided tour</button>
+          <button type="button" id="workspace-reset">Reset workspace layout</button>
+        </div>
+        <p class="hint" id="workspace-status" role="status"
+          aria-live="polite"></p>
+        </div></details>
+        <details class="ui-group"><summary>Settings file</summary>
+        <div class="ui-group-body">
         <div class="row">
           <button id="set-export">Export settings + presets</button>
           <button id="set-import">Import…</button>
@@ -720,10 +1481,157 @@
         <p class="hint">Export downloads one JSON with your settings and
           custom presets — import it on another machine or after a reinstall.
           Models and the venv are never part of it.</p>
+        </div></details>
+        <button class="primary" id="set-save">Save customization</button>
         <p class="hint" id="set-status"></p>
       </div>
     </section>
   </main>
+  <div id="toast-host" class="toast-host" aria-label="Notifications"></div>
+  <div id="palette-overlay" class="palette-overlay" hidden>
+    <div class="palette-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="palette-title">
+      <h2 id="palette-title" class="palette-sr">Command palette</h2>
+      <input id="palette-input" type="text" role="combobox"
+        aria-expanded="true" aria-controls="palette-list"
+        aria-autocomplete="list" autocomplete="off" spellcheck="false"
+        placeholder="Jump to a tab, tool, effect, preset or action…"
+        aria-label="Command palette search">
+      <div id="palette-count" class="palette-count" role="status"
+        aria-live="polite"></div>
+      <div id="palette-list" class="palette-list" role="listbox"
+        aria-label="Commands"></div>
+      <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+        <span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span>
+        <span>Fuzzy search — try “rel”, “grain”, “neon”</span></div>
+    </div>
+  </div>
+  <div id="tour-card" class="tour-card" role="dialog"
+    aria-modal="false" aria-labelledby="tour-title" hidden>
+    <div class="tour-head">
+      <span class="tour-progress" id="tour-progress">Step 1 of 4</span>
+      <button type="button" id="tour-skip">Skip tour</button>
+    </div>
+    <h2 id="tour-title">Generate passes</h2>
+    <p id="tour-text"></p>
+    <div class="tour-actions">
+      <button type="button" id="tour-back">Back</button>
+      <button type="button" id="tour-next" class="primary">Next</button>
+    </div>
+  </div>
+  <div id="drop-overlay" class="drop-overlay" hidden
+    aria-hidden="true">
+    <div class="drop-overlay-card">
+      <b id="drop-overlay-title">Drop to open in AMVFX</b>
+      <span id="drop-overlay-text">Clip or image → Generate ·
+        job folder → Relight / Color Correction ·
+        .amvfxproj → open project · .cube → LUT layer ·
+        image in Color Correction → match reference</span>
+    </div>
+  </div>
+  <div id="shortcuts-overlay" class="shortcuts-overlay" hidden>
+    <div class="shortcuts-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="shortcuts-title">
+      <div class="shortcuts-head">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <button type="button" id="shortcuts-close">Close (Esc)</button>
+      </div>
+      <div class="shortcuts-cols">
+        <div>
+          <h3>Everywhere</h3>
+          <table>
+            <tr><td><kbd>?</kbd></td><td>This help</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td>
+              <td>Command palette — tab / tool / effect / preset / action</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd> /
+              <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd></td>
+              <td>Next / previous section</td></tr>
+            <tr><td><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd></td>
+              <td>Jump to section 1–9 (Home … Updates)</td></tr>
+            <tr><td><kbd>/</kbd></td>
+              <td>Focus this section's search / filter</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Close this help</td></tr>
+          </table>
+          <h3>Preview players (Generate / Relight / Color Correction)</h3>
+          <table>
+            <tr><td><kbd>Space</kbd></td><td>Play / pause</td></tr>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd></td>
+              <td>Step one frame (Shift: 10)</td></tr>
+            <tr><td><kbd>Home</kbd> <kbd>End</kbd></td>
+              <td>First / last frame</td></tr>
+            <tr><td><kbd>M</kbd> <kbd>L</kbd> <kbd>F</kbd></td>
+              <td>Mute / loop / fullscreen (Generate / Relight)</td></tr>
+            <tr><td>Drop anywhere</td>
+              <td>Clip/image → Generate (several clips queue),
+                job folder → Relight / Color Correction,
+                .amvfxproj → open project, .cube → LUT layer,
+                image in Color Correction → match reference</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td>
+              <td>Split timeline layer (Relight)</td></tr>
+            <tr><td><kbd>Alt</kbd>+drag trim</td>
+              <td>Ripple trim timeline layer (downstream shifts)</td></tr>
+            <tr><td>Wheel / drag</td>
+              <td>Zoom to cursor / pan the Relight &amp; Color
+                Correction previews (Fit / 100% buttons reset)</td></tr>
+            <tr><td>Drag divider / <kbd>←</kbd> <kbd>→</kbd></td>
+              <td>Resize studio columns (double-click divider
+                resets; widths are remembered)</td></tr>
+            <tr><td><kbd>Esc</kbd></td>
+              <td>Leave Focus preview (Relight / Color
+                Correction)</td></tr>
+            <tr><td><kbd>I</kbd> / <kbd>O</kbd></td>
+              <td>Set render work-area in / out at the playhead
+                (Relight / Color Correction — renders cover
+                only that range while Work area is ticked)</td></tr>
+            <tr><td>Preview quality</td>
+              <td>Proxy 480 / Balanced 960 / Full in both
+                studios — preview only, renders stay
+                full-resolution</td></tr>
+          </table>
+        </div>
+        <div>
+          <h3>Color Correction</h3>
+          <table>
+            <tr><td><kbd>\</kbd> (hold)</td>
+              <td>Peek at the before frame</td></tr>
+            <tr><td><kbd>Space</kbd> <kbd>←</kbd> <kbd>→</kbd></td>
+              <td>Play / pause, step a frame (Shift: 10) —
+                outside the chain; arrows in the chain select
+                layers</td></tr>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd> (in chain)</td>
+              <td>Select previous / next layer</td></tr>
+            <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> /
+              <kbd>Alt</kbd>+<kbd>→</kbd></td>
+              <td>Move selected layer earlier / later</td></tr>
+            <tr><td><kbd>B</kbd></td>
+              <td>Bypass / enable selected layer</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td>
+              <td>Duplicate selected layer</td></tr>
+            <tr><td><kbd>Delete</kbd></td>
+              <td>Delete selected layer</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> /
+              <kbd>Ctrl</kbd>+<kbd>Y</kbd></td>
+              <td>Undo / redo chain edits (Color Correction)
+                or lighting edits (Relight); the History panel
+                in each studio lists every step</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td>
+              <td>Save stack to job folder</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td>
+              <td>Render / Export the chain</td></tr>
+            <tr><td><kbd>/</kbd></td>
+              <td>Focus the Tools search</td></tr>
+            <tr><td>Split two grades</td>
+              <td>Snapshot a chain, then its <b>Split</b> button
+                puts it on the right (B) against the live chain
+                (A) — drag Split, Swap A/B to flip them</td></tr>
+          </table>
+          <p class="hint">Shortcuts pause while you type in a
+            field. Locked layers refuse move / delete.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </div>
 <script src="app.js"></script>
 </body>

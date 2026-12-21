@@ -1,5 +1,1057 @@
 # AMVFX Changelog
 
+## v0.283.0 — Overnight bundle 25: final human-simulation sweep, timeline-save guard, summary complete
+
+- **Final sweep** (jsdom, real status/effects/looks
+  payloads, stubbed settings/job routes): all 12 tabs,
+  624 button clicks, 297 input edits, 138 keyboard events
+  including command palette and shortcuts help;
+  duplicate-id / unnamed-button / unlabelled-input /
+  img-alt audits clean; zero uncaught errors and zero
+  unhandled rejections after the fix below. The bundle-24
+  harness re-ran 56/56.
+- **Bug found and fixed**: Save timeline to library
+  crashed with an unhandled rejection when the engine
+  reply carried neither an error nor a saved record (the
+  success path dereferenced `r.saved` unguarded). A reply
+  that does not confirm a saved timeline now names the
+  failure instead.
+- `docs/UI_REDO_SUMMARY_2026-12-21.md` completed for the
+  whole overnight queue v0.259.0–v0.283.0 (bundles 9–25,
+  before/after per tab, per-bundle and master on-machine
+  checklists); union push manifest refreshed against
+  GitHub v0.258.0, text-only, no marketplace/FUNDING.
+  Local only, no push.
+
+## v0.282.0 — Overnight bundle 24: proxy preview quality, render work area, split two grades, light gizmo
+
+- **Proxy preview quality** (Proxy 480 / Balanced 960 / Full,
+  in both studios, persisted as `preview_quality`, default
+  Balanced): Relight preview was hard-capped at 720px and
+  Color Correction graded every preview at full source
+  width with no choice. Both now render previews at the
+  chosen width — CC downscales frame and passes together so
+  pass-aware tools stay registered, and a proxy paint names
+  itself approximate. Dragging a light caps at 480 (720 on
+  Full) and release re-renders at the chosen width. The CC
+  preview cache is keyed by quality, so a proxy frame never
+  answers a Full request. Renders are always
+  full-resolution.
+- **Render work area**: set in/out points in Relight or
+  Color Correction (Set in/out buttons, **I**/**O** keys,
+  or typed 1-based frames) and renders cover only that
+  range — direct and queued, both studios. Sequence names
+  keep original frame numbers so a partial render aligns
+  with the job; light animation and power-window keyframes
+  still key to the original frame, so work-area frames
+  match a full render; video audio trims to the same
+  range. The range belongs to its job (another job renders
+  whole, named), an end past the clip clamps with a
+  warning, reversed/past-end ranges are refused by name,
+  and a one-frame work area forces sequence like a
+  one-frame job. Records and queue history carry
+  `frame_range`.
+- **Split two grades** in Color Correction: Snapshot a
+  chain, then its **Split** button puts it on the right
+  (B) against the live chain on the left (A) — same frame,
+  same preview quality, draggable divide, A/B labels,
+  **Swap A/B** (undoable) and **Clear B**. Editing A never
+  touches B; stepping/playing re-renders both. Before/Split
+  compare is unchanged.
+- **Relight light gizmo**: an orbit pad in the light
+  editor's Position tab — every light projected around the
+  character (azimuth 0° front/camera, 90° right, 180°
+  back; hollow dashed dots are behind). Drag orbits the
+  selected light, click a dot selects it, Shift-drag/wheel
+  sets distance, arrows nudge, double-click resets to
+  front-top. It drives the same light objects as the
+  sliders and preview handles, so undo, presets and
+  renders all agree; the readout names azimuth/elevation/
+  distance and front/beside/behind in words.
+- Command-palette entries for preview quality, work-area
+  in/out/clear, split two grades and the orbit pad;
+  shortcuts help updated. Walls: work-area/proxy rows wrap
+  at narrow widths; forced-colors restates work area,
+  grade labels and the gizmo in system colours. Local
+  only, no push.
+
+## v0.281.0 — Overnight bundle 23: Color Correction transport, Relight↔CC frame sync, drop anywhere, recent projects
+
+- **Color Correction transport**: play/pause, −10/⏮/⏭/+10
+  frame stepping, a seek slider, loop and playback speed
+  under the graded preview, with a timecode readout
+  (HH:MM:SS:FF · frame x/y · fps) from the job's real frame
+  count and rate. Space/arrows/Home/End work in Color
+  Correction too (arrows inside the chain still select
+  layers). Playback renders each frame through the engine
+  with your chain, coalesced latest-wins: a heavy chain may
+  skip display frames rather than fall behind, and the
+  transport note says so. Scrubbing/stepping never touches
+  undo history or the draft autosave; leaving the section
+  or hiding the window pauses playback, place kept. A job
+  with no frame count names that instead of faking a seek
+  bar — stepping and Preview still work.
+- **Relight ↔ Color Correction frame sync** (on by default,
+  toggle in both studios, persisted as
+  `studio_frame_sync`): stepping, scrubbing or playing in
+  one studio moves the other studio's playhead to the same
+  frame of the same job. A move synced from Color
+  Correction does not also fire a live-relight render per
+  graded frame — entering Relight renders the synced frame.
+  Turning sync on aligns immediately; turning it off lets
+  the studios drift independently again.
+- **Drop anywhere**: dropping a file on any part of the app
+  now routes it instead of navigating the window away from
+  the session — clip/image to Generate (several clips: first
+  is the input, the rest batch-queue), job folder to
+  Relight + Color Correction, `.amvfxproj` opens the
+  project, `.cube` adds a LUT layer, an image dropped in
+  Color Correction matches the frame to it as a reference.
+  A drop overlay names the routes while you drag; JSON is
+  refused by name (preset, look, settings or project —
+  AMVFX will not guess), unsupported files are named, and
+  the existing specific drop zones keep their behaviour.
+- **Recent projects on Home**: saving or opening a project
+  pins it under Recent projects (newest first, up to 8) for
+  one-click reopen — name, saved date, job and layer count
+  shown, queued renders still restore paused, and reopening
+  re-validates through the engine exactly like a file on
+  disk. Snapshots are engine-validated in settings
+  (`recent_projects`, size-capped, deduped by name; a
+  project too large for recents is named, its file still
+  opens normally) and never carry recents/draft inside
+  themselves. Remove one or clear the list; the files on
+  disk are untouched. Command-palette entries for CC
+  play/pause, frame sync and each recent project.
+- Walls: transport/recent rows wrap at narrow widths;
+  forced-colors restates transport, drop overlay and
+  recent rows in system colours. Local only, no push.
+
+## v0.280.0 — Overnight bundle 22: history panels, Relight snapshots, favourite/recent tools, numeric chain strength, export presets
+
+- **History panel in both studios** (research §8): every
+  Color Correction chain edit and every Relight lighting edit
+  is a labelled, clickable step (Add/Remove/Reorder/Strength/
+  Bypass/Edit…, oldest first, current marked, later steps
+  dimmed). Clicking a step jumps there without destroying
+  the steps after it — they stay redoable until the next
+  edit. A slider drag is one step in both studios.
+- **Relight undo/redo**: Relight had no undo at all — a stray
+  drag or preset click destroyed the rig. Undo/Redo buttons
+  in the centre toolbar plus Ctrl+Z / Ctrl+Y in the Relight
+  tab; preset, timeline, project and snapshot loads are
+  their own undoable steps, never coalesced into the drag
+  before them.
+- **Relight snapshot compare**: **Snapshot** freezes the rig
+  (plus the relit frame when one is up); **Compare** wipes it
+  against the live relight via the reference frame (rendering
+  the snapshot first when no relit frame was frozen),
+  **Restore** brings the rig back undoably. Session-only,
+  like Color Correction snapshots.
+- **Favourite / recent tools**: star any of the 62 effects
+  and it pins under ★ Favourites at the top of Tools; the
+  last 12 tools you added pin under Recent. Both persist in
+  settings (`cc_tool_favourites` / `cc_tool_recents`,
+  engine-validated id lists) and filter with search.
+- **Numeric strength on chain cards**: the read-only % beside
+  each layer/group strength slider is now a typeable percent
+  field (clamped 0–100, invalid input reverts), synced with
+  the slider and the inspector both ways.
+- **Export presets in the Output Module**: **YouTube** (MP4
+  H.264 High, CRF 16, fitted inside 3840×2160), **TikTok**
+  (MP4 H.264 High, CRF 18, fitted inside 1080×1920, landscape
+  stays landscape) and **Archive** (16-bit TIFF sequence +
+  multi-layer EXR companion) in both Generate and Relight.
+  A preset is a complete, engine-validated Output Module
+  state — mode, container/codec/CRF, EXR companion and every
+  Format Option — so no stale crop/resize survives a click,
+  and it saves through the normal settings patch. New
+  Format Option **Fit inside resize box (never upscale)**
+  (`resize_fit_only`) powers the preset boxes: smaller
+  sources keep their size instead of becoming fake 4K.
+  YouTube/TikTok on a still input is forced to a sequence
+  and named as such, with the video settings saved for when
+  a clip is picked. Command-palette actions for history,
+  Relight undo/snapshot and all six preset buttons.
+- Walls: history/export rows wrap at narrow widths;
+  forced-colors restates history steps, stars and preset
+  buttons in system colours. Local only, no push.
+
+## v0.279.0 — Overnight bundle 21: resizable studio panels, focus preview, preview guides, Relight reference frame
+
+- **Resizable panels with splitters**: drag the dividers
+  between Looks | preview | Tools in Color Correction and
+  Relight (arrow keys nudge, Shift for coarse, Home/End for
+  min/max, double-click resets to the default width). Widths
+  persist across restarts in settings `studio_layout` —
+  engine-validated and clamped per column, partial saves
+  compose (one divider never wipes the other), and Reset
+  workspace layout clears them. The stacked narrow layout
+  hides the splitters instead of squeezing columns.
+- **Focus preview**: one button in each studio hides the side
+  columns plus the layer chain / timeline for a preview-first
+  room; the centre toolbar (Live, Render, Exit focus) stays,
+  and Esc brings the panels back. Session-only by design — a
+  restart never reopens with panels hidden.
+- **Preview guides**: Off / Safe margins / Rule of thirds /
+  Centre cross / All guides, shared by both studios and
+  remembered. Safe margins draw action-safe (3.5%) and
+  graphics-safe (5%) rectangles over the letterboxed image
+  box — the picture's margins, not the stage's black bars —
+  and the overlay follows preview zoom/pan with the media.
+- **Relight reference frame**: **Set reference** freezes the
+  current relit frame (or the source frame, named as such
+  when no live relight overlay is up; video jobs freeze the
+  video frame), or **Reference image…** picks an image file
+  (decode-checked). A wipe slider and **Hold for Reference**
+  compare it against the live relight while you keep lighting;
+  the reference is session-only and never rendered into
+  output. Command-palette actions for focus, reference and
+  guides; shortcut help names divider/Esc keys.
+- Walls: reference bar and guides labels wrap/shrink at
+  narrow widths; forced-colors restates splitters, guides and
+  the reference surfaces in system colours (final stylesheet
+  block). Local only, no push.
+
+## v0.278.0 — Overnight bundle 20: final human-simulation sweep, overlay crash fix, redo summary complete
+
+- **Final sweep**: all 12 tabs driven in a jsdom human-input
+  simulation with real status/effects/looks payloads — 441
+  button clicks, 389 input edits, keyboard + command palette,
+  duplicate-id / unnamed-button / unlabelled-input audits
+  clean, zero uncaught errors after the fix below.
+- **Bug fix**: adding any Relight overlay layer (gradient /
+  solid / image) crashed the overlay list with
+  `light is not defined` — the light **Solo** button had been
+  copy-pasted into the overlay row renderer. Overlay rows now
+  render eye/chip/label and the editor opens; Solo stays on
+  light rows only.
+- **Docs truth**: `docs/UI_REDO_SUMMARY_2026-12-21.md` now
+  covers the whole redo v0.259.0–v0.278.0 (bundles 9–20
+  sections, complete before/after per tab, final on-machine
+  test checklist); bundle 13–18 headings/comments in the docs
+  and stylesheet that named the wrong release are corrected,
+  and the effect count reads 62 compound effects / 342
+  settings throughout.
+- Union push manifest refreshed for the full local queue
+  v0.259.0–v0.278.0 vs GitHub v0.258.0 (text-only, no
+  marketplace/FUNDING). Local only, no push.
+
+## v0.277.0 — Overnight bundle 19: render queue, project file, match frame to reference
+
+- **Render queue**: **Queue render** beside Relight Render,
+  Color Correction Render / Export and timeline Render
+  snapshots the current settings/stack/timeline and queues it.
+  Queued renders run one at a time, in order, through the same
+  engine jobs as the direct buttons (same conflict guard — a
+  queued render that would write a folder a manual job is
+  using fails by name and the queue carries on). The **Render
+  queue** panel on Home shows per-render progress, stage and
+  job folder, with **Cancel** (queued: removed before starting;
+  running: stops at the next frame checkpoint — timeline
+  renders are now cancellable too), reorder ↑/↓, **Pause /
+  Resume queue**, and a **History** of finished renders
+  (frames, output path, audio truth, warnings, errors) that
+  persists across restarts in `~/.amvfx/render_queue.json`.
+  Queued/running renders are session-only; a restart never
+  silently resumes them.
+- **Project file (.amvfxproj)**: **Save project** on Home
+  writes the whole workspace to one JSON file — jobs, Generate
+  fields, Relight settings, Color Correction stack, timeline,
+  app settings and any queued renders. **Open project…** (or
+  drop the file on the Project panel) restores it. The engine
+  validates/cleans the file on save and open alike (kind/
+  schema checked, stack and timeline validated, unknown
+  fields/settings dropped by name, missing job folders named
+  as warnings). Opening never starts a render: queued renders
+  come back into a **paused** queue for you to resume, and
+  locked CC layers still ask before being replaced.
+- **Match frame to reference image**: drop a reference image
+  onto the new drop zone in the Color Correction gallery (or
+  click to pick one). It is decode-validated, copied into the
+  stills library as a **Reference** still, and the shot-match
+  estimate (white balance / exposure / saturation, editable
+  “Shot match (estimate)” layers, Match strength re-estimates)
+  runs toward it immediately. Wipe-compare works against the
+  reference too.
+- Command-palette actions for queueing, project save/open and
+  reference match. Walls: queue/project/reference surfaces
+  wrap at narrow widths; forced-colors restates them in system
+  colours (final stylesheet block).
+
+## v0.276.0 — Overnight bundle 18: audio waveform/volume + passthrough, CC HDR/soft clip/gamut scope, Relight volumetric cones + light linking
+
+- **Audio waveform + volume (Generate + Relight players)**:
+  measured peaks (ffmpeg mono decode, min/max buckets) draw
+  under the scrubber with a playhead line; click the waveform
+  to seek. A clip/job with no audio says so instead of drawing
+  fake silence. **Volume** slider beside mute (persisted,
+  readout syncs with mute); sequence previews name that they
+  are silent and the waveform is a sync reference.
+- **Timeline audio lane**: the Relight timeline gets an Audio
+  row with the job's waveform aligned to the timeline, click
+  to seek, playhead drawn on the lane.
+- **Audio passthrough truth in exports**: the Generate source
+  movie now carries the original audio (trimmed to the job
+  range), and Relight/CC video renders carry the job source
+  movie's audio — stream copy (bit-identical) when the
+  container allows, else a named AAC/Opus re-encode. Pass
+  movies, image sequences, EXR and timeline PNG renders are
+  silent by design and say so. Every render record/manifest
+  carries `audio: {ok, mode: copy|reencode|none, note}` and
+  the status line names it; a failed mux never destroys a
+  finished render.
+- **CC Soft clip (HDR roll-off)** — 62nd compound effect
+  (342 settings): knee roll-off for highlights/shadows
+  (strength, highlight/shadow knees, mode) that compresses
+  toward the rail instead of hard-clipping, identity below
+  the knee, LUT-bakeable.
+- **CC gamut warning scope + HDR notes**: new **Gamut
+  warning** scope marks saturated pixels with a channel on
+  the sRGB rail (per-column density + edge % in the clipping
+  readout, per-channel split). **HDR / wide gamut — what
+  AMVFX does** notes under the scopes state the truth:
+  PQ/HLG/10-bit decode to 8-bit SDR (clipped, not
+  tone-mapped), Rec.2020/P3 converts to sRGB, exports are
+  BT.709 SDR with no HDR metadata; preflight now probes
+  wide-gamut primaries and warns by name.
+- **Relight volumetric light cones**: **Volumetric cone**
+  slider draws a visible cone volume from every enabled
+  light toward the plate centre, shaped by each light's cone
+  angle/softness, depth/alpha occluded, tinted by the light
+  colour (also a cone control on the CC God rays effect).
+- **Relight light linking**: each light links to **Both /
+  Subject only / Background only** (light editor Beam tab,
+  CC light effects too). The split uses the alpha matte;
+  background-linked lights wash the plate without touching
+  the subject, subject-linked lights leave the plate alone,
+  and without an alpha pass the light links to both and the
+  render says so.
+- Walls: waveform/volume/timeline-audio/HDR-notes wrap at
+  narrow widths; forced-colors restates them in system
+  colours (final stylesheet block).
+
+## v0.275.0 — Overnight bundle 17: timeline transitions/markers/ripple, CC groups + grade copy/paste, multi-character Stage
+
+- **Timeline transitions (Relight)**: select a layer, pick
+  **Cross dissolve**, **Dip to black** or **Dip to white** in
+  the timeline inspector, set the length in frames and
+  **Apply transition**. The transition lives on the incoming
+  clip; the clip ending where it starts is extended under it
+  so there is an outgoing clip to blend from (named in the
+  status line — with nothing below, it fades from black).
+  The bar shows the transition span; split segments do not
+  inherit it. Renders through the same timeline compositor.
+- **Timeline markers**: **Add marker** drops a named marker
+  at the playhead; markers show as ◆ ticks on the ruler and
+  as chips under the tracks (click to seek, ✕ to delete),
+  with previous/next marker buttons. Markers save/load with
+  the timeline and shift with ripple trims.
+- **Ripple trim**: inspector **Ripple trim** (head/tail, by
+  frames — negative trims, positive extends) or Alt-drag a
+  trim handle. Downstream layers, their keyframes, markers,
+  scene cuts and the total length shift together so following
+  clips keep sync instead of leaving a gap.
+- **CC group layers**: **Group** wraps the selected layer in
+  a folder node. Drag layers (or tools) onto the folder card
+  or node to add them, add tools while the group is selected
+  to land inside it, collapse/expand, bypass or strengthen
+  the whole folder at once, rename in the inspector, move a
+  layer in/out by button, ungroup back to the chain. Groups
+  nest, ride stacks/presets/drafts/undo, and render as a
+  sub-stack composited at the folder strength/blend.
+- **Copy/paste grade between jobs**: **Copy grade** copies
+  the whole chain (kept in the app and on the system
+  clipboard, source job named); switch jobs and **Paste
+  grade** appends it with fresh layer ids — Shift-click
+  replaces the chain instead.
+- **Stage multi-character**: **Add character** stages 2+
+  characters (image or job folder each, own placement) on
+  one plate. **Depth order** decides front/back — smaller =
+  farther back (drawn first), larger = nearer (drawn over,
+  its shadow falls on characters behind). One plate light
+  drives every character's rim/shadow; the status line names
+  the back-to-front draw order.
+- Walls: marker chips, group children, inspector controls
+  and extra-character rows wrap at narrow widths;
+  forced-colors restates them in system colours (final
+  stylesheet block).
+
+## v0.274.0 — Overnight bundle 16: shot matching, multi-light animation, batch queue
+
+- **Shot matching (Color Correction)**: **Match to still** on any
+  gallery still estimates the white-balance / exposure /
+  saturation correction toward that still from overall colour
+  statistics (trimmed means over unclipped pixels) and adds it
+  as two ordinary editable layers — **Shot match (estimate) ·
+  exposure/balance** — named an estimate everywhere, because it
+  matches statistics, not objects. **Match strength** (0–100%)
+  re-estimates in place from the base grade (previous match
+  layers are stripped before measuring, so it never compounds);
+  clipped/near-black/near-grey frames and clamped values are
+  named in the status line.
+- **Relight multi-light animation + solo**: every rig light —
+  key, fill, rim, back and user-added lights — keyframes on its
+  own. Pick the light, tick **Animate this light**, set its
+  end (and optional mid) azimuth/elevation/intensity/colour;
+  each light remembers its values, the summary names who is
+  animating, and the curve follows the selected light. Presets
+  seed/clear all per-light keyframes. **Solo** in the light
+  list previews one light's contribution alone (ambient off);
+  it is preview-only — renders and saved presets keep the full
+  rig, and the status line says so.
+- **Generate batch queue**: **Add clip to batch queue**
+  snapshots the clip with its current settings (passes,
+  profile, speed, trim, output). Queue several clips, reorder,
+  **Edit** loads a queued clip back into the form and
+  **Update queued clip** re-snapshots it; identical duplicates
+  are refused by name. **Run queue** generates sequentially
+  with per-clip progress bars, an overall queue bar, failures
+  named on their row while the queue carries on, and cancelling
+  the running clip stops the queue with the rest still queued.
+  The queue lives for the session.
+- Walls: queue rows, animation head and match-strength label
+  wrap at narrow widths; forced-colors restates queue/solo
+  surfaces in system colours (final stylesheet block).
+
+## v0.273.0 — Overnight bundle 15: node graph, gallery stills, scope layouts
+
+- **Node-graph chain view (Color Correction)**: **Cards / Nodes**
+  toggle over the layer chain. Nodes run left → right
+  (Input → layers → Output) with ports and links; click a node
+  to select it (inspector follows), drag nodes to reorder, drag
+  a tool onto a node to insert there, bypass from the node.
+  The stage filter dims non-matching nodes instead of hiding
+  them, so the signal path never lies. The chosen view is
+  remembered across restarts.
+- **Gallery stills**: **Grab still** in Color Correction (and
+  **Grab still to gallery** in Relight) renders the current
+  frame fresh through the same preview engine and copies it
+  into a stills library (`~/.amvfx/stills/`, survives updates
+  and restarts, 60-still cap with the eviction named). The
+  gallery strip under the preview wipe-compares any still
+  against the live grade (drag **Wipe**; zoom stays registered;
+  chain untouched), and stills can be deleted with their files.
+  A corrupt library index drops bad entries by name instead of
+  breaking the studio.
+- **Scopes**: **Single / 2-up / 4-up** layouts (2-up =
+  waveform + vectorscope, 4-up = all four, labelled panels),
+  **clipping indicators** measured by the engine (shadow /
+  highlight percentages under the scopes, warning at ≥1%, red
+  edge ticks on level scopes, same readout on the Relight
+  histogram), and a **skin-tone line** toggle drawing the
+  vectorscope skin line through the same colour projection as
+  the targets. Layout and skin-tone choices persist.
+- Walls: node graph and gallery strip scroll sideways inside
+  their bars, scope/gallery heads wrap at narrow widths,
+  forced-colors restates nodes/stills/labels in system colours
+  (final stylesheet block).
+
+## v0.272.0 — Overnight bundle 14: power windows, LUT import/export, light curve editor
+
+- **Power windows / masks (Color Correction)**: every layer gets
+  a gradient mask in the inspector — ellipse or rectangle,
+  centre/size/feather/rotation sliders, invert — composited in
+  the engine with the layer target (frame/subject/background),
+  so a windowed subject grade only lands where both masks agree.
+  The window outline rides the preview (drag to move, arrow keys
+  nudge, exact through zoom/pan and letterbox). Position/size
+  keyframe by frame (**Key position at frame**, chips to delete;
+  frames between keyframes interpolate, ends hold, and the full
+  render applies the window per frame). It is static-keyframed,
+  **not tracked** — there is no tracker, and the panel says so.
+  Windows ride saved stacks, presets, undo and the autosave
+  draft; compile notes name that flat engine settings cannot
+  carry them.
+- **LUT import/export (.cube)**: **Import LUT (.cube)** adds a
+  LUT layer (the 61st compound effect, 332 settings) with the
+  table carried on the layer, so stacks/presets/drafts stay
+  self-contained; strength, trilinear/nearest interpolation,
+  window, target and blend apply as for any layer, and an empty
+  LUT layer renders identity with a named note. 1D/short/junk
+  .cube files are named errors. **Export .cube** bakes a
+  colour-only chain (17/25/33) into a .cube through the same
+  engine as the preview; spatial/pass-aware/masked layers are
+  refused by name instead of baking a wrong grade.
+- **Relight light-animation curve editor (mini)**: the Animation
+  group now draws key intensity over the clip with the chosen
+  easing (start → optional mid → end, ping-pong return leg
+  shown), markers labelled with values, and an honest readout
+  (animation off says so). Drag the mid marker — or focus the
+  curve and use arrow keys — to retime the mid keyframe; the
+  slider, live preview and render all follow.
+- Walls: window/LUT/curve surfaces wrap at narrow widths,
+  forced-colors restates them in system colours (final
+  stylesheet block). The CC draft autosave cap rises to 4 MB so
+  a chain carrying an imported 33³ table is not dropped.
+
+## v0.271.0 — Overnight bundle 13: workspace layouts, onboarding tour, error recovery
+
+- **Workspace layouts**: AMVFX remembers where you left it —
+  the last section reopens on restart, and every collapsible
+  panel (Generate/Relight/Stage/Color Correction groups,
+  Format Options, Customize, scopes…) keeps the open/collapsed
+  state you chose. Only your own summary clicks count as layout
+  intent: searches and palette jumps that open groups for you
+  never overwrite it, and clearing a search restores your
+  layout instead of a first-group-open wall. Customize →
+  Workspace & tour resets panels + start section (draft,
+  presets and settings kept). Layout rides `settings.json`, so
+  it survives updates and exports/imports with your settings.
+- **Color Correction draft autosave**: every chain edit
+  autosaves a named draft ("Autosave — <job> — N layer(s) —
+  <date time>", with job folder and frame). After a restart the
+  draft is offered in Color Correction — Restore or Discard —
+  and autosave pauses until you choose, so it cannot be
+  overwritten. Clearing the chain removes the draft. Corrupt
+  drafts are dropped with a warning, never restored half-way.
+- **Onboarding tour**: first run walks Generate → Relight →
+  Color Correction → Stage with the nav and heading
+  highlighted, Back/Next/Skip and Esc to dismiss. Returning
+  users are never toured on upgrade (job history marks it
+  done silently); replay any time from Customize or Ctrl+K.
+- **Error recovery**: if the local engine stops answering, a
+  banner says so with restart guidance — Retry connection,
+  Restart AMVFX (with a running-job warning), Copy diagnostics,
+  Dismiss — instead of scattered status-line failures. Every
+  failed/cancelled/lost-contact job keeps a Failure details
+  expander on its progress bar (kind, job id, stage, progress,
+  error, version) with Copy diagnostics; the text warns that
+  error messages can contain file paths before you share it.
+- Walls: banner/tour/draft surfaces wrap at narrow widths,
+  forced-colors restates them in system colours (final
+  stylesheet block).
+
+## v0.270.0 — Overnight bundle 12: command palette, toasts, player polish
+
+- **Command palette (Ctrl+K / Cmd+K, or the ⌕ button by the
+  logo — reachable in horizontal-nav mode too)**: fuzzy search
+  across every tab, action (generate/render/save/export/install/
+  sync…), Color Correction effect (adds the layer), Relight and
+  Stage tool (jumps to its slider, opening its tab/group and
+  clearing any search hiding it) and preset/look/stack preset
+  (relight presets apply live, looks open in Color Correction,
+  stack presets apply) — rebuilt from live state on every open,
+  so custom presets appear immediately. Keyboard-first:
+  ↑/↓/PgUp/PgDn/Home/End, Enter runs, Esc closes and restores
+  focus, matched letters highlight, honest match counts with a
+  40-row cap. The palette is modal: section/layer shortcuts no
+  longer act on the app behind it.
+- **Toast notifications**: one non-blocking system for saves,
+  renders and errors — every job (generate, relight, Color
+  Correction render, preset previews, FFmpeg, models, update)
+  toasts finished/cancelled/failed with a View action to its
+  tab, explicit saves (custom preset/look, stack, stack preset,
+  customization, Stage composite, settings export/import) toast
+  with Open Presets / Render actions where useful, and the last
+  blocking `alert()`s are gone. Errors stay longer and announce
+  assertively, identical repeats collapse with a ×N badge, the
+  stack caps at four, and hovering/focusing pauses dismissal so
+  actions stay clickable. Section status lines still carry the
+  detail in place.
+- **Player polish**: timecode readout (HH:MM:SS:FF at the
+  nominal rate — 23.976 counts at 24, non-drop — with ~ when the
+  rate is estimated, elapsed time on hover, frame n/N and fps)
+  in Generate and Relight; −10/+10 frame buttons, and
+  Shift-click on prev/next now really steps 10 as its title
+  always promised.
+- **Preview zoom/pan in Color Correction and Relight**: mouse
+  wheel zooms to the cursor, drag pans when zoomed (the trailing
+  click no longer toggles playback or samples a colour),
+  double-click toggles fit/200%, and −/+/Fit/100% controls with
+  a live zoom readout (100% = one image pixel per screen pixel,
+  named as unavailable until a frame loads). Relight light
+  handles ride the zoomed image and handle dragging inverts the
+  zoom exactly; the CC eyedropper stays exact at any zoom; a new
+  Relight clip starts fitted instead of inheriting the last
+  clip's crop.
+- Walls: palette/toast/zoom surfaces wrap at narrow widths,
+  forced-colors restates palette/toast/flash meaning in system
+  colours (final stylesheet block), player controls wrap
+  without a fixed-width timecode wall.
+
+## v0.269.0 — Overnight bundle 11: Models, Extensions, Updates, Presets card browsers
+
+- **Models tab**: Lite/GPU profile readiness cards with a
+  whole-models-only bar (partial never paints as ready),
+  per-model state badges, GPU deps row and Install/Verify
+  button; model cards carry pass/profile/media badges, licence
+  + commercial-use badges (commercial OK / restrictions /
+  non-commercial / not stated, colour-coded from the engine's
+  licence class), labelled Size-on-disk (with relative size
+  bar; not-downloaded says so instead of inventing a download
+  size) and Repo rows; quick-filter chips (Installed / Missing
+  / Partial / Lite / GPU / Commercial OK / Non-commercial /
+  Wired, with counts) combine with text search, and the grid
+  caps at 24 cards with a Show-all button. Discovery results
+  are cards too: licence/commercial/gated badges, labelled
+  Downloads/Likes/Repo rows, gated installs stay disabled
+  with the reason.
+- **Extensions tab**: one card per host — After Effects,
+  Blender, DaVinci Resolve, Fusion, Nuke (plus custom-manifest
+  hosts) — with sync summary pill, app/payload versions,
+  install paths (payload in the app folder, host copy
+  destination per detected install), per-copy status rows and
+  a per-host Sync button (new `hosts` filter in
+  `sync_host_extensions` + `POST /api/extensions/sync {host}`;
+  naming fusion/nuke is a named error, not a silent no-op).
+  Fusion/Nuke cards say layouts generate per job
+  (`AMVFX_Fusion.setting` / `AMVFX_Nuke.nk`) with Sync disabled
+  and the reason. Read-only host sync status now rides
+  `/api/status` (guarded: a detection failure reports itself
+  instead of painting hosts as synced).
+- **Updates tab**: version journey visual (you are on →
+  latest, with model-change/commit counts and what is
+  preserved; unchecked/failed/up-to-date states are truthful),
+  changelog cards (latest with its changes, recent versions
+  with date + change count, links to Latest/Archive),
+  extension sync as labelled rows (name, status, destination),
+  and update notes as labelled rows (model changes and commits
+  badged) instead of a bare list.
+- **Presets tab**: one unified browser for relight presets,
+  custom presets, AMV looks, custom looks and Color Correction
+  stack presets (starter-look categories included) — category
+  chips (incl. relight engine categories), search across name/
+  kind/category/description, honest counts, 24-card cap with
+  Show-all (72 built-in looks are not a wall), and per-kind
+  actions: Use in Relight (+ Duplicate/Export/Delete for
+  custom), Open in Color Correction / Use in Stage for looks,
+  Apply in Color Correction / Find in Looks browser for stack
+  presets. The Color Correction link card stays on top.
+- Walls/overlaps: card grids cap column width, badge rows and
+  labelled rows wrap long licence/repo/path strings, narrow
+  widths collapse to one column, forced-colors outlines/bars.
+
+## v0.268.0 — Overnight bundle 10: Relight depth, Generate cards, Stage compare
+
+- **Relight Studio depth**: every light handle is labelled with
+  its name (off lights say so), labels flip inward at the stage
+  edges and stagger when lights coincide, and handles clamp
+  inside the preview instead of clipping half off-screen.
+  Clicking a handle selects the light and opens its inspector;
+  the centre toolbar carries a selected-light chip
+  (name/kind/azimuth/elevation/intensity), inspector sliders
+  gained numeric readouts that follow drags, list picks, align,
+  presets and extra tools, and cone controls disable with the
+  reason for non-spot lights. Fixed: arrow keys on a handle
+  moved a stale light object after a preset re-seeded the rig.
+- **Preset cards with categories/search**: built-in looks carry
+  engine categories (Clean/Daylight/Warm/Night/Genre) and
+  one-line descriptions in `/api/status`; the Looks column has
+  category chips (incl. Custom) and search over name, category
+  and description, filtering colour-chip cards and
+  rendered-on-your-clip thumbs alike, with an honest empty
+  state. Presets tab cards show category + description too.
+- **Timeline zoom**: −/slider/+/Fit controls (1× fit to 12×)
+  plus Ctrl+wheel; lanes widen while layer heads stay put, the
+  ruler densifies on nice 1/2/5 steps with end labels flipped
+  inward, zoom keeps the visible centre centred, playback
+  follows the playhead when zoomed, and a new job starts fitted.
+- **Scopes graticule**: histogram quarter stops labelled
+  0/64/128/191/255, waveform/parade level lines (parade R/G/B
+  dividers), vectorscope rings/cross with R/G/B/C/M/Y targets
+  plotted by the engine's own Cb/Cr projection — in Color
+  Correction and the Relight histogram.
+- **Generate pass selection cards**: all nine passes as toggle
+  cards with schematic thumbnails (labelled as schematics),
+  descriptions and Lite/GPU pills. An explicit selection rides
+  the generate + preflight payloads and persists in settings;
+  profile defaults omit `passes` entirely so a lite→gpu switch
+  still widens the set, GPU passes on lite name the per-job
+  profile switch, and dropping source/alpha/depth/normal warns
+  what the studio loses. At least one pass always stays.
+- **Speed profile visual compare**: Ultra/Speed/Balanced/Quality
+  cards with alpha/depth/steps/encode specs and bars — a defined
+  relative work index (Balanced = 1.0×) until preflight returns
+  per-profile time estimates for the actual clip and pass
+  selection. Clicking a card switches profile through the same
+  path as the select.
+- **Preflight checklist UI**: input, passes, output folder/files,
+  disk estimate vs free space, device, FFmpeg need, time
+  estimate, warnings/errors and the suggested profile as
+  tick/warn/error/pending items fed by the real probe; settings
+  changes mark it re-checking instead of leaving stale ticks,
+  and a failed probe says so instead of keeping the old clip's.
+- **Stage pickers + compare**: character and plate previews
+  (still image, job-frame still at the chosen frame, video-job
+  poster, or an honest no-preview note for EXR/missing), plate
+  "Use Relight job", and Composite / Before (plate) / Split /
+  Shadow compare over the composite — the engine now returns
+  the plate exactly as composited on (`plate_path`) alongside
+  the shadow pass it already produced. Input changes clear the
+  whole compare and disarm its buttons.
+- **Walls/overlaps**: the studio toolbar shrinks its Live label
+  and selected-light chip instead of pushing Render off-screen,
+  the timeline toolbar wraps inside its fixed height, long
+  light/look
+  names and paths wrap or ellipsis inside their cards, and the
+  new grids collapse cleanly at narrow widths.
+
+## v0.267.0 — Overnight bundle 9: Color Correction production grade
+
+- **Colour wheels**: Lift / Gamma / Gain / Offset wheels in the
+  inspector (drag puck, arrow-key nudge, double-click/Reset,
+  per-wheel Master slider), synced both ways with the grouped
+  numeric params. `colour.wheels` is now an alias id for the
+  lift/gamma/gain/offset compound (registry stays 60 effects /
+  330 settings).
+- **Curves editor**: RGB / R / G / B channel tabs (other
+  channels faint), draggable points, click-to-add,
+  double-click-to-remove, per-channel Reset, numeric rows kept;
+  Hue vs Sat / Hue vs Lum share the editor.
+- **Qualifier**: eyedropper from the preview (click a pixel to
+  set hue centre; letterbox and near-grey samples say so) plus
+  a prominent Show mask toggle synced with the grade params.
+- **Snapshots + history**: undo/redo for every chain edit
+  (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, toolbar buttons, slider
+  drags coalesced to one step); snapshots freeze the chain
+  with a preview thumbnail — Compare renders one without
+  touching the chain, Restore brings it back undoably.
+- **Starter looks**: categorised built-in stacks (Clean: Clean
+  Anime, Anime Clean; Film: Window Light, Sunset Film, Golden
+  Hour, Teal Blockbuster; Night: Night Grade, Neon Night;
+  Genre: Horror, Pastel Dream; Mono: Mono Ink) with category
+  chips in the Looks browser and thumbnails on your frame; CEP
+  built-in mirror updated and test-pinned.
+
+## v0.266.0 — Overnight final polish: CEP parity, Gradio accordions, consistency sweep
+
+- **AE CEP panel visual parity**: fixed chrome (header, tabs,
+  status, progress never scroll away) with the active tab owning
+  the only scrollbar — no more endless page scroll; desktop
+  spacing/typography/control-height tokens at panel scale; real
+  tablist semantics (`aria-selected`, labelled tabpanels); the
+  "Color" tab is now "Color Correction" like the desktop.
+- **Collapsible groups where walls were**: Engine setup and Batch
+  queue (Generate), Scene & timeline tools (Import), Lights/Look
+  (open) and Third-party plugins/Character Stage (closed) in
+  Relight Studio with Render always reachable, "How the bridge
+  works" in Color Correction. Core actions stay outside the
+  folds; every control id and behaviour is unchanged.
+- **Empty states name the next step** in the CEP panel (queue,
+  saved timelines, generated jobs, plugin check, open stack),
+  with Saved timelines / Generated jobs headings in Library.
+- **Gradio fallback**: Color Correction is desktop-app only and
+  now says so (intro note + accordion pointing at
+  `docs/COLOR_CORRECTION.md`, the CEP apply path, and the 60
+  compound effects / 330 settings truth); controls organised
+  into Pass options / Output format and Lights / Look & style /
+  Relight output accordions, core buttons outside.
+- **Final consistency sweep**: desktop headings match nav labels
+  (Stage & Looks, Models), Relight empty state asks for a job
+  folder, buttons sentence case across desktop/CEP/Gradio
+  ("Generate passes"), one Ready/status wording, and no
+  user-facing copy still says "153 tools" (history only).
+- Blender add-on version tuple re-pinned to the release
+  (it lagged one version behind VERSION).
+- **Docs**: `docs/UI_REDO_SUMMARY_2026-12-21.md` — before/after
+  per tab across desktop, CEP and Gradio, plus the on-machine
+  test checklist for John.
+
+## v0.265.0 — Overnight QA: whole-app human-input simulation fixes
+
+- **Stage light XYZ pad was inverted**: the pad's top edge is
+  labelled "behind" and the bottom "front / camera", but dragging
+  to "behind" set the light in front (and the dot rendered at the
+  opposite edge), so shadows fell the wrong way. Drag, dot and
+  labels now agree; the pad is also a real focusable slider
+  (arrow keys, value text), a touch/pen cancel ends the drag
+  instead of leaving it armed, and Reset placement resets the
+  XYZ light too.
+- **Customize preview could apply itself**: the preview panel
+  carries `data-theme` for its scoped colours, so it matched the
+  theme-button selectors — clicking the preview saved the
+  previewed theme. Selectors are button-scoped now; preview
+  really is preview-only.
+- **Generate status clobber**: the typed-input preview debounce
+  fired after clicking Generate and painted "Previewing …" over
+  the run's error (offline engine included). The run clears the
+  pending preview and previews no longer paint status while a
+  generate owns the line.
+- **Focus survives list rebuilds** in Relight lights/overlays,
+  the timeline, Models, Extensions and Presets (including
+  buttons that disable themselves on click, like model install).
+- **Delete walks the stack**: deleting a user light selected the
+  key rig light, so the next Delete disabled the key instead of
+  removing the remaining user light; timeline delete likewise
+  selects the neighbour instead of teleporting to the top layer.
+- **Bad job folder** no longer builds a fake 1-frame timeline
+  that Send to AE/Blender/Resolve, Render and Save happily
+  transferred — they now refuse until a real job loads.
+- **Empty-input truth**: Stage refuses empty character/plate by
+  name (desktop + API, instead of "Could not read image: "),
+  saving a custom look with no name is refused instead of
+  silently overwriting the previous unnamed "Look", and settings
+  import confirms before replacing settings + presets + looks.
+- **1280×720 CSS**: the 12-button nav rail fits without
+  scrolling, the Relight centre column no longer clips its
+  status/result image, and long repo/path strings wrap inside
+  narrow cards instead of overflowing.
+- Verified with a jsdom human-input simulation (248 checks,
+  real API payloads: every section, Generate format modes and
+  persistence, Relight presets/lights/timeline/sends, Stage
+  groups/tools/pad, Color Correction regression, Models/
+  Extensions/Updates/Customize, settings import/export, offline
+  and bad-folder error states) plus API error probes.
+
+## v0.264.0 — Overnight polish: Home, installer, Customize, docs, speed
+
+- **Home dashboard**: hero quick actions to Generate / Relight /
+  Color Correction / Stage, feature cards that are real actions,
+  a Recent jobs panel (top 5, open straight into Relight or
+  Color Correction, unavailable jobs name their status and the
+  next step), system-status cards (engine, models incl. partial
+  downloads, FFmpeg, device, extensions, presets) linking to the
+  section that fixes each, and a first-run three-step guide with
+  an empty state that names the next action.
+- **Installer GUI**: same design tokens as the app, options
+  grouped (What updates / Preferences / Progress), progress bar
+  with a truthful stage word + percent text alongside the log.
+- **Customize live preview**: theme buttons carry gradient
+  swatches; hovering/focusing a theme, accent pair or density
+  previews it on a scoped panel (nav, primary button, slider,
+  Color Correction stage colours) without applying it — click
+  applies and saves, colour pickers preview live and apply on
+  Save, leaving restores the saved appearance. Stage colours are
+  single-sourced in `:root` for the studio and the preview.
+- **Docs**: README gains the Color Correction / effects v2
+  section and keyboard shortcuts, new `docs/COLOR_CORRECTION.md`,
+  and the Pages site feature list covers the desktop app.
+- **Performance**: Color Correction preview requests coalesce
+  (identical asks absorbed by the in-flight render, edits during
+  a render queue one latest-only follow-up instead of a request
+  per edit) with a 24-entry LRU cache keyed by job+frame+stack;
+  look thumbnails lazy-load; the effects registry + looks load
+  once per launch in parallel (retry only after a failed load).
+  jsdom harness 19/19; Home render ~1.23 ms, cached preview
+  paint ~1.03 ms on the build machine.
+
+## v0.263.0 — Overnight polish: simulation fixes, keyboard, accessibility, CEP Color
+
+- **Human-input simulation** (jsdom, real API payloads, 181/181 —
+  every tab, the full Color Correction journey, Relight
+  tabs/search, format modes, Stage groups) found and fixed:
+  appending the same stack preset twice duplicated layer uids
+  the engine refuses (preview/save/export all failed); dragging
+  a chain card forward onto the next card was a silent no-op;
+  the inspector went stale after card bypass/strength/blend
+  edits; chain/chip/inspector rebuilds dropped keyboard focus;
+  empty stack presets saved silently and preset overwrite had
+  no confirm; export double-click reported "Render failed:
+  already running" (button now disables while rendering);
+  bypass-all on an empty/all-locked chain claimed success;
+  unavailable tools were disabled buttons whose reason keyboard
+  users could never discover (now focusable, aria-disabled,
+  explains on click); replacing/clearing a chain with locked
+  layers now confirms; Before compare with no before frame
+  painted a broken-image box.
+- **Keyboard**: `?` shortcuts help overlay (also a nav button),
+  Ctrl+Tab / Ctrl+Shift+Tab and Alt+1–9 section switching, `/`
+  focuses the section search, and in Color Correction hold `\`
+  (or the new Hold for Before button) to peek at the before
+  frame, B bypass, Ctrl+D duplicate, Delete, Alt+←/→ move
+  layer, ←/→ select in the chain, Ctrl+S save stack, Ctrl+E
+  render/export. Player shortcuts keep their keys; nothing
+  fires while typing in a field.
+- **Accessibility**: aria-current nav, labelled sections, chain
+  cards as a list with descriptive labels, named icon buttons,
+  associated inspector labels, focus preserved across rebuilds,
+  focus-within chain ring. Contrast computed for all six
+  themes: text/muted/pill/micro/stage chips clear 4.5:1;
+  accent-as-text (slider values) failed on four themes and the
+  violet swatch, so it now goes through a JS-lightened
+  `--accent-text` token; timeline pass chip lifted from 4.47:1.
+- **CEP Color tab**: open a job's saved stack
+  (`effects_stack.json`) or a stack preset (built-ins + your
+  `~/.amvfx/effect_stacks.json`) and apply it to the active
+  comp as one adjustment layer — record-only opacity slider
+  per layer plus the closest built-in AE effect at defaults
+  where one exists, with per-layer notes for everything not
+  translated (values, blend, target, pass-aware behaviour).
+  ScriptUI panel has no Color tab (noted in AE/README).
+
+## v0.262.0 — Visual verification fixes + Color Correction render/export
+
+- **Color Correction can finally render**: the layer chain grades
+  **every frame** of the job (pass-aware, the same engine as the
+  preview) and exports through the Output Module rules —
+  exclusive image sequence (`<job>/color/frame_0000.png…`) **or**
+  video (`<job>/color.mp4`), container/codec validated before any
+  frame renders, single-frame jobs forced to sequence, atomic
+  publish so a cancel/failure leaves the previous colour render
+  untouched. The stack and a render record are saved into the job
+  folder. New Export mode + **Render / Export** button with
+  progress (cancellable) in the Color Correction tab; API job
+  kind `color-render` and `POST /api/effects/render`.
+- **Timeline layer effects** accept Color Correction stack layers
+  (schema-v2 `effect_id` entries) and run them through the same
+  stack engine; legacy simple/post effects still apply after.
+- **Visual verification**: no headless browser is available on
+  the build machine (the bundled Chromium is policy-gated to the
+  user's browser; Playwright/Puppeteer downloads are blocked), so
+  this was a jsdom DOM harness (63/63, real API payloads) + CSS
+  layout audit at 1920×1080 / 1440×900 / 1280×720 — not pixel
+  screenshots. Fixes: nav film-strip perforations no longer
+  swallow clicks on nav buttons; number inputs nested in row
+  labels no longer stretch vertically; the page column caps at
+  1280px and centres instead of leaving a ~540px dead gutter at
+  1920 wide (studios stay full-bleed); Color Correction scopes/
+  chain shrink at 720p so the preview stage keeps its size;
+  studio side columns narrow at 1280 wide so the centre preview
+  is not a sliver; studio controls 34px; micro-label contrast
+  lifted. Your on-machine look remains the visual gate.
+
+## v0.261.0 — Whole-app UI polish (no more slider walls)
+
+- **Format Options is contextual** (Generate + Relight): only
+  the fields the selected format actually honours are shown —
+  the same relevance set the render payload uses, EXR companion
+  included (sequence 15 fields, video 18, video+EXR 22, EXR
+  14) — grouped into collapsible Image / Resize & Crop /
+  Video Encode / EXR / Sequence sections with a changed-count
+  badge per section. Ids, listeners and persistence unchanged.
+- **Stage & Looks**: the 70 "Make your own look" sliders build
+  into Colour / Lens & Glow / Distortion / Particles /
+  Atmosphere groups (first open), with search and per-group
+  changed badges; the 45 stage tools get the same treatment
+  (Placement & Alpha / Outline, Glow & Shadow / Reflection &
+  Match / Atmosphere & Backdrop / Character Finish).
+- **Relight studio**: tool groups are selective-open (first
+  group per tab; clearing a tool search restores that instead
+  of leaving everything expanded), the tab bar scrolls
+  sideways instead of wrapping/clipping in the 340px tools
+  column, the timeline height is viewport-responsive
+  (clamp 140-220px) and the centre player has floor sizes, so
+  1280x720 / 1440x900 / 1920x1080 cannot overlap.
+- **Global polish**: one spacing/radius/control-height/type
+  token set, panels separated with consistent margins and
+  max-width instead of flush stacking, heading hierarchy,
+  slider labels with the value right-aligned on the label
+  line, button hierarchy, thin scrollbars, visible focus
+  rings (summaries included), empty states, and collapsible
+  sections in Generate (Profile/device/speed, Trim & size,
+  Pass tools & FFmpeg), Models (online discovery), Updates
+  (diagnostics & cleanup, auto-update settings) and Customize
+  (Appearance, hero media, settings file) — core actions stay
+  outside the groups.
+- **Presets** now links into the Color Correction Looks
+  browser (same looks, thumbnails on your frame, stack
+  presets) instead of duplicating it.
+
+## v0.260.0 — Color Correction tab (MBL-style studio)
+
+- New top-level **Color Correction** tab between Stage & Looks
+  and Presets, replacing the Effects & Colour panels that used
+  to sit inside Generate / Relight / Stage (each keeps a slim
+  "Open Color Correction" link card sharing the job folder and
+  frame — this also un-crushes the Relight studio). Layout
+  follows docs/UI_RESEARCH_2026-12-20.md §7: fixed-height
+  studio, no page scroll, columns scroll internally.
+- Left Looks browser: categories (All / Stack presets / AMV
+  Looks / Custom looks) + search; thumbnails rendered on your
+  own job frame (looks via /api/looks/previews, stack presets
+  via /api/effects/apply); click replaces the chain, Append
+  adds to it; stack-preset save/delete CRUD. AMV Looks map
+  their core grade onto compound layers, with any unmapped
+  spatial fields named in the status line, never faked.
+- Centre preview: job folder + frame picker defaulting from
+  the Relight job, before/after/split compare, scopes dock
+  (histogram/waveform/parade/vectorscope, before or after).
+  Live preview is debounced through /api/effects/apply and
+  stale responses are dropped.
+- Right Tools grid: all 60 compound effects grouped by
+  category with stage chips and pass needs, search, click or
+  drag to add (the two pass-chain-only effects are disabled
+  with their reason). Below it, the inspector edits the
+  selected layer: name, target (frame/subject/background),
+  strength/opacity, blend mode, enabled/locked, reset, and
+  every typed parameter grouped in collapsible sections —
+  slider+number, colour picker + hex, enum select, bool
+  toggle, and a points mini-editor (canvas + numeric rows)
+  for curves/hue points.
+- Bottom layer chain in execution order: Subject/Matte/Lens/
+  Camera/Post stage filter, drag-drop reorder (tools drag in
+  too), keyboard move buttons, bypass, strength slider, blend
+  select, duplicate/delete/lock, bypass-all, clear, starter
+  chain. Save/load the stack to the job folder
+  (effects_stack.json).
+- CSS design system for the tab (spacing/typography tokens,
+  panel headers, internal scroll, collapse under 1100px,
+  themes/forced-colors/reduced-motion honoured); nav list now
+  scrolls internally so every tab stays reachable.
+
+## v0.259.0 — Effects engine v2 (compound effects, layer schema v2)
+
+- Registry: the 164 single-slider entries (124 one-param, 32
+  zero-param) merge into 60 compound effects with 330 grouped,
+  typed params (float/int/color/points/enum/bool/text, each
+  with default, neutral, min/max, step, group) and an MBL chain
+  stage (Subject/Matte/Lens/Camera/Post) per effect. Bloom
+  (threshold/knee/radius/strength/tint/spec-mix/anamorphic),
+  halation, diffusion, depth blur/DOF, vignette
+  (feather/roundness/centre/colour/protect), grain, chromatic
+  aberration, split toning, duotone/sepia/bleach/teal-orange/
+  cross, tone pivots, posterize, outline/edge glow/light wrap,
+  expanded qualifier, curves + hue-vs points, lift/gamma/gain/
+  offset, cleaning (denoise methods, deband, morphology, edge
+  clean), pass colour (CLAHE clip/tiles, levels), and stage
+  shadow/reflection/rim/glow/outline/match/backdrop compounds.
+  Every legacy effect_id is an alias; saved stacks/presets
+  migrate (other params neutral). Missing v1 fields registered:
+  cel steps, specular, shadow strength/tint, contrast, glow,
+  gobo, god rays, composite alpha, style.
+- Layer schema v2 {uid, effect_id, name, enabled, opacity,
+  blend, params, target, locked}; mix migrates to opacity.
+  apply_stack renders per-layer buffers composited with the 15
+  timeline blend modes; duplicates are meaningful, bypass and
+  subject/background targets honoured. No silent no-ops: 58/60
+  effects render in preview (non-post relight as noted
+  pass-based approximations, pseudo light fields as nested
+  key/fill/rim/back lights, stage effects composited over a
+  plate/alpha); pass.geometry and pass.matte_from_luma are
+  honestly excluded with descriptor reasons and refused in
+  colour stacks. Neutral params are byte-identical where the
+  descriptor says so (stage re-composites by design).
+- Validation: typed param validation/clamping, unique uids,
+  blend/target allowlists, geometry flagged/refused.
+  compile_stack preserves every layer (ordered colour/fx/clean/
+  pass/relight/stage sections, duplicates, opacity/blend) plus
+  sparse flat relight/stage dicts with notes for params the
+  flat dicts cannot carry.
+- Persistence/API: stack JSON save/load in the job folder
+  (effects_stack.json), preset delete, GET /api/effects schema
+  v2 with categories/stages/blend modes/targets/aliases,
+  POST /api/effects/apply returns before_scopes + unique
+  preview paths, POST /api/effects/stack save/load.
+  pass_tools ops gain real params (CLAHE clip/tiles, kernels,
+  bilateral sigmas, vignette/grain/pixelate amounts).
+
+## v0.258.3 — Desktop/installer favicon truth
+
+- Both renderer pages declared the ICO favicon `sizes="any"`,
+  but `favicon.ico` contains exactly 16/32/48px; Chrome treats
+  a `sizes="any"` ICO as beating the SVG, so the SVG favicon
+  was never used. The ICO now declares its real sizes.
+- The SVG favicon pointed at the full `icon.svg` artwork,
+  whose speedlines/moon/sparkle turn to mush at tab size; it
+  now uses the simplified `icon-small.svg` mark (same as the
+  Pages site favicon). The in-page brand mark is unchanged.
+
+## v0.258.2 — Stage alpha-1024 cached-upgrade warning
+
+- Cached stage alpha upgrade (512 -> 1024) now names the
+  upgrade in warnings like a fresh upgrade; previously the
+  cache-hit path upgraded silently.
+
+## v0.258.1 — Updater cache-bust (stale VERSION fix)
+
+- Update check said "up to date" minutes after a push because
+  raw.githubusercontent.com serves Cache-Control: max-age=300.
+  `remote_version()`, recent-commits, models.json and the zipball
+  download now cache-bust with a unique query, and every updater
+  fetch sends Cache-Control/Pragma: no-cache. Installer
+  self-update check/download get the same treatment.
+
 ## v0.258.0 — Effects & Colour section UI + stage light XYZ controls
 
 - Shared Effects & Colour panel in Generate Passes, Anime

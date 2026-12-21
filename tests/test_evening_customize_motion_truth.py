@@ -111,8 +111,8 @@ def test_customize_unsaved_edits_survive_immediate_saves():
 
 
 def test_nav_density_toggle_state_marked():
-    assert 'querySelectorAll("[data-nav]")' in JS
-    assert 'querySelectorAll("[data-density]")' in JS
+    assert 'querySelectorAll("button[data-nav]")' in JS
+    assert 'querySelectorAll("button[data-density]")' in JS
     css = _read("desktop", "renderer", "styles.css")
     assert "[data-nav].on" in css and "[data-density].on" in css
 

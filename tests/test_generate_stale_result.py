@@ -48,7 +48,8 @@ def test_generate_busy_error_and_snapshot_truth():
     assert '$("gen-run").disabled = false' in GEN
     # snapshot taken at click; body posts the snapshot, not live field
     assert "const input = " in GEN
-    assert "input: input," in GEN
+    assert "generatePayload(input)" in GEN
+    assert "input: input," in JS  # in shared generatePayload
     # empty input refused before a job starts
     assert "pick an image or video" in GEN
     # finished-after-input-change: history kept, previews not painted

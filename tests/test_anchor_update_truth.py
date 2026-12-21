@@ -81,7 +81,7 @@ def test_check_garbage_remote_version():
             assert info["latest"] is None
             assert info["update_available"] is False
         updater._fetch = lambda url: b"999.0.0\n" \
-            if url.endswith("/VERSION") else b"[]"
+            if "/VERSION?" in url else b"[]"
         info = updater.check_for_update(".")
         assert info["error"] is None and info["update_available"]
     finally:

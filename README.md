@@ -146,9 +146,15 @@ the same five passes the Blender add-on and the AE panels consume.
 
 AMVFX is a real installed application, not a browser tab: a
 navigation-pane window (Home, Generate Passes, Anime Relight,
-Presets, Extensions, Updates, Customize — vertical pane or
-horizontal tabs) with themes, accent colours, animations and your
-own hero edit clip. Host extensions cover After Effects (ScriptUI +
+Stage & Looks, Color Correction, Presets, Models, Extensions,
+Updates, Customize — vertical pane or horizontal tabs) with
+themes, accent colours (live-previewed in Customize before they
+apply), animations and your own hero edit clip. Home is a
+dashboard: quick actions to Generate / Relight / Color Correction
+/ Stage, your recent jobs (open straight into Relight or Color
+Correction), and system-status cards (engine, models, FFmpeg,
+device, extensions, presets) that link to the section that fixes
+each one; a first run shows the three steps to a relit scene. Host extensions cover After Effects (ScriptUI +
 CEP), Blender, DaVinci Resolve and Fusion/Nuke EXR, and you can add
 your own via `~/.amvfx/extensions/*.json`. Auto-updates run on a
 schedule with notification + cancellable countdown; updates and the
@@ -156,6 +162,66 @@ installer GUI replace only the app and extensions — models, venv,
 settings, customization and custom presets are preserved, and a
 model is removed only when a release replaces/retires it, with
 notice first. See `desktop/README.md`.
+
+Generate is card-driven: toggle the nine passes (schematic
+thumbnails, descriptions, Lite/GPU pills; an explicit selection
+persists, profile defaults stay defaults), compare the four speed
+profiles visually (relative work index, then preflight time
+estimates for your clip), and read a preflight checklist
+(input/passes/output/disk/device/FFmpeg) before generating.
+Relight Studio handles are labelled per light with a synced
+selected-light inspector and toolbar chip, looks filter by
+category/search, the timeline zooms to 12× with an adaptive
+ruler, and scopes carry labelled graticules. Stage previews the
+character and plate you picked (image or job frame) and compares
+Composite / Before (plate) / Split / Shadow.
+
+## Color Correction — layer-chain grading (effects v2)
+
+The **Color Correction** tab is a Magic Bullet Looks-style studio:
+a Looks browser (stack presets + AMV Looks, thumbnails rendered on
+your own frame), a before/after/split preview with scopes
+(histogram, waveform, parade, vectorscope), a Tools grid, a typed
+inspector, and a bottom **layer chain** you build by clicking or
+dragging tools in — as cards or as a left-to-right **node graph**
+(click to select, drag to reorder). **Grab still** saves graded
+(or relit) frames to a gallery stills library you can
+wipe-compare against the live preview; scopes run single, 2-up
+or 4-up with clipping indicators and a skin-tone line. Preview
+quality is Proxy 480 / Balanced 960 / Full in both studios
+(preview only — renders stay full-resolution), a render work
+area (I/O in/out points) renders just that frame range with
+original frame numbers, snapshots can split-screen against the
+live chain (A vs B, swap included), and Relight lights orbit
+on a 3D-ish gizmo pad (front/right/back, hollow = behind). Effects v2 merged the old single-slider entries
+into **62 compound effects with 342 grouped, typed settings**,
+each tagged with an MBL stage (Subject / Matte / Lens / Camera /
+Post). Every layer has bypass, strength, one of 15 blend modes, a
+target (frame / subject / background) and a lock; duplicates are
+meaningful, saved stacks from older versions migrate through
+legacy aliases, and the stack saves into the job folder
+(`effects_stack.json`). **Render / Export** grades every frame of
+the job pass-aware to an image sequence (`<job>/color/`) or video
+(`<job>/color.mp4`) with atomic publish. Two pass-chain-only
+effects are honestly refused in a colour stack, with the reason
+shown. The After Effects CEP panel's Color tab can apply a saved
+stack or stack preset to the active comp as an adjustment layer
+(record-only sliders plus mapped built-in effects, with notes for
+anything not translated). Production tools: Lift/Gamma/Gain/
+Offset colour wheels (puck + master slider, synced with the
+numeric params), RGB/R/G/B and hue-vs curve editors with
+draggable points, a qualifier eyedropper + show-mask toggle,
+undo/redo with chain snapshots (compare/restore), and
+categorised starter looks (Anime Clean, Neon Night, Sunset
+Film, Horror, Mono Ink…) thumbnailed on your frame.
+
+Keyboard: `?` opens the shortcut help anywhere; `Ctrl+Tab` /
+`Alt+1`–`9` switch sections; `/` focuses the section search. In
+Color Correction hold `\` to peek at the before frame, `B`
+bypasses the selected layer, `Ctrl+D` duplicates, `Delete`
+removes, `Alt+←/→` moves it, `←/→` selects in the chain,
+`Ctrl+S` saves the stack and `Ctrl+E` renders/exports. Shortcuts
+pause while you type in a field. Full guide: [docs/COLOR_CORRECTION.md](docs/COLOR_CORRECTION.md).
 
 ## Anime Relight — all passes, not depth alone
 

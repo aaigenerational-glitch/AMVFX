@@ -2692,3 +2692,160 @@ function amvfxSelectedSource() {
     var info = amvfxParse(res.slice(3));
     return "OK:" + info.path + "|" + info.start + "|" + info.end;
 }
+
+/* ---------- Color Correction bridge (v0.266.0) ----------
+ * Apply a desktop Color Correction stack / stack preset to the
+ * active comp as ONE adjustment layer. Minimal honest bridge:
+ * per layer a record-only opacity slider, plus the closest
+ * built-in AE effect at AE DEFAULTS where a credible equivalent
+ * exists (probed in app.effects, display-name fallback).
+ * AMVFX parameter values, blend modes, targets (subject /
+ * background) and pass-aware behaviour are NOT translated --
+ * every layer's note says what happened, and the exact grade
+ * still comes from Render / Export in the desktop app. */
+var AMVFX_CC_EFFECT_MAP = {
+    "colour.balance": [["ADBE Color Balance", "Color Balance"],
+                       ["ADBE HUE SATURATION", "Hue/Saturation"]],
+    "colour.exposure": [["ADBE Exposure2", "Exposure"]],
+    "colour.tone": [["ADBE CurvesCustom", "Curves"]],
+    "colour.lift_gamma_gain": [["ADBE CurvesCustom", "Curves"]],
+    "colour.curves": [["ADBE CurvesCustom", "Curves"]],
+    "colour.hue_vs": [["ADBE HUE SATURATION", "Hue/Saturation"]],
+    "colour.qualifier": [["ADBE Lumetri", "Lumetri Color"]],
+    "colour.split_toning": [["ADBE Tint", "Tint"]],
+    "colour.look": [["ADBE Lumetri", "Lumetri Color"],
+                    ["ADBE Tint", "Tint"]],
+    "colour.channels": [["ADBE Channel Mixer", "Channel Mixer"]],
+    "pass.levels": [["ADBE Levels2", "Levels"]],
+    "pass.contrast_stretch": [["ADBE Levels2", "Levels"]],
+    "pass.invert": [["ADBE Invert", "Invert"]],
+    "fx.blur": [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    "fx.depth_blur": [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    "fx.diffusion": [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    "fx.detail": [["ADBE Sharpen", "Sharpen"]],
+    "fx.bloom": [["ADBE Glo2", "Glow"]],
+    "fx.halation": [["ADBE Glo2", "Glow"]],
+    "fx.edge_glow": [["ADBE Glo2", "Glow"]],
+    "fx.light_wrap": [["ADBE Glo2", "Glow"]],
+    "relight.god_rays": [["ADBE Glo2", "Glow"]],
+    "fx.drop_shadow": [["ADBE Drop Shadow", "Drop Shadow"]],
+    "fx.vignette": [["CC Vignette", "CC Vignette"]],
+    "fx.grain": [["ADBE Noise2", "Noise"],
+                 ["ADBE Add Grain", "Add Grain"]],
+    "fx.posterize": [["ADBE Posterize", "Posterize"]],
+    "clean.denoise": [["ADBE Remove Grain", "Remove Grain"]]};
+function amvfxApplyColorStackJson(json) {
+    try {
+        var arg = amvfxParse(json);
+        var layers = arg.layers;
+        if (!(layers instanceof Array) || !layers.length)
+            return "ERROR:No stack layers to apply — open a " +
+                   "saved stack or load a preset first.";
+        var comp = app.project ? app.project.activeItem : null;
+        if (!comp || !(comp instanceof CompItem))
+            return "ERROR:Open a composition first — the stack " +
+                   "applies as an adjustment layer in the " +
+                   "active comp.";
+        var name = String(arg.name || "Color stack").slice(0, 60);
+        var notes = [], mapped = 0, i, layer;
+        app.beginUndoGroup("AMVFX: apply color stack");
+        try {
+            var adj = comp.layers.addSolid([0, 0, 0],
+                "AMVFX Color — " + name +
+                " (record only — values not translated)",
+                comp.width, comp.height, comp.pixelAspect,
+                comp.duration);
+            adj.adjustmentLayer = true;
+            try { adj.moveToBeginning(); } catch (e0) {}
+            adj.label = 9;
+            var probe = amvfxTlProbeEffects();
+            var parade = adj.property("ADBE Effect Parade");
+            var count = Math.min(layers.length, 64);
+            for (i = 0; i < count; i++) {
+                layer = layers[i] || {};
+                var lname = String(layer.name ||
+                    layer.effect_id || ("layer " + (i + 1)))
+                    .slice(0, 48);
+                var opacity = parseFloat(layer.opacity);
+                if (!isFinite(opacity)) opacity = 1;
+                opacity = Math.max(0, Math.min(1, opacity));
+                try {
+                    var ctl = parade.addProperty(
+                        "ADBE Slider Control");
+                    ctl.name = (i + 1) + ". " + lname +
+                        " opacity % (record only)";
+                    ctl.property(1).setValue(
+                        Math.round(opacity * 100));
+                } catch (e1) {
+                    notes.push(lname + ": record slider failed (" +
+                               e1.toString() + ")");
+                }
+                var candidates =
+                    AMVFX_CC_EFFECT_MAP[String(layer.effect_id)];
+                if (!candidates) {
+                    notes.push(lname + " (" + layer.effect_id +
+                        "): no built-in AE equivalent mapped; " +
+                        "record slider only");
+                    continue;
+                }
+                var hit = null, c;
+                for (c = 0; c < candidates.length && !hit; c++)
+                    hit = probe[candidates[c][0]] ||
+                        probe["display:" +
+                              candidates[c][1].toLowerCase()];
+                if (!hit) {
+                    notes.push(lname + ": maps to " +
+                        candidates[0][1] + " but that effect " +
+                        "was not found in app.effects; " +
+                        "record slider only");
+                    continue;
+                }
+                try {
+                    var fx = parade.addProperty(hit.matchName);
+                    fx.name = "AMVFX " + (i + 1) + ". " + lname +
+                        " (" + hit.displayName +
+                        ", defaults — tune in Effect Controls)";
+                    try {
+                        fx.enabled = layer.enabled !== false;
+                    } catch (e2) {}
+                    mapped++;
+                    if (layer.blend && layer.blend !== "normal")
+                        notes.push(lname + ": blend '" +
+                            layer.blend + "' not translated");
+                    if (layer.target && layer.target !== "frame")
+                        notes.push(lname + ": target '" +
+                            layer.target + "' is pass-aware in " +
+                            "AMVFX; the AE effect grades the " +
+                            "whole frame");
+                } catch (e3) {
+                    notes.push(lname + ": adding " +
+                        hit.displayName + " failed (" +
+                        e3.toString() + "); record slider only");
+                }
+            }
+            try {
+                adj.comment = "AMVFX Color Correction stack: " +
+                    name + " | source: " +
+                    String(arg.source || "") + " | " + count +
+                    " layer(s), " + mapped +
+                    " mapped to AE effects at defaults. " +
+                    "Parameter values are record-only; render " +
+                    "in the desktop Color Correction tab for " +
+                    "the exact grade.";
+            } catch (e4) {}
+            app.endUndoGroup();
+        } catch (e) { app.endUndoGroup(); throw e; }
+        var status = "Applied “" + name + "” as an adjustment " +
+            "layer in “" + comp.name + "”: " + count +
+            " layer(s) recorded, " + mapped +
+            " mapped to built-in AE effects at defaults " +
+            "(values not translated — tune in Effect " +
+            "Controls, or Render / Export in AMVFX for the " +
+            "exact grade).";
+        if (notes.length)
+            status += " Notes: " + notes.join("; ") + ".";
+        return "OK:" + status;
+    } catch (e) {
+        return amvfxErr(e, "Apply color stack failed");
+    }
+}

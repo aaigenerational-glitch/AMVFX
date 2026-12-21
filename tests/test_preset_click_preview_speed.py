@@ -65,5 +65,10 @@ def test_preview_downscales_and_caches(tmp_path):
 
 def test_drag_uses_smaller_preview_and_release_full():
     src = open(APP_JS).read()
-    assert "preview_width: relLightDragging ? 480 : 720" in src
+    # Bundle 24: width comes from the proxy-quality setting;
+    # dragging still caps smaller than the chosen width and
+    # release re-renders at that width (liveRelight on
+    # pointerup). Balanced drags at 480, Full drags at 720.
+    assert "preview_width: previewWidthFor(relLightDragging)" in src
+    assert 'return q === "full" ? 720 : 480' in src
     assert "setTimeout(liveRelight, 20)" in src

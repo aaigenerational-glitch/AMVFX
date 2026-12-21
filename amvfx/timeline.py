@@ -6,6 +6,7 @@ library, host panels and the CLI all read the same document:
     {"kind": "amvfx-timeline", "schema": 1, "name": ..., 
      "job_dir": ..., "fps": 24.0, "frames": N,
      "width": W, "height": H, "scene_cuts": [frame, ...],
+     "markers": [{"id", "frame", "name", "color"}, ...],
      "layers": [layer, ...],          # bottom -> top
      "lights": [...], "ambient": {"color": ..., "intensity": ...},
      "relight_settings": {...}, "warnings": [...],
@@ -20,8 +21,21 @@ Layer:
      (0..100), "effects": [{"type", "params"}], 
      "relight_settings": {...} or None,
      "keyframes": [{"frame", "property", "value", "easing"}],
+     "transition_in": {"type": cross_dissolve|dip_to_black|
+     dip_to_white, "duration_frames", "easing"} or None,
      "overlay": {...} (overlay layers), "light": {...} (light
      layers)}
+
+Transitions (bundle 17) live on the INCOMING layer and run
+over its first ``duration_frames``: a cross dissolve ramps the
+incoming layer's opacity over whatever is below it (overlap
+the previous clip under it for a true dissolve; with nothing
+below it fades up from black), a dip first fades the stack
+below to black/white, then fades the incoming layer up from
+that colour. Markers are named frames for navigation; ripple
+trimming shifts everything downstream (layers, their absolute
+keyframes, markers, scene cuts, total length) so an edit
+keeps sync instead of opening a gap.
 
 Frame conventions: a layer is active on timeline frames
 ``start_frame <= f < start_frame + duration_frames`` and shows
@@ -60,6 +74,9 @@ BLEND_MODES = ("normal", "multiply", "screen", "overlay", "add",
                "darken", "lighten", "difference")
 EASINGS = ("linear", "smooth", "hold", "ease_in", "ease_out",
            "ease_in_out")
+TRANSITION_TYPES = ("cross_dissolve", "dip_to_black",
+                    "dip_to_white")
+MARKER_COLOR_DEFAULT = "#ffd76a"
 OVERLAY_SOURCES = ("image", "gradient", "solid")
 # Post-chain setting names an effect/adjustment layer (or a layer
 # effect) may drive. Kept in sync with relight._POST_STAGE_FIELDS
@@ -164,6 +181,7 @@ def new_layer(layer_id, name, kind, duration_frames, **kw):
         "effects": kw.pop("effects", []) or [],
         "relight_settings": kw.pop("relight_settings", None),
         "keyframes": kw.pop("keyframes", []) or [],
+        "transition_in": kw.pop("transition_in", None),
     }
     layer.update(kw)  # overlay/light payloads
     return layer
@@ -193,6 +211,270 @@ def active_layers(tl, frame):
             if layer.get("enabled", True)
             and not layer.get("guide", False)
             and layer_active_at(layer, frame)]
+
+
+# ------------------------------------------------------------------
+# transitions + markers (bundle 17)
+def clean_transition(raw, label="transition"):
+    """Transition dict -> schema dict, or None; ValueError on
+    junk (a typo'd type must not silently render as a cut)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be an object or null")
+    ttype = raw.get("type")
+    if ttype not in TRANSITION_TYPES:
+        raise ValueError(
+            f"{label} type {ttype!r} must be one of "
+            f"{', '.join(TRANSITION_TYPES)}")
+    duration = raw.get("duration_frames")
+    if not _is_int(duration) or duration <= 0:
+        raise ValueError(
+            f"{label} duration_frames {duration!r} must be a "
+            "positive integer")
+    easing = raw.get("easing", "smooth")
+    if easing not in EASINGS:
+        raise ValueError(
+            f"{label} easing {easing!r} must be one of "
+            f"{', '.join(EASINGS)}")
+    return {"type": ttype, "duration_frames": int(duration),
+            "easing": easing}
+
+
+def transition_at(layer, frame):
+    """Transition state at ``frame`` or None when not running.
+
+    Returns {type, t, opacity_scale, dip_color, dip_amount}:
+    cross dissolve scales the incoming opacity 0->1; a dip
+    holds the incoming layer out while the stack below fades
+    to the dip colour (dip_amount 0->1 over the first half),
+    then scales the incoming opacity 0->1 over the colour.
+    ``t`` samples the frame centre so a 1-frame transition is
+    half-way, never a duplicate of either side."""
+    raw = layer.get("transition_in")
+    if not raw:
+        return None
+    try:
+        trans = clean_transition(raw)
+    except ValueError:
+        return None
+    local = int(frame) - int(layer.get("start_frame", 0))
+    duration = trans["duration_frames"]
+    if local < 0 or local >= duration:
+        return None
+    t = _ease((local + 0.5) / duration, trans["easing"]) \
+        if trans["easing"] != "hold" else (local + 0.5) / duration
+    if trans["type"] == "cross_dissolve":
+        return {"type": trans["type"], "t": t,
+                "opacity_scale": t, "dip_color": None,
+                "dip_amount": 0.0}
+    color = (0.0, 0.0, 0.0) if trans["type"] == "dip_to_black" \
+        else (1.0, 1.0, 1.0)
+    if t < 0.5:
+        return {"type": trans["type"], "t": t,
+                "opacity_scale": 0.0, "dip_color": color,
+                "dip_amount": t * 2.0}
+    return {"type": trans["type"], "t": t,
+            "opacity_scale": (t - 0.5) * 2.0,
+            "dip_color": color, "dip_amount": 1.0}
+
+
+def clean_markers(raw, frames=None):
+    """Marker list -> schema list sorted by frame; ValueError
+    on junk (duplicate ids, frames outside the timeline)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("markers must be a list")
+    out, seen = [], set()
+    for i, marker in enumerate(raw):
+        if not isinstance(marker, dict):
+            raise ValueError(f"marker {i + 1} must be an object")
+        frame = marker.get("frame")
+        if not _is_int(frame) or frame < 0:
+            raise ValueError(
+                f"marker {i + 1} frame {frame!r} must be a "
+                "non-negative integer")
+        if frames and frame >= frames:
+            raise ValueError(
+                f"marker {i + 1} at frame {frame} is outside "
+                f"the {frames}-frame timeline")
+        mid = marker.get("id") or f"marker-{i + 1}"
+        if not isinstance(mid, str) or not mid.strip():
+            raise ValueError(f"marker {i + 1} id must be text")
+        if mid in seen:
+            raise ValueError(f"duplicate marker id {mid!r}")
+        seen.add(mid)
+        name = marker.get("name") or f"Marker {i + 1}"
+        if not isinstance(name, str) or len(name) > 120:
+            raise ValueError(
+                f"marker {i + 1} name must be text (max 120)")
+        color = marker.get("color") or MARKER_COLOR_DEFAULT
+        try:
+            color = rgb_to_hex(hex_to_rgb(color))
+        except ValueError:
+            raise ValueError(
+                f"marker {i + 1} colour {color!r} is not a "
+                "hex colour") from None
+        out.append({"id": mid, "frame": int(frame),
+                    "name": name, "color": color})
+    return sorted(out, key=lambda m: (m["frame"], m["id"]))
+
+
+def add_marker(tl, frame, name=None, color=None):
+    """New timeline with a marker at ``frame`` (input
+    untouched). The name defaults to ``Marker N``."""
+    out = copy.deepcopy(tl)
+    markers = clean_markers(out.get("markers"),
+                            frames=out.get("frames") or None)
+    taken = {m["id"] for m in markers}
+    n = len(markers) + 1
+    while f"marker-{n}" in taken:
+        n += 1
+    markers.append({"id": f"marker-{n}", "frame": frame,
+                    "name": name or f"Marker {n}",
+                    "color": color or MARKER_COLOR_DEFAULT})
+    out["markers"] = clean_markers(
+        markers, frames=out.get("frames") or None)
+    return out
+
+
+def delete_marker(tl, marker_id):
+    out = copy.deepcopy(tl)
+    markers = clean_markers(out.get("markers"))
+    kept = [m for m in markers if m["id"] != marker_id]
+    if len(kept) == len(markers):
+        raise ValueError(f"no marker with id {marker_id!r}")
+    out["markers"] = kept
+    return out
+
+
+def apply_transition(tl, layer_id, transition_type,
+                     duration_frames, easing="smooth",
+                     extend_previous=True):
+    """Set ``transition_in`` on a layer; returns (timeline,
+    info). With ``extend_previous`` the topmost layer below it
+    that ends exactly at its start is extended under the
+    transition, so a cross dissolve/dip has the outgoing clip
+    to blend from -- info names what happened (or that nothing
+    was below, so it fades from black)."""
+    out = copy.deepcopy(tl)
+    layer = get_layer(out, layer_id)
+    trans = clean_transition(
+        {"type": transition_type,
+         "duration_frames": duration_frames, "easing": easing})
+    if trans["duration_frames"] > layer["duration_frames"]:
+        raise ValueError(
+            f"transition of {trans['duration_frames']} frames "
+            f"is longer than layer {layer_id!r} "
+            f"({layer['duration_frames']} frames)")
+    layer["transition_in"] = trans
+    info = {"extended": None,
+            "note": "the transition fades from what is below "
+                    "(black if nothing)"}
+    if extend_previous:
+        start = layer["start_frame"]
+        index = out["layers"].index(layer)
+        for below in reversed(out["layers"][:index]):
+            end = below["start_frame"] + below["duration_frames"]
+            if end == start and not below.get("guide"):
+                below["duration_frames"] += \
+                    trans["duration_frames"]
+                info["extended"] = below["id"]
+                info["note"] = (
+                    f"extended {below.get('name', below['id'])!r} "
+                    f"by {trans['duration_frames']} frame(s) "
+                    "under the transition")
+                break
+        if info["extended"] is None:
+            info["note"] = ("no clip ends where this layer "
+                            "starts; the transition fades "
+                            "from what is below (black if "
+                            "nothing)")
+    return out, info
+
+
+def ripple_trim(tl, layer_id, edge="tail", delta_frames=None,
+                duration_frames=None):
+    """Ripple trim: change a layer's duration by
+    ``delta_frames`` (or to ``duration_frames``) and shift
+    everything downstream by the same amount -- layers
+    starting at/after the old end, their absolute keyframes,
+    markers, scene cuts and the total length -- so following
+    clips keep sync instead of leaving a gap/overlap.
+    ``edge="head"`` keeps the layer's start fixed and moves
+    its in-point (negative delta trims the head); ``"tail"``
+    keeps the in-point. Returns a NEW timeline."""
+    if edge not in ("head", "tail"):
+        raise ValueError(
+            f"ripple edge {edge!r} must be 'head' or 'tail'")
+    out = copy.deepcopy(tl)
+    layer = get_layer(out, layer_id)
+    old_duration = int(layer["duration_frames"])
+    if duration_frames is not None:
+        if not _is_int(duration_frames) or duration_frames <= 0:
+            raise ValueError(
+                f"duration_frames {duration_frames!r} must be "
+                "a positive integer")
+        delta = int(duration_frames) - old_duration
+    elif _is_int(delta_frames):
+        delta = int(delta_frames)
+    else:
+        raise ValueError(
+            "ripple_trim needs delta_frames or duration_frames")
+    if old_duration + delta <= 0:
+        raise ValueError(
+            f"ripple would leave layer {layer_id!r} with "
+            f"{old_duration + delta} frames")
+    if edge == "head":
+        new_in = int(layer.get("in_frame", 0)) - delta
+        if new_in < 0:
+            raise ValueError(
+                f"ripple head trim of layer {layer_id!r} "
+                f"would need media frame {new_in}; the clip "
+                "has no earlier handle")
+        layer["in_frame"] = new_in
+    old_end = int(layer["start_frame"]) + old_duration
+    layer["duration_frames"] = old_duration + delta
+    if delta:
+        for other in out["layers"]:
+            if other is layer:
+                continue
+            start = int(other.get("start_frame", 0))
+            trans = other.get("transition_in") or {}
+            # A clip overlapping only for its transition is
+            # downstream of the cut even though it starts
+            # before the extended outgoing clip ends.
+            downstream = start >= old_end or (
+                start > int(layer["start_frame"])
+                and _is_int(trans.get("duration_frames"))
+                and start + trans["duration_frames"] >= old_end)
+            if downstream:
+                other["start_frame"] = \
+                    int(other["start_frame"]) + delta
+                for kf in other.get("keyframes") or []:
+                    if _is_int(kf.get("frame")) and \
+                            kf["frame"] >= old_end:
+                        kf["frame"] = int(kf["frame"]) + delta
+        markers = []
+        for marker in clean_markers(out.get("markers")):
+            if marker["frame"] >= old_end:
+                marker["frame"] += delta
+            markers.append(marker)
+        frames = int(out.get("frames") or 0) + delta
+        if frames <= 0:
+            raise ValueError(
+                "ripple would leave the timeline with no frames")
+        out["frames"] = frames
+        out["markers"] = clean_markers(markers, frames=frames)
+        cuts = []
+        for cut in out.get("scene_cuts") or []:
+            moved = int(cut) + delta if int(cut) >= old_end \
+                else int(cut)
+            if 0 < moved < frames:
+                cuts.append(moved)
+        out["scene_cuts"] = sorted(set(cuts))
+    return out
 
 
 # ------------------------------------------------------------------
@@ -692,7 +974,7 @@ def build_timeline(job_dir, relight_settings=None, name=None):
             job_dir.rstrip(os.sep)) or "timeline"),
         "job_dir": job_dir, "fps": float(fps),
         "frames": int(frames), "width": width, "height": height,
-        "scene_cuts": cuts, "layers": layers,
+        "scene_cuts": cuts, "markers": [], "layers": layers,
         "lights": copy.deepcopy(settings_dict.get("lights") or []),
         "ambient": {"color": settings_dict.get("ambient_color"),
                     "intensity": settings_dict.get(
@@ -756,6 +1038,11 @@ def validate_timeline(tl, job_dir=None):
             _is_int(c) and 0 <= c < max(frames, 1) for c in cuts):
         errors.append(f"scene_cuts {cuts!r:.80} must be frame "
                       "numbers inside the timeline")
+    try:
+        clean_markers(tl.get("markers"),
+                      frames=frames or None)
+    except ValueError as exc:
+        errors.append(str(exc))
     root = job_dir or tl.get("job_dir")
     layers = tl.get("layers")
     if not isinstance(layers, list):
@@ -848,6 +1135,17 @@ def validate_timeline(tl, job_dir=None):
             errors.append(f"{label} effects must be a list")
         else:
             for effect in effects:
+                if isinstance(effect, dict) and \
+                        effect.get("effect_id"):
+                    # Compound Color Correction stack layer.
+                    from . import effects as _fx
+                    try:
+                        _fx.validate_stack([effect])
+                    except ValueError as exc:
+                        errors.append(
+                            f"{label} colour stack layer "
+                            f"{effect.get('effect_id')!r}: {exc}")
+                    continue
                 if not isinstance(effect, dict) or \
                         not isinstance(effect.get("type"), str):
                     errors.append(f"{label} effect {effect!r:.60} "
@@ -884,6 +1182,21 @@ def validate_timeline(tl, job_dir=None):
                         f"{label} keyframe easing "
                         f"{kf.get('easing')!r} is not one of "
                         f"{', '.join(EASINGS)}")
+        if layer.get("transition_in") is not None:
+            try:
+                trans = clean_transition(
+                    layer["transition_in"],
+                    f"{label} transition_in")
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                if _is_int(duration) and \
+                        trans["duration_frames"] > duration:
+                    warnings.append(
+                        f"{label} transition runs "
+                        f"{trans['duration_frames']} frames, "
+                        f"longer than the {duration}-frame "
+                        "layer; it never finishes")
         settings = layer.get("relight_settings")
         if settings is not None and not isinstance(settings, dict):
             errors.append(f"{label} relight_settings must be an "
@@ -927,6 +1240,9 @@ def split_layer(tl, layer_id, frame):
     right["in_frame"] = int(layer.get("in_frame", 0)) + \
         (int(frame) - start)
     right["duration_frames"] = start + duration - int(frame)
+    # The right segment is a continuation, not an entrance:
+    # inheriting transition_in would dissolve mid-clip.
+    right["transition_in"] = None
     layer["duration_frames"] = int(frame) - start
     layer["keyframes"] = [kf for kf in layer.get("keyframes") or []
                           if kf.get("frame", 0) < frame]
@@ -1130,6 +1446,8 @@ def _effect_settings(effects, notes):
     for effect in effects or []:
         if not isinstance(effect, dict):
             continue
+        if effect.get("effect_id"):
+            continue  # compound stack layer: apply_effects runs it
         etype = effect.get("type")
         params = effect.get("params") or {}
         if etype in SIMPLE_EFFECT_TYPES:
@@ -1152,6 +1470,22 @@ def apply_effects(image, effects, frame_index=0, notes=None,
     grayscale) to an image via the relight post chain."""
     post, simple = _effect_settings(effects, notes)
     out = np.asarray(image, dtype=np.float32)
+    # Color Correction stack layers (schema-v2 entries with
+    # effect_id) run in list order through the same apply_stack
+    # the CC tab previews/exports with, interleaved honestly:
+    # they grade first, then the legacy simple/post subset.
+    stack = [e for e in (effects or [])
+             if isinstance(e, dict) and e.get("effect_id")]
+    if stack:
+        from . import effects as effects_mod
+        try:
+            out, stack_notes = effects_mod.apply_stack(
+                out, stack, frame_index=int(frame_index))
+        except ValueError as exc:
+            _note(notes, f"colour stack layer skipped: {exc}")
+        else:
+            for note in stack_notes:
+                _note(notes, note)
     for name in simple:
         if name == "invert":
             out = 1.0 - np.clip(out, 0, 1)
@@ -1209,6 +1543,18 @@ def composite_timeline(tl, frame_index, layer_images=None,
         kind = layer.get("kind")
         keyframed = evaluate_keyframes(layer, frame)
         opacity = keyframed.get("opacity", layer.get("opacity", 100))
+        trans = transition_at(layer, frame)
+        dip_applied = False
+        if trans is not None:
+            opacity = float(opacity) * trans["opacity_scale"]
+            if trans["dip_amount"] and canvas is not None:
+                color = np.array(trans["dip_color"],
+                                 np.float32)
+                canvas = canvas.copy()
+                canvas[..., :3] = (
+                    canvas[..., :3] * (1.0 - trans["dip_amount"])
+                    + color * trans["dip_amount"])
+                dip_applied = True
         if kind in ("effect", "adjustment"):
             if canvas is None:
                 _note(notes, f"{kind} layer {layer.get('id')!r} "
@@ -1275,6 +1621,15 @@ def composite_timeline(tl, frame_index, layer_images=None,
             image = np.repeat(image[..., None], 3, axis=2)
         if canvas is None:
             canvas = np.zeros(image.shape[:2] + (3,), np.float32)
+        if trans is not None and trans["dip_amount"] and \
+                not dip_applied:
+            # Nothing below: the dip colour is the backdrop
+            # the incoming layer fades up from.
+            color = np.array(trans["dip_color"], np.float32)
+            canvas = canvas.copy()
+            canvas[..., :3] = (
+                canvas[..., :3] * (1.0 - trans["dip_amount"])
+                + color * trans["dip_amount"])
         if image.shape[:2] != canvas.shape[:2]:
             raise ValueError(
                 f"layer {layer.get('id')!r} image is "
@@ -1368,7 +1723,7 @@ def render_timeline_frame(tl, frame_index, job_dir=None,
 
 
 def render_timeline(tl, out_dir, start_frame=0, end_frame=None,
-                    job_dir=None, progress=None):
+                    job_dir=None, progress=None, cancel_event=None):
     """Render a frame sequence to ``out_dir``/frame_%04d.png
     (1-based names, timeline frame order). Returns a report
     {out_dir, frames, files, warnings}. Refuses to write into
@@ -1394,6 +1749,16 @@ def render_timeline(tl, out_dir, start_frame=0, end_frame=None,
     os.makedirs(out, exist_ok=True)
     notes, files = [], []
     for frame in range(start, end):
+        if cancel_event is not None and cancel_event.is_set():
+            # Render-queue cancel (bundle 19): stop between
+            # frames; frames already written stay, named as a
+            # partial sequence by the queue history.
+            from .pipeline import CancelledError
+            raise CancelledError(
+                f"timeline render cancelled at frame "
+                f"{frame - start + 1}/{end - start}; "
+                f"{len(files)} frame(s) already written in "
+                f"{out} are a partial sequence")
         image = render_timeline_frame(tl, frame, job_dir=job or None,
                                       notes=notes, _cache={})
         path = os.path.join(out, f"frame_{frame + 1:04d}.png")
@@ -1404,6 +1769,15 @@ def render_timeline(tl, out_dir, start_frame=0, end_frame=None,
     return {"out_dir": out, "frames": len(files), "files": files,
             "start_frame": start, "end_frame": end,
             "fps": tl.get("fps"),
+            # Audio truth (bundle 18): the timeline renders a
+            # PNG sequence, which cannot carry audio; the
+            # waveform lane is for sync reference only.
+            "audio": {"ok": False, "mode": "none",
+                      "note": "timeline renders a PNG sequence "
+                              "— silent by design; mux the "
+                              "original audio in your editor "
+                              "(the waveform lane is the sync "
+                              "reference)"},
             "warnings": list(dict.fromkeys(notes))}
 
 

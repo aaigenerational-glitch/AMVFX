@@ -395,11 +395,18 @@ Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
   });
 function showTab(name) {
   Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
-    function (b) { b.classList.toggle("active", b.dataset.tab === name); });
+    function (b) { var on = b.dataset.tab === name;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false"); });
   Array.prototype.forEach.call(document.querySelectorAll(".tab"),
     function (s) { s.classList.toggle("active", s.id === "tab-" + name); });
   if (name === "library") { loadLibrary(); loadTimelineLibrary(); }
   if (name === "studio") refreshStage();
+  if (name === "color") {
+    ccRefreshPresets();
+    if (!$("ccJobDir").value.trim() && $("jobDir").value.trim())
+      $("ccJobDir").value = $("jobDir").value.trim();
+  }
 }
 
 /* ---------- pickers ---------- */
@@ -558,6 +565,10 @@ function queueHasActive(src) {
 }
 function renderQueue() {
   var box = $("queueList"); box.innerHTML = "";
+  if (!state.queue.length)
+    box.innerHTML = '<p class="hint emptyState">No clips queued ' +
+      'yet — add the current source or files to run them in ' +
+      'order.</p>';
   state.queue.forEach(function (job) {
     var row = document.createElement("div");
     row.className = "queueRow"; row.dataset.status = job.status;
@@ -2218,6 +2229,209 @@ if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
     applyCustomize(loadCustomize()); });
 }
 
+
+/* ---------- Color Correction bridge (v0.263.0) ----------
+ * Minimal honest bridge to the desktop Color Correction studio:
+ * open a job's saved stack (effects_stack.json) or a stack
+ * preset (built-ins below, mirrored from amvfx/effects.py
+ * BUILTIN_STACK_PRESETS and pinned by test, plus your saved
+ * presets from ~/.amvfx/effect_stacks.json), inspect its layers,
+ * and apply it to the active comp as ONE adjustment layer.
+ * The host adds a record-only opacity slider per layer and,
+ * where a credible built-in AE equivalent exists, that effect
+ * at AE defaults -- AMVFX parameter values, blend modes,
+ * targets and pass-aware behaviour are NOT translated (the
+ * notes say so per layer). The exact grade still comes from
+ * Render / Export in the desktop Color Correction tab. */
+var CC_BUILTIN_PRESETS = {"Clean Anime": [{"effect_id": "clean.denoise", "params": {"method": "despeckle", "strength": 0.5}}, {"effect_id": "clean.edge_clean", "params": {"erode": 1, "feather": 1, "decontaminate": 0.6}}, {"effect_id": "colour.lift_gamma_gain", "params": {"gain_r": 1.05, "gain_g": 1.02, "gain_b": 1.08}}, {"effect_id": "fx.bloom", "params": {"threshold": 0.7, "strength": 0.4}}], "Window Light": [{"effect_id": "fx.halation", "params": {"strength": 0.5}}, {"effect_id": "fx.bloom", "params": {"threshold": 0.55, "strength": 0.7}}, {"effect_id": "colour.qualifier", "params": {"hue_center": 35, "hue_width": 70, "saturation": 1.3, "brightness": 0.05}}], "Night Grade": [{"effect_id": "colour.lift_gamma_gain", "params": {"lift_b": 0.06, "gain_r": 0.9, "gain_b": 1.1}}, {"effect_id": "colour.hue_vs", "params": {"sat_points": [[0, 0.7], [120, 0.8], [240, 1.3]]}}, {"effect_id": "clean.deband", "params": {"strength": 0.5}}], "Anime Clean": [{"effect_id": "clean.denoise", "params": {"method": "despeckle", "strength": 0.4}}, {"effect_id": "colour.balance", "params": {"saturation": 1.15, "vibrance": 0.2}}, {"effect_id": "colour.curves", "params": {"master": [[0, 0.02], [0.5, 0.52], [1, 0.98]]}}, {"effect_id": "fx.detail", "params": {"sharpen": 0.35}}], "Neon Night": [{"effect_id": "colour.lift_gamma_gain", "params": {"lift_b": 0.08, "lift_r": 0.02, "gain_r": 0.92, "gain_b": 1.18}}, {"effect_id": "colour.qualifier", "params": {"hue_center": 300, "hue_width": 90, "saturation": 1.6, "brightness": 0.04}}, {"effect_id": "colour.qualifier", "params": {"hue_center": 190, "hue_width": 80, "saturation": 1.5, "brightness": 0.03}}, {"effect_id": "fx.bloom", "params": {"threshold": 0.45, "strength": 0.85, "tint": "#ff66cc"}}, {"effect_id": "clean.deband", "params": {"strength": 0.6}}], "Sunset Film": [{"effect_id": "colour.balance", "params": {"temperature": 0.45, "saturation": 1.2}}, {"effect_id": "colour.split_toning", "params": {"shadow_strength": 0.35, "highlight_strength": 0.55, "shadow_color": "#33477d", "highlight_color": "#ffb347"}}, {"effect_id": "colour.look", "params": {"sepia": 0.18, "teal_orange": 0.25}}, {"effect_id": "fx.halation", "params": {"strength": 0.45}}, {"effect_id": "fx.grain", "params": {"amount": 0.18}}], "Horror": [{"effect_id": "colour.exposure", "params": {"exposure": 0.82, "contrast": 1.3}}, {"effect_id": "colour.balance", "params": {"temperature": -0.35, "tint": 0.25, "saturation": 0.55}}, {"effect_id": "colour.tone", "params": {"shadows_lift": -0.35, "blacks": -0.3, "highlights": -0.2}}, {"effect_id": "fx.vignette", "params": {"strength": 0.75, "size": 0.55}}, {"effect_id": "fx.grain", "params": {"amount": 0.3}}], "Mono Ink": [{"effect_id": "colour.channels", "params": {"mode": "grayscale", "amount": 1.0}}, {"effect_id": "colour.curves", "params": {"master": [[0, 0.0], [0.35, 0.28], [0.7, 0.78], [1, 1.0]]}}, {"effect_id": "fx.detail", "params": {"sharpen": 0.5, "clarity": 0.35}}, {"effect_id": "fx.grain", "params": {"amount": 0.22, "mono": true}}], "Pastel Dream": [{"effect_id": "colour.lift_gamma_gain", "params": {"lift_r": 0.05, "lift_g": 0.04, "lift_b": 0.07, "gamma_r": 1.08, "gamma_g": 1.08, "gamma_b": 1.08}}, {"effect_id": "colour.balance", "params": {"saturation": 0.85, "vibrance": 0.3}}, {"effect_id": "fx.diffusion", "params": {"strength": 0.4}}, {"effect_id": "fx.bloom", "params": {"threshold": 0.6, "strength": 0.45}}], "Golden Hour": [{"effect_id": "colour.balance", "params": {"temperature": 0.6, "saturation": 1.25, "vibrance": 0.25}}, {"effect_id": "colour.qualifier", "params": {"hue_center": 40, "hue_width": 80, "saturation": 1.45, "brightness": 0.06}}, {"effect_id": "fx.halation", "params": {"strength": 0.55}}, {"effect_id": "fx.bloom", "params": {"threshold": 0.55, "strength": 0.5, "tint": "#ffcc88"}}], "Teal Blockbuster": [{"effect_id": "colour.look", "params": {"teal_orange": 0.65, "bleach_bypass": 0.15}}, {"effect_id": "colour.exposure", "params": {"contrast": 1.22}}, {"effect_id": "colour.split_toning", "params": {"shadow_strength": 0.5, "highlight_strength": 0.3, "shadow_color": "#0f4c5c", "highlight_color": "#f4a261"}}, {"effect_id": "fx.vignette", "params": {"strength": 0.4}}]};
+var ccCurrentStack = null;  // {name, source, layers}
+function ccUserPresets() {
+  var presets = {};
+  if (!node) return presets;
+  try {
+    var data = JSON.parse(node.fs.readFileSync(
+      node.os.homedir() + "/.amvfx/effect_stacks.json", "utf8"));
+    if (data && data.presets && typeof data.presets === "object")
+      presets = data.presets;
+  } catch (e) { /* no saved presets yet */ }
+  return presets;
+}
+function ccAllPresets() {
+  var all = {}, name;
+  for (name in CC_BUILTIN_PRESETS) all[name] = CC_BUILTIN_PRESETS[name];
+  var user = ccUserPresets();
+  for (name in user) all[name] = user[name];
+  return all;
+}
+function ccNormalizeLayers(raw) {
+  // Accept schema-v2 documents ({layers:[...]}), bare layer
+  // lists (v1 / presets) and preset entries; keep only the
+  // fields the host bridge records.
+  var list = Array.isArray(raw) ? raw
+    : (raw && Array.isArray(raw.layers) ? raw.layers : null);
+  if (!list) return null;
+  var layers = [];
+  list.slice(0, 64).forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var id = String(entry.effect_id || entry.id || "");
+    if (!id) return;
+    var opacity = typeof entry.opacity === "number" ? entry.opacity
+      : (typeof entry.mix === "number" ? entry.mix : 1);
+    layers.push({
+      effect_id: id,
+      name: String(entry.name || id).slice(0, 80),
+      enabled: entry.enabled !== false,
+      opacity: Math.min(1, Math.max(0, opacity)),
+      blend: String(entry.blend || "normal"),
+      target: String(entry.target || "frame"),
+      params: (entry.params && typeof entry.params === "object")
+        ? entry.params : {}
+    });
+  });
+  return layers;
+}
+function ccRenderStackList() {
+  var box = $("ccStackList");
+  box.innerHTML = "";
+  if (!ccCurrentStack) {
+    box.innerHTML = '<p class="hint emptyState">No stack open ' +
+      'yet — open a saved stack or load a preset above.</p>';
+    return;
+  }
+  var head = document.createElement("p");
+  head.className = "hint";
+  head.textContent = ccCurrentStack.name + " — " +
+    ccCurrentStack.layers.length + " layer(s) from " +
+    ccCurrentStack.source;
+  box.appendChild(head);
+  ccCurrentStack.layers.forEach(function (layer, i) {
+    var row = document.createElement("div");
+    row.className = "passRow";
+    var params = Object.keys(layer.params).map(function (k) {
+      var v = layer.params[k];
+      return k + "=" + (typeof v === "object"
+        ? JSON.stringify(v) : String(v));
+    }).join(", ");
+    row.textContent = (i + 1) + ". " + layer.name + " (" +
+      layer.effect_id + ")" + (layer.enabled ? "" : " [bypassed]") +
+      " · " + Math.round(layer.opacity * 100) + "%" +
+      (layer.blend !== "normal" ? " · " + layer.blend : "") +
+      (layer.target !== "frame" ? " · target " + layer.target : "") +
+      (params ? " · " + params : "");
+    box.appendChild(row);
+  });
+}
+function ccRefreshPresets() {
+  var sel = $("ccPreset");
+  var keep = sel.value;
+  sel.innerHTML = "";
+  var presets = ccAllPresets();
+  Object.keys(presets).sort().forEach(function (name) {
+    var opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name +
+      (CC_BUILTIN_PRESETS[name] &&
+       !ccUserPresets()[name] ? " (built-in)" : "");
+    sel.appendChild(opt);
+  });
+  if (keep && presets[keep]) sel.value = keep;
+}
+function ccOpenSavedStack() {
+  var dir = expandHome($("ccJobDir").value.trim() ||
+                       $("jobDir").value.trim());
+  if (!dir) {
+    status("Pick the job folder that holds effects_stack.json " +
+           "(Save stack to job in the desktop Color Correction " +
+           "tab writes it).", "err");
+    return;
+  }
+  if (!node) {
+    status("Node unavailable in panel — cannot read the saved " +
+           "stack. Reinstall the AMVFX extension.", "err");
+    return;
+  }
+  var path = dir.replace(/[\\/]+$/, "") + "/effects_stack.json";
+  var doc;
+  try {
+    doc = JSON.parse(node.fs.readFileSync(path, "utf8"));
+  } catch (e) {
+    status("No readable effects_stack.json in " + dir + " (" +
+           e.message + "). Save the stack from the desktop " +
+           "Color Correction tab first.", "err");
+    return;
+  }
+  if (doc && !Array.isArray(doc) && doc.kind &&
+      doc.kind !== "amvfx-effects-stack") {
+    status(path + " is not an AMVFX effects stack document.",
+           "err");
+    return;
+  }
+  var layers = ccNormalizeLayers(doc);
+  if (!layers || !layers.length) {
+    status("Saved stack in " + dir + " has no layers.", "err");
+    return;
+  }
+  ccCurrentStack = {
+    name: (doc && doc.name) || "Saved stack",
+    source: path, layers: layers };
+  ccRenderStackList();
+  status("Opened saved stack: " + layers.length +
+         " layer(s). Apply puts it on an adjustment layer in " +
+         "the active comp (record-only values; see the note " +
+         "above).", "ok");
+}
+function ccLoadPreset() {
+  var name = $("ccPreset").value;
+  var presets = ccAllPresets();
+  var layers = ccNormalizeLayers(presets[name]);
+  if (!name || !layers || !layers.length) {
+    status("Pick a stack preset first (Refresh presets " +
+           "re-reads ~/.amvfx/effect_stacks.json).", "err");
+    return false;
+  }
+  ccCurrentStack = { name: name, source: "stack preset",
+                     layers: layers };
+  ccRenderStackList();
+  return true;
+}
+function ccApplyToComp() {
+  if (!ccCurrentStack) {
+    status("Open a saved stack or load a preset first.", "err");
+    return;
+  }
+  status("Applying “" + ccCurrentStack.name +
+         "” to the active comp…");
+  host("amvfxApplyColorStackJson", {
+    name: ccCurrentStack.name,
+    source: ccCurrentStack.source,
+    layers: ccCurrentStack.layers
+  }, function (res) {
+    var out = hostResult(res);
+    if (out !== null) status(out, "ok");
+  });
+}
+$("pickCcJob").addEventListener("click", function () {
+  pick("folder", "ccJobDir", function () { ccOpenSavedStack(); });
+});
+$("ccOpenStack").addEventListener("click", ccOpenSavedStack);
+$("ccRefreshPresets").addEventListener("click", function () {
+  ccRefreshPresets();
+  status("Stack presets refreshed (" +
+         Object.keys(ccAllPresets()).length + " available).");
+});
+$("ccLoadPreset").addEventListener("click", function () {
+  if (ccLoadPreset())
+    status("Loaded preset “" + ccCurrentStack.name + "” (" +
+           ccCurrentStack.layers.length + " layer(s)).");
+});
+$("ccApplyPreset").addEventListener("click", function () {
+  if (ccLoadPreset()) ccApplyToComp();
+});
+$("ccApplyStack").addEventListener("click", ccApplyToComp);
+ccRefreshPresets();
+ccRenderStackList();
+
+
 /* ---------- init ---------- */
 $("amvfxDir").value = detectInstallDir();
 applyRemembered(remembered);
@@ -2236,5 +2450,5 @@ if (node && !state.jobDir) {
   } catch (e) {}
 }
 status(state.jobDir ? "Ready — last job loaded. Open Relight Studio."
-                    : "Ready. Pick a clip and Generate, or Import a passes folder.");
+                    : "Ready. Pick a clip and generate passes, or import a passes folder.");
 })();

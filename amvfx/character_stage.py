@@ -646,24 +646,23 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
                           "adjustments": adjustments}}
 
 
-def composite(character_rgb, alpha, plate, depth=None,
-              shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8,
-              options=None, light_position=None):
-    """Full Character Stage composite preview on the plate. Returns
-    {image, shadow, plate_sample, light}; an explicit XYZ
-    ``light_position`` (or align preset name) drives the cast
-    shadow + rim direction, otherwise the plate's sampled light
-    azimuth is converted to a light position so the shadow is
-    always floor-projected and visible."""
-    plate_rgb = _as_rgb(plate, "plate")
+def _composite_one(character_rgb, alpha, base, sample, depth=None,
+                   shadow_opacity=0.55, shadow_softness=6,
+                   rim_strength=0.8, options=None,
+                   light_position=None, adjustments=None):
+    """One placed character over ``base`` (plate or the running
+    multi-character composite). ``sample`` is the PLATE's light
+    sample, so every character in a multi staging is rim-lit
+    from the plate, not from whoever was drawn before them.
+    The shadow darkens ``base`` -- including characters behind
+    this one, which is what a nearer character's shadow does."""
+    adjustments = adjustments if adjustments is not None else []
     char = _as_rgb(character_rgb, "character")
-    if char.shape != plate_rgb.shape:
+    if char.shape != base.shape:
         raise ValueError(f"character shape {char.shape} does not match "
-                         f"plate shape {plate_rgb.shape} — resize/place "
+                         f"plate shape {base.shape} — resize/place "
                          "the character on the plate first")
     a = _as_gray(alpha, char.shape[:2], "alpha")
-    sample = sample_plate(plate_rgb)
-    adjustments = []
     if light_position is None:
         rad = math.radians(sample["azimuth_deg"])
         light_position = (math.sin(rad) * 0.8, 1.35,
@@ -681,13 +680,101 @@ def composite(character_rgb, alpha, plate, depth=None,
     opts = validate_stage_options(options)
     if options:
         image, shadow = _apply_stage_options(
-            lit, a, plate_rgb, shadow, sample, opts)
+            lit, a, base, shadow, sample, opts)
     else:
-        grounded = plate_rgb * (1.0 - shadow[:, :, None])
+        grounded = base * (1.0 - shadow[:, :, None])
         image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
-    return {"image": np.clip(image, 0.0, 1.0), "shadow": shadow,
+    return np.clip(image, 0.0, 1.0), shadow, geo
+
+
+def composite(character_rgb, alpha, plate, depth=None,
+              shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8,
+              options=None, light_position=None):
+    """Full Character Stage composite preview on the plate. Returns
+    {image, shadow, plate_sample, light}; an explicit XYZ
+    ``light_position`` (or align preset name) drives the cast
+    shadow + rim direction, otherwise the plate's sampled light
+    azimuth is converted to a light position so the shadow is
+    always floor-projected and visible."""
+    plate_rgb = _as_rgb(plate, "plate")
+    sample = sample_plate(plate_rgb)
+    adjustments = []
+    image, shadow, geo = _composite_one(
+        character_rgb, alpha, plate_rgb, sample, depth=depth,
+        shadow_opacity=shadow_opacity,
+        shadow_softness=shadow_softness,
+        rim_strength=rim_strength, options=options,
+        light_position=light_position, adjustments=adjustments)
+    return {"image": image, "shadow": shadow,
             "plate_sample": sample, "adjustments": adjustments,
             "light": geo}
+
+
+def composite_multi(characters, plate, shadow_opacity=0.55,
+                    shadow_softness=6, rim_strength=0.8,
+                    options=None, light_position=None):
+    """Multi-character staging (bundle 17): 2+ placed characters
+    on one plate, drawn back-to-front by ``depth_order``
+    (smaller = farther, drawn first; larger = nearer, drawn
+    over -- and its shadow falls on -- the characters behind).
+    Ties keep input order. Each entry: {name, rgb, alpha,
+    depth?, depth_order?, shadow_opacity?, shadow_softness?,
+    rim_strength?} with rgb/alpha already placed at plate size
+    (place_character). One plate sample + one light drive every
+    character's rim/shadow so the group shares the plate's
+    light. Returns {image, shadow (combined), plate_sample,
+    light, adjustments, draw_order: [names back-to-front]}."""
+    plate_rgb = _as_rgb(plate, "plate")
+    if not isinstance(characters, (list, tuple)) or \
+            not characters:
+        raise ValueError(
+            "multi-character staging needs at least one "
+            "character")
+    if len(characters) > 12:
+        raise ValueError(
+            f"{len(characters)} characters is over the "
+            "12-character stage limit")
+    entries = []
+    for i, entry in enumerate(characters):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"character {i + 1} must be an object")
+        if "rgb" not in entry or "alpha" not in entry:
+            raise ValueError(
+                f"character {i + 1} needs placed rgb + alpha")
+        order = entry.get("depth_order", i)
+        if isinstance(order, bool) or not isinstance(
+                order, (int, float)) or not math.isfinite(order):
+            raise ValueError(
+                f"character {i + 1} depth_order {order!r} "
+                "must be a number (smaller = farther back)")
+        entries.append((float(order), i, entry))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    sample = sample_plate(plate_rgb)
+    adjustments = []
+    image = plate_rgb
+    combined_shadow = np.zeros(plate_rgb.shape[:2], np.float32)
+    geo = None
+    draw_order = []
+    for order, i, entry in entries:
+        name = str(entry.get("name") or f"Character {i + 1}")
+        image, shadow, geo = _composite_one(
+            entry["rgb"], entry["alpha"], image, sample,
+            depth=entry.get("depth"),
+            shadow_opacity=entry.get("shadow_opacity",
+                                     shadow_opacity),
+            shadow_softness=entry.get("shadow_softness",
+                                      shadow_softness),
+            rim_strength=entry.get("rim_strength", rim_strength),
+            options=options, light_position=light_position,
+            adjustments=adjustments)
+        combined_shadow = np.maximum(combined_shadow, shadow)
+        draw_order.append({"name": name, "depth_order": order,
+                           "index": i})
+    return {"image": np.clip(image, 0.0, 1.0),
+            "shadow": combined_shadow, "plate_sample": sample,
+            "adjustments": adjustments, "light": geo,
+            "draw_order": draw_order}
 
 
 # --- Stage options (John 2026-12-20, 150-features bundle 3/3) -----

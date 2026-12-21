@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -64,8 +65,27 @@ IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
 TIMEOUT = 30
 
 
+def _bust(url):
+    """Append a unique cache-busting query parameter.
+
+    raw.githubusercontent.com serves Cache-Control: max-age=300, so
+    minutes after a push the CDN still returns the previous VERSION
+    and the app reported "up to date" on the old release (John,
+    2026-12-20: v0.248 installed, v0.258 pushed, check said current).
+    A unique query makes every check/download a fresh cache key.
+    """
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}_amvfx_cb={time.time_ns()}"
+
+
 def _fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "AMVFX-Updater"})
+    # No-cache headers on every updater fetch (VERSION, commits,
+    # models.json, zipball): none of these may ever be served stale.
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "AMVFX-Updater",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    })
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         return resp.read()
 
@@ -146,7 +166,7 @@ def local_version(app_dir):
 
 
 def remote_version():
-    return _fetch(VERSION_URL).decode("utf-8", "replace").strip()
+    return _fetch(_bust(VERSION_URL)).decode("utf-8", "replace").strip()
 
 
 def recent_commits(limit=5):
@@ -163,7 +183,7 @@ def recent_commits(limit=5):
     except (TypeError, ValueError):
         n = 5
     try:
-        raw = _fetch(COMMITS_URL + str(n))
+        raw = _fetch(_bust(COMMITS_URL + str(n)))
         data = json.loads(raw.decode("utf-8", "replace"))
     except Exception:
         return []
@@ -298,9 +318,9 @@ def check_for_update(app_dir):
     changes = []
     if available:
         try:
-            remote_manifest = json.loads(_fetch(
+            remote_manifest = json.loads(_fetch(_bust(
                 f"https://raw.githubusercontent.com/{REPO}/{BRANCH}"
-                "/models.json").decode("utf-8", "replace"))
+                "/models.json")).decode("utf-8", "replace"))
             changes = model_changes(load_model_manifest(app_dir),
                                     remote_manifest)
         except Exception:
@@ -374,7 +394,7 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
             data = f.read()
     else:
         log("Downloading the latest AMVFX from GitHub...")
-        data = _fetch(source or ZIPBALL_URL)
+        data = _fetch(_bust(source) if source else _bust(ZIPBALL_URL))
     work = tempfile.mkdtemp(prefix="amvfx_update_")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:

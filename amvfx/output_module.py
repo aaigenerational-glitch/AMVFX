@@ -422,6 +422,10 @@ OPTION_DEFAULTS = {
     "premultiplied": True,        # AE Color: Premultiplied/Straight
     "resize_width": 0, "resize_height": 0, "resize_percent": 0,
     "lock_aspect": True,
+    # Fit inside resize_width x resize_height, never upscale
+    # (export presets: a 720p clip must not become a fake 4K
+    # YouTube upload or a padded 1080x1920 TikTok file).
+    "resize_fit_only": False,
     "crop_top": 0, "crop_bottom": 0, "crop_left": 0, "crop_right": 0,
     "jpeg_quality": 95, "png_compression": 3,
     "rate_control": "crf",        # crf | cbr | vbr
@@ -549,7 +553,8 @@ def validate_options(options, mode=None, image_format=None,
     _float_option(opts, "resize_percent", 0, 400)
     _float_option(opts, "bitrate_mbps", 0.1, 1000)
     _float_option(opts, "max_bitrate_mbps", 0, 1000)
-    for k in ("premultiplied", "lock_aspect", "skip_existing"):
+    for k in ("premultiplied", "lock_aspect", "skip_existing",
+              "resize_fit_only"):
         if not isinstance(opts[k], bool):
             raise ValueError(f"{k} must be true or false")
     if opts["resize_percent"] and (opts["resize_width"]
@@ -558,6 +563,12 @@ def validate_options(options, mode=None, image_format=None,
             "resize_percent and resize_width/resize_height are "
             "mutually exclusive -- set a percent OR explicit "
             "dimensions, not both (one used to silently win)")
+    if opts["resize_fit_only"] and not (
+            opts["resize_width"] and opts["resize_height"]):
+        raise ValueError(
+            "resize_fit_only needs both resize_width and "
+            "resize_height (the box to fit inside without "
+            "upscaling) -- set both, or turn resize_fit_only off")
     if opts["max_bitrate_mbps"] and opts["rate_control"] != "vbr":
         raise ValueError(
             "max_bitrate_mbps only applies with rate_control='vbr' "
@@ -681,6 +692,8 @@ def scoped_options(opts, mode=None, image_format=None, codec=None,
     if opts.get("resize_width") or opts.get("resize_height") \
             or opts.get("resize_percent"):
         keep.add("lock_aspect")
+    if opts.get("resize_width") and opts.get("resize_height"):
+        keep.add("resize_fit_only")
     if mode == "sequence":
         keep.add("channels")
         if opts.get("channels") == "rgb_alpha":
@@ -734,6 +747,8 @@ def output_dimensions(width, height, opts):
                 tw = max(1, round(w * th / h))
             elif tw and th:
                 scale = min(tw / w, th / h)
+                if opts.get("resize_fit_only") and scale >= 1:
+                    return w, h
                 tw = max(1, round(w * scale))
                 th = max(1, round(h * scale))
         else:
@@ -801,7 +816,11 @@ def transform_frame(arr, alpha, opts):
                 tw = max(1, round(w * th / h))
             elif tw and th:
                 scale = min(tw / w, th / h)
-                tw, th = max(1, round(w * scale)), max(1, round(h * scale))
+                if opts.get("resize_fit_only") and scale >= 1:
+                    tw, th = w, h
+                else:
+                    tw, th = (max(1, round(w * scale)),
+                              max(1, round(h * scale)))
         else:
             tw, th = tw or w, th or h
     if tw and th and (tw, th) != (w, h):
@@ -828,3 +847,91 @@ def transform_frame(arr, alpha, opts):
             rgb = rgb * al[..., None]
         return np.dstack([rgb, al]).astype(np.float32)
     return a
+
+
+# ---- Export presets (bundle 22) -------------------------------
+# One-click Output Module setups for where AMV work actually
+# goes. A preset is a COMPLETE output state (mode + container/
+# codec/CRF + every Format Option), so applying one never leaves
+# a stale crop/resize/rate-control from the previous job hiding
+# in the panel. Resize boxes are fit-inside + resize_fit_only:
+# smaller sources keep their size (no fake upscale), larger
+# sources shrink to fit, aspect always preserved, never cropped.
+EXPORT_PRESETS = {
+    "youtube": {
+        "label": "YouTube",
+        "description": "MP4 H.264 (High profile, CRF 16), fitted "
+                       "inside 3840x2160 without upscaling",
+        "output_mode": "video", "image_format": "png",
+        "video_container": "mp4", "video_codec": "h264",
+        "video_crf": 16, "exr_companion": False,
+        "options": {"rate_control": "crf",
+                    "codec_profile": "high",
+                    "resize_width": 3840, "resize_height": 2160,
+                    "lock_aspect": True,
+                    "resize_fit_only": True},
+    },
+    "tiktok": {
+        "label": "TikTok",
+        "description": "MP4 H.264 (High profile, CRF 18), fitted "
+                       "inside 1080x1920 without upscaling or "
+                       "cropping (landscape stays landscape)",
+        "output_mode": "video", "image_format": "png",
+        "video_container": "mp4", "video_codec": "h264",
+        "video_crf": 18, "exr_companion": False,
+        "options": {"rate_control": "crf",
+                    "codec_profile": "high",
+                    "resize_width": 1080, "resize_height": 1920,
+                    "lock_aspect": True,
+                    "resize_fit_only": True},
+    },
+    "archive": {
+        "label": "Archive",
+        "description": "16-bit TIFF sequence at source size plus "
+                       "a multi-layer EXR companion (half float, "
+                       "ZIP) with every pass",
+        "output_mode": "sequence", "image_format": "tiff",
+        "video_container": "mp4", "video_codec": "h264",
+        "video_crf": 18, "exr_companion": True,
+        "options": {"depth": 16, "channels": "rgb",
+                    "exr_depth": "half",
+                    "exr_compression": "zip"},
+    },
+}
+
+
+def export_preset(name):
+    """One validated export preset (deep copy), or ValueError.
+
+    The returned ``options`` are the full validated Format
+    Options dict (defaults filled), checked in the preset's own
+    mode/format/codec context, so a preset can never describe a
+    combination the render would refuse."""
+    import copy
+    key = str(name).strip().lower()
+    if key not in EXPORT_PRESETS:
+        raise ValueError(
+            f"unknown export preset {name!r}; valid: "
+            f"{sorted(EXPORT_PRESETS)}")
+    preset = copy.deepcopy(EXPORT_PRESETS[key])
+    preset["id"] = key
+    # Resolve against a video input: video presets need one, and
+    # the archive sequence is equally valid for video.
+    resolved = resolve(
+        "clip.mp4", output_mode=preset["output_mode"],
+        exr_companion=preset["exr_companion"],
+        image_format=preset["image_format"],
+        video_container=preset["video_container"],
+        video_codec=preset["video_codec"])
+    preset["options"] = validate_options(
+        preset["options"], mode=resolved["mode"],
+        image_format=resolved["image_format"],
+        codec=resolved["video_codec"],
+        exr_companion=resolved["exr_companion"])
+    preset["warnings"] = resolved["warnings"]
+    return preset
+
+
+def export_presets():
+    """All export presets, in display order, each validated."""
+    return [export_preset(name) for name in EXPORT_PRESETS]

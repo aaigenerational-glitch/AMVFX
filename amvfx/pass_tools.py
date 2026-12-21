@@ -51,16 +51,19 @@ def _sharpen(a, p): return a + (a - _blur(a, 3)) * p.get("amount", 1.0)
 def _denoise(a, p):
     import cv2
     u8 = (np.clip(a, 0, 1) * 255).astype(np.uint8)
-    return cv2.medianBlur(u8, 5).astype(np.float32) / 255
+    return cv2.medianBlur(
+        u8, int(p.get("kernel", 5)) | 1).astype(np.float32) / 255
 @op("edge_detect", "Edge detect")
 def _edge(a, p):
     g = _gray(a)
     gy, gx = np.gradient(g)
-    return np.clip(np.sqrt(gx * gx + gy * gy) * 4, 0, 1)
+    return np.clip(np.sqrt(gx * gx + gy * gy)
+                   * p.get("gain", 4.0), 0, 1)
 @op("emboss", "Emboss")
 def _emboss(a, p):
     g = _gray(a)
-    return np.clip(0.5 + (g - np.roll(g, 1, axis=1)) * 2, 0, 1)
+    return np.clip(0.5 + (g - np.roll(g, 1, axis=1))
+                   * p.get("gain", 2.0), 0, 1)
 @op("threshold", "Threshold")
 def _threshold(a, p): return (a > p.get("level", 0.5)).astype(np.float32)
 @op("posterize", "Posterize")
@@ -70,35 +73,51 @@ def _posterize(a, p):
 @op("dilate", "Dilate (grow matte)")
 def _dilate(a, p):
     import cv2
-    return cv2.dilate(a, np.ones((3, 3), np.uint8),
+    k = int(p.get("kernel", 3)) | 1
+    return cv2.dilate(a, np.ones((k, k), np.uint8),
                       iterations=int(p.get("iterations", 1)))
 @op("erode", "Erode (shrink matte)")
 def _erode(a, p):
     import cv2
-    return cv2.erode(a, np.ones((3, 3), np.uint8),
+    k = int(p.get("kernel", 3)) | 1
+    return cv2.erode(a, np.ones((k, k), np.uint8),
                      iterations=int(p.get("iterations", 1)))
 @op("open", "Morph open (despeckle)")
 def _open(a, p):
     import cv2
-    return cv2.morphologyEx(a, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    k = int(p.get("kernel", 3)) | 1
+    return cv2.morphologyEx(a, cv2.MORPH_OPEN,
+                            np.ones((k, k), np.uint8),
+                            iterations=int(p.get("iterations", 1)))
 @op("close", "Morph close (fill holes)")
 def _close(a, p):
     import cv2
-    return cv2.morphologyEx(a, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    k = int(p.get("kernel", 3)) | 1
+    return cv2.morphologyEx(a, cv2.MORPH_CLOSE,
+                            np.ones((k, k), np.uint8),
+                            iterations=int(p.get("iterations", 1)))
 @op("median", "Median filter")
 def _median(a, p):
     import cv2
     u8 = (np.clip(a, 0, 1) * 255).astype(np.uint8)
-    return cv2.medianBlur(u8, 3).astype(np.float32) / 255
+    return cv2.medianBlur(
+        u8, int(p.get("kernel", 3)) | 1).astype(np.float32) / 255
 @op("bilateral", "Bilateral smooth (edge-keep)")
 def _bilateral(a, p):
     import cv2
-    return cv2.bilateralFilter(a, 5, 0.15, 5)
+    return cv2.bilateralFilter(
+        a, int(p.get("kernel", 5)) | 1,
+        float(p.get("sigma_color", 0.15)),
+        float(p.get("sigma_space", 5.0)))
 @op("clahe", "CLAHE local contrast")
 def _clahe(a, p):
     import cv2
     u8 = (np.clip(_gray(a), 0, 1) * 255).astype(np.uint8)
-    return cv2.createCLAHE(clipLimit=2.0).apply(u8).astype(np.float32) / 255
+    return cv2.createCLAHE(
+        clipLimit=float(p.get("clip_limit", 2.0)),
+        tileGridSize=(int(p.get("tiles_x", 8)),
+                      int(p.get("tiles_y", 8)))).apply(
+                          u8).astype(np.float32) / 255
 @op("equalize", "Histogram equalize")
 def _equalize(a, p):
     import cv2
@@ -168,31 +187,37 @@ def _contrast(a, p):
     return (a - 0.5) * p.get("amount", 1.3) + 0.5
 @op("temperature", "Temperature")
 def _temp(a, p):
-    return _rgb(a) * np.array([1.15, 1.0, 0.85], np.float32)
+    amount = float(p.get("amount", 1.0))
+    return _rgb(a) * np.array(
+        [1 + 0.15 * amount, 1.0, 1 - 0.15 * amount], np.float32)
 @op("vignette", "Vignette")
 def _vig(a, p):
     h, w = a.shape[:2]
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     d = np.sqrt(((xx / max(w - 1, 1) - 0.5) * 2) ** 2
                 + ((yy / max(h - 1, 1) - 0.5) * 2) ** 2)
-    mask = np.clip(1 - np.clip(d - 0.7, 0, 1) * 0.7, 0, 1)
+    size = float(p.get("size", 0.7))
+    strength = float(p.get("strength", 0.7))
+    mask = np.clip(1 - np.clip(d - size, 0, 1) * strength, 0, 1)
     return a * (mask[..., None] if a.ndim == 3 else mask)
 @op("grain", "Film grain")
 def _grain(a, p):
-    rng = np.random.default_rng(7)
-    return a + rng.normal(0, 0.05, a.shape[:2]).astype(np.float32)[
+    rng = np.random.default_rng(int(p.get("seed", 7)))
+    sigma = 0.05 * float(p.get("amount", 1.0))
+    return a + rng.normal(0, sigma, a.shape[:2]).astype(np.float32)[
         ..., None] if a.ndim == 3 else \
-        a + rng.normal(0, 0.05, a.shape).astype(np.float32)
+        a + rng.normal(0, sigma, a.shape).astype(np.float32)
 @op("pixelate", "Pixelate")
 def _pixelate(a, p):
     import cv2
     h, w = a.shape[:2]
-    small = cv2.resize(a, (max(1, w // 12), max(1, h // 12)),
+    size = max(int(p.get("pixel_size", 12)), 1)
+    small = cv2.resize(a, (max(1, w // size), max(1, h // size)),
                        interpolation=cv2.INTER_AREA)
     return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
 @op("solarize", "Solarize")
 def _solarize(a, p):
-    return np.where(a > 0.5, 1 - a, a)
+    return np.where(a > p.get("level", 0.5), 1 - a, a)
 @op("swap_red_blue", "Swap red/blue channels")
 def _swap(a, p):
     rgb = _rgb(a).copy()
@@ -207,7 +232,8 @@ def _iso_b(a, p): return _rgb(a)[..., 2]
 @op("alpha_from_luma", "Alpha from luma (preview)")
 def _alpha_luma(a, p):
     lum = _gray(a)
-    return np.dstack([_rgb(a), lum])
+    amount = float(p.get("amount", 1.0))
+    return np.dstack([_rgb(a), lum * amount + (1 - amount)])
 
 
 # Per-op parameter spec: {op: {param: (min, max, integer)}}.
@@ -222,8 +248,26 @@ PARAM_SPECS = {
     "sharpen": {"amount": (0.0, 10.0, False)},
     "threshold": {"level": (0.0, 1.0, False)},
     "posterize": {"steps": (2, 256, True)},
-    "dilate": {"iterations": (0, 50, True)},
-    "erode": {"iterations": (0, 50, True)},
+    "dilate": {"iterations": (0, 50, True), "kernel": (3, 15, True)},
+    "erode": {"iterations": (0, 50, True), "kernel": (3, 15, True)},
+    "open": {"iterations": (0, 50, True), "kernel": (3, 15, True)},
+    "close": {"iterations": (0, 50, True), "kernel": (3, 15, True)},
+    "denoise": {"kernel": (3, 15, True)},
+    "median": {"kernel": (3, 15, True)},
+    "bilateral": {"kernel": (3, 15, True),
+                  "sigma_color": (0.01, 1.0, False),
+                  "sigma_space": (0.5, 32.0, False)},
+    "clahe": {"clip_limit": (0.5, 8.0, False),
+              "tiles_x": (1, 32, True), "tiles_y": (1, 32, True)},
+    "edge_detect": {"gain": (0.5, 16.0, False)},
+    "emboss": {"gain": (0.5, 16.0, False)},
+    "temperature": {"amount": (-2.0, 2.0, False)},
+    "vignette": {"strength": (0.0, 1.0, False),
+                 "size": (0.1, 1.5, False)},
+    "grain": {"amount": (0.0, 4.0, False), "seed": (0, 99999, True)},
+    "pixelate": {"pixel_size": (2, 128, True)},
+    "solarize": {"level": (0.0, 1.0, False)},
+    "alpha_from_luma": {"amount": (0.0, 1.0, False)},
     "pad_border": {"pixels": (0, 512, True)},
     "hue_shift": {"degrees": (-360.0, 360.0, False)},
     "saturation": {"amount": (0.0, 4.0, False)},

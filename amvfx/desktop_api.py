@@ -40,6 +40,38 @@ Endpoints:
                               with mailbox + generated .jsx)
   POST /api/layouts           {job_dir, out_dir?} -> Fusion/Nuke
                               merge-chain layouts (WIP)
+  POST /api/effects/render    {job_dir, stack, output_mode?}
+                              -> colour stack over every frame
+                              (sequence <job>/color/ or video
+                              <job>/color.<container>); async
+                              twin: job kind "color-render"
+  GET  /api/gallery/stills    saved gallery stills (bundle 15)
+  POST /api/gallery/stills    {action: grab|delete, source:
+                              cc|relight, job_dir, frame, stack|
+                              settings, name?} -- grab renders a
+                              fresh frame and copies it into the
+                              stills library (~/.amvfx/stills/)
+  POST /api/gallery/shot-match {still_id, job_dir, frame, stack,
+                              strength 0..1} -- WB/exposure/
+                              saturation ESTIMATE toward the
+                              still, as editable CC layer params
+  GET  /api/render-queue      queued/running renders + history
+  POST /api/render-queue/add  {kind: relight|color-render|
+                              timeline-render, label?, payload}
+                              -> sequential queue (bundle 19)
+  POST /api/render-queue/cancel {id} / move {id, delta} /
+       pause {paused} / clear-history
+  POST /api/project/validate  {project} or {text} -> cleaned
+                              .amvfxproj workspace + warnings
+                              (bundle 19; save and open share it)
+  POST /api/gallery/reference {path | data_url, name?} ->
+                              import a dropped reference image
+                              into the stills library (bundle 19)
+  POST /api/audio/waveform    {path | job_dir, buckets?} ->
+                              measured audio peaks for the
+                              player/timeline waveform lanes
+                              (bundle 18; named note when the
+                              file/job has no audio to measure)
   POST /api/transfer/file     {host, job_dir, timeline?} ->
                               Blender/Resolve/Fusion/Nuke file
                               hand-off (WIP; writes timeline
@@ -52,6 +84,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import threading
 import time
@@ -143,8 +176,8 @@ _FFMPEG_INSTALL_LOCK = threading.Lock()
 # update-apply (half-applied update) and the short destructive
 # remove/prune stay deliberately non-cancellable and say so.
 CANCELLABLE_KINDS = frozenset({
-    "generate", "relight", "preset-previews",
-    "install-model", "install-profile"})
+    "generate", "relight", "preset-previews", "color-render",
+    "timeline-render", "install-model", "install-profile"})
 _NON_CANCELLABLE_REASON = {
     "update-apply": "an update that has started applying must "
                     "finish, so the app is never left half-updated",
@@ -164,6 +197,11 @@ _CANCELLED_STAGE = {
                 "no manifest written, partial files incomplete",
     "relight": "Cancelled — stopped at a frame checkpoint; "
                "the previous render (if any) is untouched",
+    "color-render": "Cancelled — stopped at a frame checkpoint; "
+                    "the previous colour render (if any) is untouched",
+    "timeline-render": "Cancelled — stopped at a frame "
+                       "checkpoint; frames already written are "
+                       "a partial sequence",
     "preset-previews": "Cancelled — preset previews stopped; "
                        "previews already written stay usable",
     "install-model": "Cancelled — model install stopped at a "
@@ -220,11 +258,11 @@ def _refuse_same_file(out, inputs, what):
 JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
              "install-model", "prune-model-incomplete", "remove-model",
              "install-profile", "workspace-cleanup", "ffmpeg-install",
-             "timeline-render"}
+             "timeline-render", "color-render"}
 _MODEL_KINDS = {"install-model", "prune-model-incomplete",
                 "remove-model", "install-profile"}
 _DIR_KINDS = {"generate", "preset-previews", "relight",
-              "timeline-render"}
+              "timeline-render", "color-render"}
 
 
 def _job_target(kind, body):
@@ -257,7 +295,7 @@ def _job_target(kind, body):
             except Exception:
                 pass
         return _norm_path(out)
-    if kind in ("preset-previews", "relight"):
+    if kind in ("preset-previews", "relight", "color-render"):
         return _norm_path(body.get("job_dir"))
     if kind == "timeline-render":
         tl = body.get("timeline")
@@ -531,6 +569,45 @@ def start_job(kind, body):
     return job_id
 
 
+# ---- Render queue (bundle 19) -----------------------------------
+# Sequential relight / colour / timeline renders. The runner is
+# the same _run_job the direct buttons use, registered in the
+# job-conflict guard, so queued and manual renders can never
+# write the same job folder at once.
+_RENDER_QUEUE = None
+_RENDER_QUEUE_LOCK = threading.Lock()
+
+
+def _queue_runner(kind, payload, progress, cancel_event):
+    job, _event = _register_job(kind, payload)
+    try:
+        result = _run_job(kind, payload, progress,
+                          cancel_event=cancel_event)
+    except BaseException as exc:
+        from .pipeline import CancelledError
+        with _JOBS_LOCK:
+            job["status"] = ("cancelled"
+                             if isinstance(exc, CancelledError)
+                             else "error")
+            job["error"] = str(exc)
+            job["stage"] = _CANCELLED_STAGE.get(
+                kind, f"Error: {exc}")
+        raise
+    _finish_sync_job(job)
+    return result
+
+
+def render_queue():
+    global _RENDER_QUEUE
+    with _RENDER_QUEUE_LOCK:
+        if _RENDER_QUEUE is None:
+            from . import render_queue as _rq
+            _RENDER_QUEUE = _rq.RenderQueue(
+                _queue_runner,
+                history_path=_rq.default_history_path())
+        return _RENDER_QUEUE
+
+
 def _generate_numbers(body):
     """Validate the numeric generate fields once, before preflight.
 
@@ -800,6 +877,14 @@ def _persist_generate_settings(profile, requested_mode, om, nums,
                 f"got {settings_in_output_name!r}")
         patch["settings_in_output_name"] = \
             settings_in_output_name
+    # Explicit pass selection (bundle 10 cards) persists; an
+    # omitted passes field means profile defaults and must not
+    # overwrite the standing selection with the resolved list
+    # (that would freeze lite's five passes onto a later gpu
+    # profile switch). The renderer saves [] itself when the
+    # user returns to profile defaults.
+    if isinstance((body or {}).get("passes"), list):
+        patch["passes"] = list(body["passes"])
     return user_settings.update_settings(patch)
 
 
@@ -1189,7 +1274,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             output_options=body.get("output_options"),
             also_exr=body.get("also_exr") is True,
             export_fps=body.get("export_fps") or 0,
-            encode_preset=body.get("encode_preset") or "medium")
+            encode_preset=body.get("encode_preset") or "medium",
+            frame_range=body.get("frame_range"))
         if settings is not None and settings.adjustments:
             # Imported/API settings pulled into the renderable
             # range: say so in the status line instead of silently
@@ -1208,6 +1294,26 @@ def _run_job(kind, body, progress, cancel_event=None):
             record["saved_custom_preset"] = saved_name
             record["replaced_custom_preset"] = replaced
         return record
+    if kind == "color-render":
+        from . import effects
+        if not isinstance(body.get("job_dir"), str) or \
+                not body["job_dir"].strip():
+            raise ValueError(
+                "color render needs the job folder path (text)")
+        progress("Rendering colour stack…", 0.02)
+        return effects.render_stack_job(
+            body["job_dir"], body.get("stack"),
+            out_dir=body.get("out_dir") or body.get("out"),
+            output_mode=body.get("output_mode") or "sequence",
+            image_format=body.get("image_format") or "png",
+            video_container=body.get("video_container") or "mp4",
+            video_codec=body.get("video_codec") or "h264",
+            video_crf=(18 if body.get("video_crf") is None
+                       else body.get("video_crf")),
+            export_fps=body.get("export_fps") or 0,
+            source_pass=body.get("source_pass") or "source",
+            progress=progress, cancel_event=cancel_event,
+            frame_range=body.get("frame_range"))
     if kind == "timeline-render":
         from . import timeline as timeline_mod
         tl = body.get("timeline")
@@ -1229,6 +1335,7 @@ def _run_job(kind, body, progress, cancel_event=None):
         progress("Rendering timeline…", 0.02)
         return timeline_mod.render_timeline(
             tl, out_dir, job_dir=job_dir or None,
+            cancel_event=cancel_event,
             progress=lambda done, total: progress(
                 f"Rendering timeline frame {done}/{total}…",
                 done / total if total else None))
@@ -1316,9 +1423,23 @@ def _run_job(kind, body, progress, cancel_event=None):
     raise ValueError(f"unknown job kind {kind!r}")
 
 
+def _extension_sync_status():
+    """Read-only host-copy sync rows for the Extensions/Updates
+    tabs (bundle 11). Never raises into status: a detection
+    failure reports itself so the tabs say "unavailable" instead
+    of painting every host as synced."""
+    from . import host_extensions
+    try:
+        return host_extensions.host_sync_status(APP_DIR), ""
+    except Exception as exc:
+        return [], f"host sync status unavailable: {exc}"
+
+
 def status_payload():
     from . import __version__, devices, models_library, relight
+    from . import output_module
     from . import settings as user_settings
+    extension_sync, extension_sync_error = _extension_sync_status()
     settings, settings_warnings = \
         user_settings.load_settings_with_warnings()
     settings_warnings = settings_warnings + \
@@ -1327,8 +1448,14 @@ def status_payload():
         "version": __version__,
         "app_dir": APP_DIR,
         "settings": settings,
+        # Validated one-click Output Module setups (bundle 22);
+        # the renderer applies exactly these values.
+        "export_presets": output_module.export_presets(),
         "settings_warnings": settings_warnings,
         "presets": [{"id": n, "label": relight.preset_label(n),
+                     "category": relight.preset_category(n),
+                     "description":
+                         relight.preset_description(n),
                      "settings": relight.preset_settings(n).to_dict()}
                     for n in relight.preset_names()],
         "custom_presets": list(user_settings.load_custom_presets()),
@@ -1338,6 +1465,8 @@ def status_payload():
         "custom_preset_settings":
             user_settings.load_custom_presets(),
         "extensions": user_settings.list_extensions(APP_DIR),
+        "extension_sync": extension_sync,
+        "extension_sync_error": extension_sync_error,
         "models": models_library.library(),
         "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
@@ -1591,11 +1720,15 @@ def relight_frame_preview(body):
     note = _frame_clamp_warning(requested, index, count)
     if note:
         warnings.append(note)
+    # preview_width 0 = full source width (bundle 24 proxy
+    # quality "full"); absent keeps the old 720 default.
+    raw_width = body.get("preview_width")
     try:
-        max_width = int(body.get("preview_width") or 720)
+        max_width = 720 if raw_width is None else int(raw_width)
     except (TypeError, ValueError):
         max_width = 720
-    max_width = max(160, min(1920, max_width))
+    if max_width:
+        max_width = max(160, min(3840, max_width))
     started = time.perf_counter()
     cached = _preview_passes(job_dir, index, max_width)
     if cached is None:
@@ -1603,6 +1736,21 @@ def relight_frame_preview(body):
     source, passes, scale = cached
     settings = relight.interpolated_settings(
         settings, index / (count - 1) if count > 1 else 0.0)
+    # Light solo (bundle 16) is preview-only: it never enters
+    # the saved settings or a render, it only isolates one
+    # light's contribution in this frame. Unknown name = named
+    # warning + full rig, never a black preview.
+    solo = str(body.get("solo_light") or "").strip()
+    if solo:
+        if any(l.name == solo for l in settings.lights):
+            settings = relight.solo_settings(settings, solo)
+            warnings.append(
+                f"solo preview: only the {solo} light is "
+                "contributing (render keeps the full rig)")
+        else:
+            warnings.append(
+                f"solo light {solo!r} is not in the rig; "
+                "showing the full rig")
     img, comp = relight.relight_frame(source, passes, settings,
                                       return_components=True)
     out = os.path.join(job_dir, "relit_preview.png")
@@ -1817,6 +1965,10 @@ def _stage_alpha_1024(job_dir, frame, char, warnings):
             alpha = io_utils.load_image(cache)[:, :, 0]
             if alpha.shape == char.shape[:2]:
                 info.update(used=1024, upgraded=True, cached=True)
+                warnings.append(
+                    f"stage alpha upgraded {alpha_size} -> 1024 "
+                    "(BiRefNet quality, cached) for sharper "
+                    "character edges")
                 return alpha, info
         except Exception:
             pass
@@ -1842,22 +1994,99 @@ def _stage_alpha_1024(job_dir, frame, char, warnings):
     return alpha, info
 
 
+def _load_extra_stage_character(spec, frame, warnings, label):
+    """One additional staged character (bundle 17): an RGBA
+    image or a generated job folder (source+alpha+depth of the
+    stage frame). Returns (char, alpha, depth_or_None)."""
+    from . import character_stage, io_utils
+    import numpy as np
+    path = str(spec.get("character") or
+               spec.get("job_dir") or "").strip()
+    if not path:
+        raise ValueError(
+            f"{label} needs a character image or job folder")
+    if _is_job_dir(path):
+        char, clamped, _count = _job_pass_frame(
+            path, "source", frame)
+        if char is None:
+            raise RuntimeError(
+                f"{label}: no source frames in job {path}")
+        alpha_arr, _, _ = _job_pass_frame(path, "alpha", clamped)
+        if alpha_arr is None:
+            alpha = np.ones(char.shape[:2], np.float32)
+            warnings.append(
+                f"{label}: job has no alpha pass - treated as "
+                "fully opaque")
+        else:
+            alpha = alpha_arr[:, :, 0]
+            if alpha.shape != char.shape[:2]:
+                alpha = character_stage._resize_bilinear(
+                    alpha, char.shape[0], char.shape[1])
+        depth = None
+        depth_arr, _, _ = _job_pass_frame(path, "depth", clamped)
+        if depth_arr is not None:
+            from . import relight as _relight_depth
+            depth = _relight_depth.internal_depth_frame(
+                path, depth_arr)[:, :, 0]
+            if depth.shape != char.shape[:2]:
+                depth = character_stage._resize_bilinear(
+                    depth, char.shape[0], char.shape[1])
+        return char, alpha, depth
+    char, alpha = io_utils.load_image_rgba(path)
+    return char, alpha, None
+
+
 def stage_preview(body):
     """Character Stage composite preview (WIP track): character +
     plate -> auto shadow, plate-matched rim, aspect-preserving
-    placement; optional finishing look."""
+    placement; optional finishing look. ``characters`` adds
+    more placed characters (bundle 17 multi-character staging):
+    each {character|job_dir, name, scale, center_x, bottom_y,
+    depth_order}; the primary character takes ``depth_order``
+    too. Smaller depth_order = farther back (drawn first)."""
     from . import character_stage, io_utils, looks
     from . import settings as user_settings
     import numpy as np
+    # Empty character/plate used to fail as "Could not read
+    # image: " with no field named.
+    if not str(body.get("character") or "").strip() and \
+            not str(body.get("job_dir") or "").strip():
+        raise ValueError("stage needs a character image or job "
+                         "folder -- pick one first")
+    if not str(body.get("plate") or "").strip() and \
+            not str(body.get("plate_job_dir") or "").strip():
+        raise ValueError("stage needs a plate image -- pick one "
+                         "first")
+    extras = body.get("characters") or []
+    if not isinstance(extras, list) or \
+            not all(isinstance(e, dict) for e in extras):
+        raise ValueError(
+            "characters must be a list of character objects")
+    if len(extras) > 11:
+        raise ValueError(
+            f"{len(extras) + 1} characters is over the "
+            "12-character stage limit")
+    for i, spec in enumerate(extras):
+        if not str(spec.get("character") or
+                   spec.get("job_dir") or "").strip():
+            raise ValueError(
+                f"character {i + 2} needs a character image "
+                "or job folder -- pick one or remove the row")
     if body.get("out"):
         _refuse_same_file(
             body["out"],
-            [("character", body.get("character")),
+            [("character", body.get("character"))]
+            + [(f"character {i + 2}",
+                spec.get("character") or spec.get("job_dir"))
+               for i, spec in enumerate(extras)]
+            + [
              ("plate", body.get("plate")),
              ("alpha", body.get("alpha")),
              ("depth", body.get("depth")),
              ("shadow preview",
-              os.path.join(_preview_dir(), "stage_shadow.png"))],
+              os.path.join(_preview_dir(), "stage_shadow.png")),
+             ("plate preview",
+              os.path.join(_preview_dir(), "stage_plate.png"))],
             "stage")
     _refuse_write_into_passes(
         "stage",
@@ -2019,13 +2248,79 @@ def stage_preview(body):
         light_position = [body.get("light_x", 0.55),
                           body.get("light_y", 1.35),
                           body.get("light_z", 0.65)]
-    result = character_stage.composite(
-        placed["rgb"], placed["alpha"], plate, depth=placed_depth,
-        shadow_opacity=body.get("shadow_opacity", 0.55),
-        shadow_softness=body.get("shadow_softness", 6),
-        rim_strength=body.get("rim_strength", 0.8),
-        options=body.get("stage_options"),
-        light_position=light_position)
+    characters_info = None
+    if extras:
+        # Multi-character staging: primary + extras placed on
+        # the same plate, drawn back-to-front by depth_order.
+        staged = [{
+            "name": str(body.get("name") or "Character 1"),
+            "rgb": placed["rgb"], "alpha": placed["alpha"],
+            "depth": placed_depth,
+            "depth_order": body.get("depth_order", 0),
+            "placement": placed["placement"]}]
+        extra_adjustments = []
+        for i, spec in enumerate(extras):
+            label = str(spec.get("name")
+                        or f"Character {i + 2}")
+            echar, ealpha, edepth = \
+                _load_extra_stage_character(
+                    spec, _frame_index(body), warnings, label)
+            eplaced = character_stage.place_character(
+                echar, ealpha, plate.shape[:2],
+                scale=spec.get("scale"),
+                center_x=spec.get("center_x", 0.5),
+                bottom_y=spec.get("bottom_y", 1.0))
+            evisible = eplaced["placement"]["visible_fraction"]
+            if evisible == 0.0:
+                warnings.append(
+                    f"{label} is placed entirely off the "
+                    "plate; move its centre X / feet Y or "
+                    "reduce scale")
+            elif evisible < 0.25:
+                warnings.append(
+                    f"only {evisible:.0%} of {label} is on "
+                    "the plate - the rest is clipped")
+            extra_adjustments += [
+                f"{label}: {a}" for a in
+                eplaced["placement"].get("adjustments") or []]
+            eplaced_depth = None
+            if edepth is not None:
+                ecanvas = character_stage.place_character(
+                    edepth[:, :, None].repeat(3, axis=2),
+                    ealpha, plate.shape[:2],
+                    scale=eplaced["placement"]["scale"],
+                    center_x=eplaced["placement"]["center_x"],
+                    bottom_y=eplaced["placement"]["bottom_y"],
+                    premultiply=False)
+                eplaced_depth = ecanvas["rgb"][:, :, 0]
+            staged.append({
+                "name": label, "rgb": eplaced["rgb"],
+                "alpha": eplaced["alpha"],
+                "depth": eplaced_depth,
+                "depth_order": spec.get("depth_order", i + 1),
+                "placement": eplaced["placement"]})
+        result = character_stage.composite_multi(
+            staged, plate,
+            shadow_opacity=body.get("shadow_opacity", 0.55),
+            shadow_softness=body.get("shadow_softness", 6),
+            rim_strength=body.get("rim_strength", 0.8),
+            options=body.get("stage_options"),
+            light_position=light_position)
+        result["adjustments"] = extra_adjustments + list(
+            result.get("adjustments") or [])
+        characters_info = [
+            {**draw,
+             "placement": staged[draw["index"]]["placement"]}
+            for draw in result["draw_order"]]
+    else:
+        result = character_stage.composite(
+            placed["rgb"], placed["alpha"], plate,
+            depth=placed_depth,
+            shadow_opacity=body.get("shadow_opacity", 0.55),
+            shadow_softness=body.get("shadow_softness", 6),
+            rim_strength=body.get("rim_strength", 0.8),
+            options=body.get("stage_options"),
+            light_position=light_position)
     image = result["image"]
     # Out-of-range stage numbers clamp in the engine; say so in
     # the status line (renderer shows warnings) instead of
@@ -2044,12 +2339,108 @@ def stage_preview(body):
     io_utils.save_png(out, image)
     shadow_out = os.path.join(_preview_dir(), "stage_shadow.png")
     io_utils.save_png(shadow_out, result["shadow"])
+    # Before frame for the Stage before/after compare: the plate
+    # exactly as composited on (job frame / 1280px cap applied),
+    # so the split lines up pixel for pixel with the composite.
+    plate_out = os.path.join(_preview_dir(), "stage_plate.png")
+    io_utils.save_png(plate_out, plate)
     return {"path": out, "shadow_path": shadow_out,
+            "plate_path": plate_out,
             "plate_sample": result["plate_sample"],
             "placement": placed["placement"],
             "light": result.get("light"),
             "frame_info": frame_info, "warnings": warnings,
+            "characters": characters_info,
             "look": body.get("look") or None}
+
+
+
+def gallery_stills(body):
+    """Gallery stills library (bundle 15): grab renders a FRESH
+    frame through the same preview paths the studios use (CC
+    stack apply / relight frame), then copies it into the
+    library -- never a stale preview file the next slider move
+    would overwrite. List/delete ride the validated index."""
+    from . import gallery
+    action = body.get("action") or "list"
+    if action == "list":
+        stills, warnings = gallery.list_stills()
+        return {"stills": stills, "warnings": warnings}
+    if action == "delete":
+        if not gallery.delete_still(body.get("id")):
+            raise ValueError("that still is not in the library "
+                             "(already deleted?)")
+        stills, warnings = gallery.list_stills()
+        return {"stills": stills, "warnings": warnings,
+                "deleted": body.get("id")}
+    if action != "grab":
+        raise ValueError("gallery action must be grab, list or "
+                         "delete")
+    source = body.get("source") or "cc"
+    if not body.get("job_dir"):
+        raise ValueError("pick a job folder first -- a still "
+                         "grabs its frame")
+    if source == "cc":
+        status, result = _handle("POST", "/api/effects/apply", {
+            "job_dir": body["job_dir"],
+            "frame": body.get("frame", 0),
+            "stack": body.get("stack") or []})
+        if status != 200 or not result.get("path"):
+            raise RuntimeError(result.get("error")
+                               or "preview render failed")
+        image_path = result["path"]
+        layers = len(body.get("stack") or [])
+    elif source == "relight":
+        result = relight_frame_preview({
+            "job_dir": body["job_dir"],
+            "frame": body.get("frame", 0),
+            "settings": body.get("settings"),
+            "preset": body.get("preset"),
+            "preview_width": 1280})
+        image_path = result["path"]
+        layers = None
+    else:
+        raise ValueError(f"still source must be cc or relight, "
+                         f"not {source!r}")
+    still = gallery.save_still(
+        image_path, name=body.get("name"), source=source,
+        job_dir=body["job_dir"], frame=body.get("frame", 0),
+        layers=layers)
+    stills, warnings = gallery.list_stills()
+    return {"still": still, "stills": stills,
+            "warnings": warnings}
+
+
+def shot_match(body):
+    """Shot matching estimate (bundle 16): render the current
+    chain WITHOUT any previous shot-match layers (the renderer
+    strips them and sends that base stack), measure it against
+    a gallery still, and return editable exposure/balance layer
+    params at the requested strength. Named an estimate in the
+    payload, the layer names and the UI -- it matches overall
+    colour statistics, not objects."""
+    from . import gallery, io_utils, shot_match as _match
+    still = gallery.get_still(body.get("still_id"))
+    if still is None:
+        raise ValueError("that still is not in the library "
+                         "(already deleted?)")
+    if not body.get("job_dir"):
+        raise ValueError("pick a job folder first -- shot match "
+                         "measures its graded frame")
+    status, result = _handle("POST", "/api/effects/apply", {
+        "job_dir": body["job_dir"],
+        "frame": body.get("frame", 0),
+        "stack": body.get("stack") or []})
+    if status != 200 or not result.get("path"):
+        raise RuntimeError(result.get("error")
+                           or "preview render failed")
+    graded = io_utils.load_image(result["path"], max_width=640)
+    reference = io_utils.load_image(still["path"], max_width=640)
+    estimate = _match.estimate_match(
+        graded, reference, strength=body.get("strength", 1.0))
+    return {"still": {k: still[k] for k in
+                      ("id", "name", "source", "frame")},
+            **estimate}
 
 
 def handle(method, path, body=None):
@@ -2316,17 +2707,59 @@ def _handle(method, path, body=None):
             body.get("q", "depth"), limit)}
     if method == "POST" and path == "/api/relight-frame":
         return 200, relight_frame_preview(body)
+    if path == "/api/gallery/stills" and method in ("GET", "POST"):
+        return 200, gallery_stills(body)
+    if method == "POST" and path == "/api/gallery/shot-match":
+        return 200, shot_match(body)
+    if method == "POST" and path == "/api/audio/waveform":
+        from . import audio
+        buckets = body.get("buckets") or 240
+        if isinstance(buckets, bool) or \
+                not isinstance(buckets, (int, float)):
+            raise ValueError("buckets must be a number")
+        if body.get("job_dir"):
+            source, note = audio.job_audio_source(
+                body.get("job_dir"))
+            if source is None:
+                return 200, {"has_audio": False, "note": note,
+                             "buckets": 0, "min": [], "max": [],
+                             "rms": [], "peak": 0.0,
+                             "duration": None}
+            result = audio.waveform_peaks(source, int(buckets))
+            result["note"] = note + "; " + result["note"]
+            return 200, result
+        return 200, audio.waveform_peaks(body.get("path"),
+                                         int(buckets))
     if method == "GET" and path == "/api/effects":
         from . import effects
-        return 200, {"categories": effects.CATEGORIES,
+        return 200, {"schema": effects.SCHEMA,
+                     "categories": effects.CATEGORIES,
+                     "stages": effects.STAGES,
+                     "blend_modes": list(effects.BLEND_MODES),
+                     "targets": list(effects.TARGETS),
                      "effects": effects.registry(),
+                     "aliases": {legacy: target for legacy, (target, _m)
+                                 in effects.ALIASES.items()},
                      "presets": effects.load_stack_presets(
-                         user_settings.user_dir())}
+                         user_settings.user_dir()),
+                     "preset_categories": dict(
+                         effects.BUILTIN_STACK_PRESET_CATEGORIES)}
     if method == "POST" and path == "/api/effects/preset":
         from . import effects
+        if body.get("action") == "delete":
+            return 200, effects.delete_stack_preset(
+                user_settings.user_dir(), body.get("name"))
         return 200, effects.save_stack_preset(
             user_settings.user_dir(), body.get("name"),
             body.get("stack"))
+    if method == "POST" and path == "/api/effects/stack":
+        from . import effects
+        if body.get("action") == "load":
+            return 200, effects.load_stack_from_job(
+                body.get("job_dir"))
+        return 200, effects.save_stack_to_job(
+            body.get("job_dir"), body.get("stack"),
+            name=body.get("name"))
     if method == "POST" and path == "/api/effects/apply":
         from . import effects, io_utils
         import numpy as np
@@ -2353,13 +2786,98 @@ def _handle(method, path, body=None):
         else:
             return 400, {"error": "effects apply needs job_dir "
                                   "or image"}
+        # Proxy preview quality (bundle 24): preview_width
+        # downscales the frame AND every pass together before
+        # grading, so pass-aware tools stay registered. 0 =
+        # full source width; absent = legacy behaviour (job
+        # frames full width, stills capped at 1280 on load).
+        # Spatial radii are resolution-scaled in the engine,
+        # but a proxy is still an approximation of fine
+        # detail -- the note says so, renders stay full-res.
+        preview_notes = []
+        raw_pw = body.get("preview_width")
+        if raw_pw is not None:
+            if isinstance(raw_pw, bool) or \
+                    not isinstance(raw_pw, (int, float)) or \
+                    raw_pw != raw_pw or \
+                    raw_pw in (float("inf"), float("-inf")):
+                return 400, {"error": "preview_width must be "
+                                      "a number of pixels "
+                                      "(0 = full width)"}
+            pw = int(raw_pw)
+            if pw and not 160 <= pw <= 3840:
+                return 400, {"error": "preview_width must be "
+                                      "0 (full) or 160-3840, "
+                                      f"got {pw}"}
+            src_w = int(img.shape[1])
+            if pw and src_w > pw:
+                import cv2 as _cv2
+                scale = pw / float(src_w)
+                tw = pw
+                th = max(2, int(round(img.shape[0] * scale)))
+                img = _cv2.resize(img, (tw, th),
+                                  interpolation=_cv2.INTER_AREA)
+                for _name in list(passes):
+                    passes[_name] = _cv2.resize(
+                        passes[_name], (tw, th),
+                        interpolation=_cv2.INTER_AREA)
+                preview_notes.append(
+                    f"proxy preview at {tw}px wide (source "
+                    f"{src_w}px) -- fine detail is approximate; "
+                    "Render / Export is always full resolution")
+        before = effects._rgb(img)
         out, notes = effects.apply_stack(
             img, stack, passes=passes, frame_index=frame_index)
-        path_out = os.path.join(_preview_dir(), "effects_preview.png")
+        # Unique preview paths: a shared effects_preview.png let
+        # concurrent panels/contexts overwrite each other's frame.
+        import uuid as _uuid
+        token = _uuid.uuid4().hex[:12]
+        path_out = os.path.join(
+            _preview_dir(), f"effects_preview_{token}.png")
+        before_path = os.path.join(
+            _preview_dir(), f"effects_before_{token}.png")
         io_utils.save_png(path_out, out)
-        return 200, {"path": path_out, "notes": notes,
-                     "scopes": effects.scopes(out),
-                     "compiled": effects.compile_stack(stack)}
+        io_utils.save_png(before_path, before)
+        result = {"path": path_out, "before_path": before_path,
+                  "notes": preview_notes + notes,
+                  "preview_width": int(out.shape[1]),
+                  "stack": stack,
+                  "scopes": effects.scopes(out),
+                  "before_scopes": effects.scopes(before),
+                  "compiled": effects.compile_stack(stack)}
+        if body.get("save_to_job") and body.get("job_dir"):
+            result["saved"] = effects.save_stack_to_job(
+                body["job_dir"], stack, name=body.get("name"))
+        return 200, result
+    if method == "POST" and path == "/api/effects/lut":
+        from . import effects
+        action = body.get("action")
+        if action == "parse":
+            lut = effects.parse_cube(body.get("text"),
+                                     name=body.get("name"))
+            return 200, {"lut": lut}
+        if action == "export":
+            size = body.get("size", 33)
+            if isinstance(size, bool) or not isinstance(size, int):
+                return 400, {"error": "LUT size must be an integer"}
+            result = effects.stack_to_cube(
+                body.get("stack"), size=size,
+                title=body.get("title"))
+            safe = re.sub(r"[^A-Za-z0-9 _-]+", "",
+                          result["title"]).strip() or "amvfx-grade"
+            result["filename"] = safe.replace(" ", "_") + ".cube"
+            return 200, result
+        if action == "check":
+            return 200, {"problems":
+                         effects.stack_colour_only_problems(
+                             body.get("stack"))}
+        return 400, {"error": "effects lut action must be "
+                              "parse, export or check"}
+    if method == "POST" and path == "/api/effects/render":
+        # Synchronous twin of the color-render job kind (same
+        # _run_job, so the two surfaces cannot drift): render the
+        # stack over every job frame to sequence/video.
+        return 200, _run_sync("color-render", body)
     if method == "GET" and path == "/api/pass-tools":
         from . import pass_tools
         return 200, {"tools": pass_tools.list_ops()}
@@ -2647,8 +3165,16 @@ def _handle(method, path, body=None):
         # refuse under an update (sync-vs-sync is serialised inside
         # host_extensions itself, incl. the startup sync thread).
         _refuse_job_folder_busy("sync host extensions")
-        return 200, {"extension_sync":
-                     host_extensions.sync_host_extensions(APP_DIR)}
+        # Optional per-host sync (Extensions tab host cards);
+        # absent = every detected host, as before. An unknown
+        # host (incl. fusion/nuke, which generate per job) is a
+        # named error from sync_host_extensions, not a no-op.
+        host = body.get("host")
+        rows = host_extensions.sync_host_extensions(
+            APP_DIR, hosts=[host] if host else None)
+        return 200, {"extension_sync": rows,
+                     "extension_sync_status":
+                         _extension_sync_status()[0]}
     if method == "GET" and path == "/api/timelines" and \
             not body.get("id"):
         from . import timeline_library
@@ -2707,7 +3233,56 @@ def _handle(method, path, body=None):
                                   "object"}
         job_id = start_job("timeline-render", body)
         return 202, {"job_id": job_id, "kind": "timeline-render",
-                     "cancellable": False}
+                     "cancellable": True}
+    if method == "GET" and path == "/api/render-queue":
+        return 200, render_queue().snapshot(
+            with_payloads=bool(body.get("payloads")))
+    if method == "POST" and path == "/api/render-queue/add":
+        payload = body.get("payload")
+        if not isinstance(payload, dict):
+            payload = {k: v for k, v in body.items()
+                       if k not in ("kind", "label")}
+        item = render_queue().enqueue(
+            body.get("kind"), payload, label=body.get("label"))
+        return 202, {"item": item, **render_queue().snapshot()}
+    if method == "POST" and path == "/api/render-queue/cancel":
+        result = render_queue().cancel(body.get("id", ""))
+        if result is None:
+            return 404, {"error": "that render is not in the "
+                                  "queue (already finished?)"}
+        return 200, {**result, **render_queue().snapshot()}
+    if method == "POST" and path == "/api/render-queue/move":
+        delta = body.get("delta")
+        if isinstance(delta, bool) or \
+                not isinstance(delta, (int, float)) or not delta:
+            return 400, {"error": "move delta must be -1 or 1"}
+        snapshot = render_queue().move(body.get("id", ""),
+                                       int(delta))
+        if snapshot is None:
+            return 404, {"error": "that render is not in the "
+                                  "queue (already finished?)"}
+        return 200, snapshot
+    if method == "POST" and path == "/api/render-queue/pause":
+        return 200, render_queue().set_paused(
+            body.get("paused") is True)
+    if method == "POST" and path == "/api/render-queue/clear-history":
+        cleared = render_queue().clear_history()
+        return 200, {"cleared": cleared,
+                     **render_queue().snapshot()}
+    if method == "POST" and path == "/api/project/validate":
+        from . import project as project_mod
+        if isinstance(body.get("text"), str):
+            return 200, project_mod.parse_project_text(body["text"])
+        return 200, project_mod.validate_project(
+            body.get("project"))
+    if method == "POST" and path == "/api/gallery/reference":
+        from . import gallery
+        still = gallery.import_reference(
+            path=body.get("path"), data_url=body.get("data_url"),
+            name=body.get("name"))
+        stills, warnings = gallery.list_stills()
+        return 200, {"still": still, "stills": stills,
+                     "warnings": warnings}
     if method == "GET" and path == "/api/hosts":
         from . import host_detect
         return 200, host_detect.detect_hosts()

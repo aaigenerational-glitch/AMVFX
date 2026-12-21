@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>AMVFX Installer</title>
-<link rel="icon" href="favicon.ico" sizes="any">
-<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/svg+xml" sizes="any" href="../assets/icon-small.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0b0b14">
 <link rel="stylesheet" href="styles.css">
@@ -18,7 +18,9 @@
     transition:width .5s cubic-bezier(.2,.9,.3,1.2)}
   #log{background:#00000066;border:1px solid #ffffff1c;border-radius:14px;
     padding:16px;height:190px;overflow:auto;font-family:Consolas,monospace;
-    font-size:13px;line-height:1.65;color:#cfc9ff;white-space:pre-wrap}
+    font-size:13px;line-height:1.65;color:var(--text);white-space:pre-wrap}
+  .wrap .panel{max-width:none}
+  .steps .card p{margin:0}
 </style>
 </head>
 <body>
@@ -43,23 +45,38 @@
       <code>~/.amvfx</code> plus the model cache and venv.</p></div>
   </div>
   <div class="panel">
-    <label class="check"><input type="checkbox" id="opt-extensions" checked>
-      Update host extensions (AE / Blender / Resolve)</label>
-    <label class="check"><input type="checkbox" id="opt-models" checked disabled>
-      Keep existing models — always: updates never delete your models,
-      venv, settings or custom presets</label>
-    <label class="check"><input type="checkbox" id="opt-auto" checked>
-      Auto-update with notification + countdown</label>
-    <div class="bar" role="progressbar" aria-label="Install progress"
-      aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
-      <div id="progress"></div></div>
-    <div id="log">Ready.</div>
+    <fieldset class="installer-group">
+      <legend>What updates</legend>
+      <label class="check"><input type="checkbox" id="opt-extensions" checked>
+        Update host extensions (AE / Blender / Resolve)</label>
+      <p class="hint">Untick to leave the installed host copies
+        exactly as they are; the app itself still updates.</p>
+      <label class="check"><input type="checkbox" id="opt-models" checked disabled>
+        Keep existing models — always: updates never delete your models,
+        venv, settings or custom presets</label>
+    </fieldset>
+    <fieldset class="installer-group">
+      <legend>Preferences</legend>
+      <label class="check"><input type="checkbox" id="opt-auto" checked>
+        Auto-update with notification + countdown</label>
+      <p class="hint">Saved as the app preference when you install;
+        the countdown can always be cancelled in the app.</p>
+    </fieldset>
+    <fieldset class="installer-group">
+      <legend>Progress</legend>
+      <div class="progress-head"><span id="progress-stage">Ready</span>
+        <b id="progress-pct">0%</b></div>
+      <div class="bar" role="progressbar" aria-label="Install progress"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+        <div id="progress"></div></div>
+      <div id="log" aria-label="Install log">Ready.</div>
+      <p class="hint" id="status" role="status" aria-live="polite"></p>
+    </fieldset>
     <div class="row">
       <button class="primary big" id="install">Install / Update now</button>
       <button id="check">Check for updates</button>
       <button class="primary big" id="restart" hidden>Restart AMVFX now</button>
     </div>
-    <p class="hint" id="status" role="status" aria-live="polite"></p>
   </div>
 </div>
 <script>
@@ -67,9 +84,23 @@
 const $ = (id) => document.getElementById(id);
 const log = (m) => { $("log").textContent += "\n" + m;
   $("log").scrollTop = $("log").scrollHeight; };
-const progress = (pct) => { $("progress").style.width = pct + "%";
+// Stage words follow the real milestones the handlers set
+// (10 check, 20 check-only, 45 download/apply, 100 done, 0 idle/
+// failed): the bar never claims a stage that is not happening.
+function progressStage(pct) {
+  if (pct >= 100) return "Done";
+  if (pct >= 45) return "Downloading / applying…";
+  if (pct > 0) return "Checking for updates…";
+  return "Ready";
+}
+const progress = (pct, stage) => {
+  pct = Math.max(0, Math.min(100, Number(pct) || 0));
+  $("progress").style.width = pct + "%";
   $("progress-bar").setAttribute("aria-valuenow", String(pct));
-  $("progress-bar").setAttribute("aria-valuetext", pct + " percent"); };
+  $("progress-bar").setAttribute("aria-valuetext", pct + " percent");
+  $("progress-pct").textContent = pct + "%";
+  $("progress-stage").textContent = stage || progressStage(pct);
+};
 // One installer action at a time: a double-click used to start two
 // update applies over the same install folder, and a failed check
 // (offline / GitHub down) fell through to "Already on the latest
@@ -219,6 +250,8 @@ function applyCustomization(s) {
     onAccent(s.accent || "#ff2e63", s.accent2 || "#08d9d6"));
   document.body.style.setProperty("--on-accent2",
     onAccent(s.accent2 || "#08d9d6"));
+  document.body.style.setProperty("--accent-text",
+    s.accent || "#ff2e63");
 }
 setInstallerBusy(true);
 (async () => {

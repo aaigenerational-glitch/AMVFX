@@ -3,6 +3,10 @@
   --bg:#0b0b12; --panel:#151522; --panel2:#1c1c2e; --ink:#f2f2fa;
   --muted:#9a9ab5; --line:#2c2c44; --accent:#ff4d8d; --accent2:#37e0ff;
   --ok:#3ddc97; --warn:#ffb84d; --err:#ff5d5d; --pad:12px; --radius:12px;
+  /* Desktop design tokens, panel scale (bundle 8 parity): one
+     spacing scale, one control height, one type rhythm. */
+  --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px;
+  --radius-s:8px; --control-h:32px; --line-h:1.45;
 }
 body[data-theme="sakura"]{--bg:#17101a;--panel:#221627;--panel2:#2c1c33;--accent:#ff8fb8;--accent2:#ffd1e3}
 body[data-theme="neon"]{--bg:#050914;--panel:#0a1226;--panel2:#101b38;--accent:#37e0ff;--accent2:#b6ff4d}
@@ -11,11 +15,19 @@ body[data-theme="sunset"]{--bg:#1c0f14;--panel:#2c1620;--panel2:#3d1e2b;--accent
 body[data-theme="forest"]{--bg:#0a1712;--panel:#12261d;--panel2:#1a3428;--accent:#2ee66b;--accent2:#08d9d6}
 body[data-density="compact"]{--pad:7px}
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
-  font-family:"Segoe UI",system-ui,sans-serif;font-size:12px}
+html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--ink);
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif;font-size:12px;
+  line-height:var(--line-h);overflow:hidden}
 #bgMedia{position:fixed;inset:0;z-index:0;opacity:.28;overflow:hidden;pointer-events:none}
 #bgMedia img,#bgMedia video{width:100%;height:100%;object-fit:cover}
-#app{position:relative;z-index:1;padding:var(--pad)}
+/* Fixed chrome, scrolling tab body: header/tabs/status never
+   scroll away and no tab is one endless page scroll (desktop
+   studio parity). The active tab owns the only scrollbar. */
+#app{position:relative;z-index:1;padding:var(--pad);height:100vh;height:100dvh;
+  display:flex;flex-direction:column;box-sizing:border-box}
+#app>header,#tabs,#status,#progressWrap,#log{flex:0 0 auto}
+.tab.active{flex:1 1 auto;min-height:0;overflow-y:auto;
+  padding-right:var(--space-1);scrollbar-gutter:stable}
 header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .brand{display:flex;gap:10px;align-items:center}
 .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
@@ -29,8 +41,9 @@ header{display:flex;align-items:center;justify-content:space-between;margin-bott
 .pill.ok{color:var(--ok);border-color:var(--ok)}
 .pill.warn{color:var(--warn);border-color:var(--warn)}
 .pill.err{color:var(--err);border-color:var(--err)}
-#tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:10px}
-#tabs button{flex:1;min-width:62px;padding:8px 4px;border-radius:10px;
+#tabs{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-bottom:var(--space-2)}
+#tabs button{flex:1 1 30%;min-width:62px;min-height:var(--control-h);
+  padding:6px 4px;border-radius:10px;font-size:12px;line-height:1.25;
   border:1px solid var(--line);background:var(--panel);color:var(--muted);
   cursor:pointer;font-weight:600;transition:all .18s}
 #tabs button:hover{color:var(--ink);transform:translateY(-1px)}
@@ -46,14 +59,16 @@ body.no-anim *{animation:none!important;transition:none!important}
 body.no-anim #tabs button:hover,body.no-anim button:active,
 body.no-anim .libCard:hover{transform:none}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
-label{display:block;margin:10px 0 3px;color:var(--muted);font-size:11px}
-input[type=text],select{width:100%;padding:7px 8px;border-radius:8px;
+label{display:block;margin:var(--space-3) 0 3px;color:var(--muted);font-size:11px}
+input[type=text],select{width:100%;min-height:var(--control-h);
+  padding:6px 8px;border-radius:var(--radius-s);font:inherit;
   border:1px solid var(--line);background:var(--panel2);color:var(--ink)}
 input[type=range]{accent-color:var(--accent)}
 .row{display:flex;gap:8px;align-items:flex-end}
 .row>*{flex:1}.row .slim{flex:0 0 auto}.row.center{align-items:center}
 .grow{flex:1}
-button{width:100%;margin-top:9px;padding:8px;border-radius:10px;border:0;
+button{width:100%;margin-top:var(--space-2);min-height:var(--control-h);
+  padding:7px 8px;border-radius:10px;border:0;font:inherit;
   cursor:pointer;font-weight:700;background:var(--panel2);color:var(--ink);
   transition:transform .15s,filter .15s}
 button:hover{filter:brightness(1.15)}button:active{transform:scale(.98)}
@@ -122,7 +137,24 @@ button:disabled{opacity:.55;cursor:wait}
 .thumbs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-top:8px}
 .thumbs img{width:100%;border-radius:8px;cursor:pointer;border:2px solid transparent}
 .thumbs img:hover{border-color:var(--accent)}
-h4{margin:14px 0 4px;letter-spacing:.08em;text-transform:uppercase;font-size:11px;color:var(--muted)}
+h4{margin:var(--space-4) 0 var(--space-1);letter-spacing:.08em;
+  text-transform:uppercase;font-size:11px;color:var(--muted)}
+/* Collapsible groups where a tab used to be a wall (desktop
+   section parity): core action stays outside, detail folds. */
+details.group{border:1px solid var(--line);border-radius:var(--radius);
+  background:var(--panel);padding:0 var(--space-3) var(--space-2);
+  margin-top:var(--space-3)}
+details.group>summary{cursor:pointer;font-weight:700;font-size:12px;
+  letter-spacing:.04em;padding:9px 0 5px;list-style:none;
+  display:flex;align-items:center;gap:var(--space-2)}
+details.group>summary::-webkit-details-marker{display:none}
+details.group>summary::before{content:"▸";color:var(--accent2);
+  transition:transform .15s}
+details.group[open]>summary::before{transform:rotate(90deg)}
+details.group>summary:focus-visible{outline:2px solid var(--accent2);
+  outline-offset:2px;border-radius:4px}
+body.no-anim details.group>summary::before{transition:none}
+.emptyState{margin:var(--space-2) 0;color:var(--muted)}
 .lightCard{background:var(--panel);border:1px solid var(--line);
   border-radius:var(--radius);padding:9px;margin-top:8px}
 .lightHead{display:flex;align-items:center;gap:8px}
@@ -141,8 +173,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,
 .chip:focus-visible,.libCard:focus-visible,.thumb:focus-visible{
   outline:2px solid var(--accent2);outline-offset:2px}
 .swatch.on{border-color:#fff;transform:scale(1.12)}
-::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+::-webkit-scrollbar-track{background:transparent}
 
+/* Color Correction bridge (v0.266.0) */
+#ccStackList{flex-direction:column;flex-wrap:nowrap}
+#ccStackList .passRow{padding:6px 8px;border-radius:8px;
+  background:var(--panel);border:1px solid var(--line);
+  color:var(--muted);font-size:12px;line-height:1.45;
+  overflow-wrap:anywhere}
+#tab-color select.grow{flex:1;min-width:0}
 /* Forced-colors (Windows High Contrast) parity with the desktop:
    gradient-only state (active tab, chip.on, primary button, progress
    fill) is dropped by the browser in this mode, and the decorative
@@ -156,7 +197,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,
   .swatch.on{border-color:Highlight;outline:3px solid Highlight;
     outline-offset:2px;transform:none}
   #bgMedia{display:none}
-  .status,.libCard,.lightCard,.stage{border:1px solid CanvasText}
+  .status,.libCard,.lightCard,.stage,details.group{border:1px solid CanvasText}
+  details.group>summary::before{color:CanvasText}
   #progressWrap{border:1px solid CanvasText;background:Canvas}
   #progressBar{background:Highlight;forced-color-adjust:none}
   .handle{border:2px solid ButtonText;box-shadow:none}

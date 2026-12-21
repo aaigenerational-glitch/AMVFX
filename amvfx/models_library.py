@@ -953,15 +953,23 @@ def profile_readiness():
     """Per-profile readiness: ready only when every model is whole."""
     out = {}
     for profile, ids in PROFILE_MODELS.items():
-        missing, partial = [], []
+        missing, partial, installed = [], [], []
         for mid in ids:
             state = model_state(catalog_entry(mid)["repo"])["state"]
             if state == "missing":
                 missing.append(mid)
             elif state == "partial":
                 partial.append(mid)
+            else:
+                installed.append(mid)
+        # required/installed/total feed the Models tab readiness
+        # bars (bundle 11): the bar counts whole models only, so a
+        # partial never paints as ready.
         out[profile] = {"ready": not missing and not partial,
-                        "missing": missing, "partial": partial}
+                        "missing": missing, "partial": partial,
+                        "required": list(ids),
+                        "installed": installed,
+                        "total": len(ids)}
     out["gpu"]["deps_missing"] = gpu_deps_missing()
     out["gpu"]["ready"] = out["gpu"]["ready"] \
         and not out["gpu"]["deps_missing"]

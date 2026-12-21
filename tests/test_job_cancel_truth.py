@@ -38,7 +38,8 @@ def _drop(job_id):
 def test_only_checkpointed_kinds_are_cancellable():
     assert desktop_api.CANCELLABLE_KINDS == {
         "generate", "relight", "preset-previews",
-        "install-model", "install-profile"}
+        "install-model", "install-profile", "color-render",
+        "timeline-render"}
     for kind in ("update-apply", "remove-model",
                  "prune-model-incomplete"):
         assert kind in desktop_api._NON_CANCELLABLE_REASON

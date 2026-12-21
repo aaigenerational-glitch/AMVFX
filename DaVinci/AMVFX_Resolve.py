@@ -56,7 +56,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.258.0"
+__version__ = "0.283.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]

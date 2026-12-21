@@ -30,8 +30,11 @@ def test_loadvideo_takes_explicit_fps_and_marks_unknown():
     # relight passes the job fps through instead of poking the field
     assert "loadVideo(r.video, r.fps)" in JS
     assert "relPlayer.fps = r.fps" not in JS
-    # unknown fps is labelled approximate in the frame readout
-    assert '"~" + frame' in JS or "`~${frame}`" in JS
+    # unknown fps is labelled approximate in the readout
+    # (bundle 12: ~ prefixes the timecode and fps instead of the
+    # old 0-based frame number)
+    assert 'const approx = this.fpsKnown ? "" : "~";' in JS
+    assert "formatTimecode(frame, this.fps)" in JS
 
 
 def test_generate_preview_runs_preflight_on_pick():

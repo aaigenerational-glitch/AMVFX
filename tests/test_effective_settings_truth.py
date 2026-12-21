@@ -185,8 +185,9 @@ def test_preflight_effective_settings_and_pure_profile_estimates(tmp_path):
 def test_probe_payload_matches_generate_speed_fields(tmp_path):
     probe = JS.split("async function probeGenerateInput", 1)[1]
     probe = probe.split("\n}\n", 1)[0]
-    generate = JS.split('$("gen-run").addEventListener', 1)[1]
-    generate = generate.split('"gen-progress")', 1)[0]
+    # Bundle 16: Generate + batch queue share generatePayload().
+    generate = JS.split("function generatePayload(input)", 1)[1]
+    generate = generate.split("\n}\n", 1)[0]
     for field in SPEED_FIELDS:
         pat = re.compile(rf"^\s*{field}: (.+?),?$", re.M)
         probe_expr = pat.search(probe)

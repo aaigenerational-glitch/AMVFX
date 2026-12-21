@@ -1,7 +1,8 @@
 # AMVFX for After Effects
 
 **Window > Extensions > AMVFX** is the CEP panel (the .zxp extension):
-tabbed Generate / Import / Library / Relight Studio / Customize, a
+tabbed Generate / Import / Library / Relight Studio / Color /
+Customize, a
 preview pane that is a full relight studio (drag lights on the
 preview, add/remove lights, colour/intensity/kind per light,
 exposure, rays/glow, presets previewed on your clip), a passes-folder
@@ -22,7 +23,20 @@ and sets `PlayerDebugMode=1` — then restart AE and open
 PlayerDebugMode 1` (macOS). Package/rebuild: `python3 AE/build_cep.py`;
 signed .zxp commands are in that script (ZXPSignCmd is Win/Mac-only).
 
-The ScriptUI panel below remains as a lightweight alternative.
+The **Color** tab bridges the desktop Color Correction studio:
+open a job's saved stack (`effects_stack.json`) or a stack preset
+(built-ins plus your `~/.amvfx/effect_stacks.json` presets) and
+apply it to the active comp as one adjustment layer — a
+record-only opacity slider per layer, plus the closest built-in
+AE effect at defaults where one exists. AMVFX parameter values,
+blend modes, targets and pass-aware behaviour are not translated
+(the status line names unmapped layers); Render / Export in the
+desktop app remains the exact grade.
+
+The ScriptUI panel below remains as a lightweight alternative. It does not have the Color tab: stack work
+needs the CEP panel or the desktop app (ScriptUI has no access
+to the saved-preset file layout the bridge reads, and adding a
+second, divergent stack reader there would drift).
 
 Two ways to run AMVFX from inside After Effects. Both drive your **local**
 AMVFX install (`python -m amvfx ...`) and then import the generated passes

@@ -13,25 +13,27 @@
   <header>
     <div class="brand"><span class="mark">A</span>
       <div><div class="brandName">AMVFX</div>
-      <div class="brandSub">VFX passes · Anime Relight Studio</div></div>
+      <div class="brandSub">Passes · Relight · Color Correction</div></div>
     </div>
-    <span id="enginePill" class="pill warn">engine…</span>
+    <span id="enginePill" class="pill warn">Engine: checking…</span>
   </header>
 
-  <nav id="tabs" role="tablist">
-    <button data-tab="generate" class="active">Generate</button>
-    <button data-tab="import">Import</button>
-    <button data-tab="library">Library</button>
-    <button data-tab="studio">Relight Studio</button>
-    <button data-tab="customize">Customize</button>
+  <nav id="tabs" role="tablist" aria-label="Panel sections">
+    <button data-tab="generate" class="active" role="tab" aria-selected="true">Generate</button>
+    <button data-tab="import" role="tab" aria-selected="false">Import</button>
+    <button data-tab="library" role="tab" aria-selected="false">Library</button>
+    <button data-tab="studio" role="tab" aria-selected="false">Relight Studio</button>
+    <button data-tab="color" role="tab" aria-selected="false">Color Correction</button>
+    <button data-tab="customize" role="tab" aria-selected="false">Customize</button>
   </nav>
 
-  <div id="status" class="status">Ready.</div>
+  <div id="status" class="status" role="status" aria-live="polite">Ready. Pick a clip and generate passes, or import a passes folder.</div>
   <div id="progressWrap" class="hidden"><div id="progressBar"></div></div>
   <pre id="log" class="hidden"></pre>
 
   <!-- GENERATE -->
-  <section id="tab-generate" class="tab active">
+  <section id="tab-generate" class="tab active" role="tabpanel" aria-label="Generate">
+    <details class="group"><summary>Engine setup</summary>
     <label for="amvfxDir">AMVFX install folder</label>
     <div class="row"><input type="text" id="amvfxDir" spellcheck="false">
       <button class="ghost slim" id="pickDir">Browse…</button></div>
@@ -41,6 +43,7 @@
       <div><label for="profile">Profile</label>
         <select id="profile"><option selected>gpu</option><option>lite</option></select></div>
     </div>
+    </details>
     <label for="src">Source clip / image</label>
     <div class="row"><input type="text" id="src" placeholder="Pick a clip…" spellcheck="false">
       <button class="ghost slim" id="pickSrc">Browse…</button></div>
@@ -56,8 +59,8 @@
     <div id="passes" class="chips"></div>
     <label class="check"><input type="checkbox" id="autoImport" checked>
       Import passes + build comp when done</label>
-    <button id="gen" class="primary big">Generate Passes</button>
-    <h4>Batch queue</h4>
+    <button id="gen" class="primary big">Generate passes</button>
+    <details class="group"><summary>Batch queue</summary>
     <p class="hint">Queue several clips and generate them one after
       another with the profile/speed/passes chosen when each was
       added. A failed clip does not stop the queue. Generate adds
@@ -68,19 +71,20 @@
       <button class="ghost slim" id="queueAddCurrent">Add current source</button>
       <button class="ghost slim" id="queueAddFiles">Add files…</button>
     </div>
-    <div id="queueList" class="passList"></div>
+    <div id="queueList" class="passList"><p class="hint emptyState">No clips queued yet — add the current source or files to run them in order.</p></div>
     <p class="hint" id="queueSummary" role="status"></p>
     <div class="row">
       <button class="ghost slim" id="queueCancel" disabled>Cancel current</button>
       <button class="ghost slim" id="queueClear">Clear finished</button>
     </div>
-    <button id="systemCheck" class="ghost">System Check</button>
+    </details>
+    <button id="systemCheck" class="ghost">System check</button>
     <div id="systemCheckResults" class="passList"></div>
     <button id="openStudio1" class="ghost">Open Relight Studio preview</button>
   </section>
 
   <!-- IMPORT -->
-  <section id="tab-import" class="tab">
+  <section id="tab-import" class="tab" role="tabpanel" aria-label="Import">
     <p class="hint">Pick the folder that contains the generated passes
       (source/ alpha/ depth/ normal/ … or per-pass .mp4 files).</p>
     <label for="jobDir">Passes folder</label>
@@ -92,10 +96,11 @@
       <div class="previewBox"><img id="jobMonitorImg"
         alt="Pass-monitor contact sheet: every generated pass at up to three keyframes"></div>
     </div>
-    <button id="imp" class="primary big">Import Passes + Build Comp</button>
-    <button id="impRelight" class="ghost">Import + Build Relight Comp (record-only controls)</button>
-    <button id="splitScenes" class="ghost">Split Scenes (one comp per shot)</button>
-    <button id="rejoinScenes" class="ghost">Rejoin Scenes (master comp)</button>
+    <button id="imp" class="primary big">Import passes + build comp</button>
+    <button id="impRelight" class="ghost">Import + build relight comp (record-only controls)</button>
+    <details class="group"><summary>Scene &amp; timeline tools</summary>
+    <button id="splitScenes" class="ghost">Split scenes (one comp per shot)</button>
+    <button id="rejoinScenes" class="ghost">Rejoin scenes (master comp)</button>
     <button id="zstack" class="ghost">Z-Stack (depth-sliced 3D layers + camera)</button>
     <button id="buildTimelineComp" class="ghost">Build timeline comp</button>
     <p class="hint">Build timeline comp turns the current job's
@@ -108,23 +113,26 @@
     <p class="hint">Split uses the manifest's scene cuts: each
       scene comp holds the pass layers trimmed to that shot.
       Rejoin sequences the scene comps into a master comp.</p>
+    </details>
     <button id="openStudio2" class="ghost">Open in Relight Studio</button>
   </section>
 
   <!-- LIBRARY -->
-  <section id="tab-library" class="tab">
+  <section id="tab-library" class="tab" role="tabpanel" aria-label="Library">
+    <h4>Saved timelines</h4>
     <div class="row"><p class="hint grow">Saved timelines from your
       timeline library (~/.amvfx/timelines).</p>
       <button class="ghost slim" id="refreshTimelineLib">Refresh</button></div>
-    <div id="timelineLibraryGrid" class="libraryGrid"></div>
+    <div id="timelineLibraryGrid" class="libraryGrid"><p class="hint emptyState">No saved timelines loaded yet.</p></div>
     <p class="hint" id="timelineLibraryStatus" role="status"></p>
+    <h4>Generated jobs</h4>
     <div class="row"><p class="hint grow">Generated pass jobs from your AMVFX history.</p>
       <button class="ghost slim" id="refreshLib">Refresh</button></div>
-    <div id="libraryGrid" class="libraryGrid"></div>
+    <div id="libraryGrid" class="libraryGrid"><p class="hint emptyState">No generated jobs loaded yet — generate passes and they will appear here.</p></div>
   </section>
 
   <!-- RELIGHT STUDIO -->
-  <section id="tab-studio" class="tab">
+  <section id="tab-studio" class="tab" role="tabpanel" aria-label="Relight Studio">
     <div id="stage" class="stage">
       <img id="stageImg" alt="Relight preview">
       <div id="stageEmpty">Generate or import passes, then preview here.<br>
@@ -156,7 +164,8 @@
     <div id="relThumbs" class="thumbs"></div>
     <button id="relPreviews" class="ghost">Preview presets on my clip</button>
 
-    <div class="row center"><h4 class="grow">Lights</h4>
+    <details class="group" open><summary>Lights</summary>
+    <div class="row center"><span class="grow hint">Drag handles on the preview, or edit each light below.</span>
       <button class="ghost slim" id="addLight">+ Add light</button></div>
     <div id="lightList"></div>
     <div class="row">
@@ -170,8 +179,8 @@
       active comp from the lights above (replacing the previous
       AMVFX rig). AE lights mirror the panel for AE 3D work;
       re-rendering is what changes the AMVFX look.</p>
-
-    <h4>Look</h4>
+    </details>
+    <details class="group" open><summary>Look</summary>
     <div class="row center"><span class="grow">Ambient colour</span>
       <input type="color" id="ambientColor" value="#8899bb"
         aria-label="Ambient colour"></div>
@@ -188,7 +197,8 @@
     <label for="goboImage">Gobo custom image path</label>
     <input id="goboImage" placeholder="/path/to/pattern.png">
     <div class="sliders" id="lookSliders"></div>
-    <h4>Third-party plugins <span class="pill warn">WIP</span></h4>
+    </details>
+    <details class="group"><summary>Third-party plugins <span class="pill warn">WIP</span></summary>
     <p class="hint">Detect Optical Flares, Saber, Deep Glow, Magic Bullet
       Looks, Red Giant, Sapphire, BCC, Twixtor, RSMB, Lenscare, Neat Video,
       Element 3D, Trapcode Particular, Red Giant Universe, Mocha Pro,
@@ -198,9 +208,9 @@
       needed. Applying adds the effect to the selected layer — tune it
       in Effect Controls.</p>
     <button id="detectPlugins" class="ghost">Detect plugins in After Effects</button>
-    <div id="pluginResults" class="passList"></div>
-
-    <h4>Character Stage <span class="pill warn">WIP</span></h4>
+    <div id="pluginResults" class="passList"><p class="hint emptyState">Not checked yet — detect plugins to see what is installed.</p></div>
+    </details>
+    <details class="group"><summary>Character Stage <span class="pill warn">WIP</span></summary>
     <p class="hint">Place an alpha-isolated character (RGBA cut-out) on a
       background plate — auto contact/cast shadow behind and under them,
       rim light auto-matched to the plate. The composite is imported
@@ -295,24 +305,68 @@
       <option>Mothlight</option>
     </select>
     <div id="stagePreview" class="previewBox hidden"></div>
-    <button id="stageRun" class="primary big">Stage Character + Import to AE</button>
+    <button id="stageRun" class="primary big">Stage character + import to AE</button>
+    </details>
 
     <p class="hint">The AE controls null records every light
       (with x/y from azimuth/elevation) and the look, but its
       sliders drive nothing — it is record only. Change the
       lights/look here and re-render to change the comp.</p>
-    <button id="relRender" class="primary big">Render Relight + Import to AE</button>
+    <button id="relRender" class="primary big">Render relight + import to AE</button>
     <button id="relRevert" class="ghost" disabled>Revert to previous relight</button>
     <p class="hint" id="relRevertHint">Re-rendering snapshots the
       previous relit output + settings first (relight_snapshots/
       in the job folder), so Revert can restore it. The current
       look is snapshotted before a revert, so reverting again
       redoes it.</p>
-    <button id="relBuild" class="ghost">Build Relight Comp (passes + record-only controls)</button>
+    <button id="relBuild" class="ghost">Build relight comp (passes + record-only controls)</button>
+  </section>
+
+
+  <!-- COLOR CORRECTION -->
+  <section id="tab-color" class="tab" role="tabpanel" aria-label="Color Correction">
+    <p class="hint">Apply a desktop Color Correction stack or
+      preset to the active comp as one adjustment layer.</p>
+    <details class="group"><summary>How the bridge works</summary>
+    <p class="hint">Bridge to the desktop <b>Color Correction</b>
+      studio: open a job's saved layer stack
+      (<code>effects_stack.json</code>, written by <i>Save stack
+      to job</i>) or a stack preset, then apply it to the active
+      comp as one adjustment layer. Each layer gets a
+      record-only opacity slider; where a credible built-in AE
+      effect exists it is added at AE defaults — AMVFX values,
+      blend modes, targets and pass-aware behaviour are
+      <b>not</b> translated, and the status line names every
+      layer that could not map. For the exact grade use
+      Render / Export in the desktop app.</p>
+    </details>
+    <label for="ccJobDir">Job folder (saved stack)</label>
+    <div class="row"><input type="text" id="ccJobDir"
+      placeholder="…_amvfx folder (blank = Import tab folder)"
+      spellcheck="false">
+      <button class="ghost slim" id="pickCcJob">Browse…</button></div>
+    <button id="ccOpenStack" class="ghost">Open saved stack</button>
+    <label for="ccPreset">Stack preset</label>
+    <div class="row">
+      <select id="ccPreset" class="grow"></select>
+      <button class="ghost slim" id="ccRefreshPresets">Refresh presets</button>
+    </div>
+    <div class="row">
+      <button class="ghost slim" id="ccLoadPreset">Load preset</button>
+      <button class="ghost slim" id="ccApplyPreset">Apply preset to comp</button>
+    </div>
+    <h4>Open stack</h4>
+    <div id="ccStackList" class="passList"><p class="hint emptyState">No stack open yet — open a saved stack or load a preset above.</p></div>
+    <button id="ccApplyStack" class="primary big">Apply stack to comp adjustment layer</button>
+    <p class="hint">Your saved stack presets come from
+      <code>~/.amvfx/effect_stacks.json</code> (the same file the
+      desktop app writes); the three built-in presets are
+      included. The ScriptUI panel does not have this tab —
+      use this CEP panel or the desktop app for stacks.</p>
   </section>
 
   <!-- CUSTOMIZE -->
-  <section id="tab-customize" class="tab">
+  <section id="tab-customize" class="tab" role="tabpanel" aria-label="Customize">
     <label>Accent</label>
     <div id="accents" class="swatches"></div>
     <div class="row">

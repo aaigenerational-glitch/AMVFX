@@ -407,7 +407,7 @@ def test_renderer_progress_and_honesty_pins():
     assert "Busy flags stay set" in js
     html = _src("desktop/renderer/index.html")
     # generate/relight/models/updates + FFmpeg install (v0.239.0)
-    assert html.count('role="progressbar"') == 5
+    assert html.count('role="progressbar"') == 7  # + cc-progress, + batch queue overall (v0.278.0)
 
 
 def test_installer_html_init_and_sync_honesty_pins():

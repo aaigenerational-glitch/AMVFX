@@ -594,22 +594,49 @@ def host_sync_status(app_dir, version=None):
     return unique
 
 
-def sync_host_extensions(app_dir, log=print, version=None):
+SYNC_HOSTS = ("ae", "blender", "resolve")
+
+
+def sync_host_extensions(app_dir, log=print, version=None,
+                         hosts=None):
     """Replace every detected host copy that differs from the payload
     in app_dir. Returns a report list; never raises for one host's
     failure (a locked AE folder must not fail the app update).
-    Serialised: concurrent callers queue instead of racing staging."""
+    Serialised: concurrent callers queue instead of racing staging.
+
+    ``hosts`` (bundle 11, Extensions tab per-host Sync buttons)
+    limits the run to a subset of SYNC_HOSTS; None syncs every
+    detected host exactly as before. Fusion/Nuke have no host copy
+    to sync (layouts are generated per job), so naming one is an
+    error, never a silent no-op that reads as synced."""
+    if hosts is not None:
+        if isinstance(hosts, str):
+            hosts = [hosts]
+        hosts = tuple(hosts)
+        bad = [h for h in hosts if h not in SYNC_HOSTS]
+        if bad or not hosts:
+            raise ValueError(
+                f"unknown sync host(s) {bad or hosts!r} - use "
+                f"{', '.join(SYNC_HOSTS)} (Fusion/Nuke layouts are "
+                "generated per job; there is no host copy to sync)")
     with _SYNC_LOCK:
-        return _sync_host_extensions(app_dir, log=log, version=version)
+        if hosts is None:
+            return _sync_host_extensions(app_dir, log=log,
+                                         version=version)
+        return _sync_host_extensions(app_dir, log=log,
+                                     version=version, hosts=hosts)
 
 
-def _sync_host_extensions(app_dir, log=print, version=None):
+def _sync_host_extensions(app_dir, log=print, version=None,
+                          hosts=None):
     app_dir = os.path.abspath(app_dir)
     version = version or app_version(app_dir)
     report = []
+    want = lambda host: hosts is None or host in hosts
 
-    for dst, _module in blender_install_plan(
-            detect_blender_addons_dirs()):
+    for dst, _module in (blender_install_plan(
+            detect_blender_addons_dirs()) if want("blender")
+            else []):
         # Label by Blender version: four detected version folders
         # used to render as four identical "Blender add-on:
         # current" rows (John photo, 2026-12-19).
@@ -625,8 +652,9 @@ def _sync_host_extensions(app_dir, log=print, version=None):
                    dst, version, log, report)
 
     ae_src = os.path.join(app_dir, "AE", "AMVFX_Panel.jsx")
-    ae_app_dirs = detect_ae_panel_dirs()
-    ae_user_map = detect_ae_user_panel_map(ae_app_dirs)
+    ae_app_dirs = detect_ae_panel_dirs() if want("ae") else []
+    ae_user_map = (detect_ae_user_panel_map(ae_app_dirs)
+                   if want("ae") else {})
     covered_user = set()
     for d in ae_app_dirs:
         year = _ae_year(d)
@@ -701,9 +729,9 @@ def _sync_host_extensions(app_dir, log=print, version=None):
     cep_dst = os.path.join(cep_base, "com.amvfx.panel")
     # Only where CEP exists (or our panel already does): never create
     # Adobe folders on a machine without After Effects.
-    if os.path.isdir(cep_base) or os.path.isdir(
+    if want("ae") and (os.path.isdir(cep_base) or os.path.isdir(
             os.path.dirname(cep_base)) or os.environ.get(
-            "AMVFX_CEP_DIR"):
+            "AMVFX_CEP_DIR")):
         _ensure_cep_icons(app_dir, log)
         _sync_tree("After Effects CEP extension",
                    os.path.join(app_dir, "AE", "cep-extension"),
@@ -712,7 +740,7 @@ def _sync_host_extensions(app_dir, log=print, version=None):
 
     resolve_dir = detect_resolve_scripts_dir()
     resolve_dst = os.path.join(resolve_dir, "AMVFX_Resolve.py")
-    if (os.path.isdir(resolve_dir)
+    if want("resolve") and (os.path.isdir(resolve_dir)
             or os.path.isdir(os.path.dirname(resolve_dir))
             or os.environ.get("AMVFX_RESOLVE_SCRIPTS_DIR")):
         _sync_file("DaVinci Resolve script",
@@ -737,6 +765,8 @@ def _sync_host_extensions(app_dir, log=print, version=None):
             best[key] = row
     report = [best[k] for k in order]
     if not report:
-        log("Host extensions: no Blender / After Effects / Resolve "
-            "install detected; nothing to sync.")
+        log("Host extensions: no "
+            + ("Blender / After Effects / Resolve"
+               if hosts is None else " / ".join(hosts))
+            + " install detected; nothing to sync.")
     return report

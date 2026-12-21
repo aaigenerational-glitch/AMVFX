@@ -13,21 +13,27 @@ def _img():
 def test_registry_covers_153_plus_new():
     reg = effects.registry()
     ids = {e["id"] for e in reg}
-    assert len(reg) == 164  # 45 pass + 64 relight + 45 stage + 10 new
-    for eid in ("pass.blur", "relight.saturation",
-                "relight.vignette_protect_subject",
-                "stage.feather", "colour.lift_gamma_gain",
-                "colour.curves", "colour.hue_vs_sat",
+    # v2: 164 single-slider entries merged into 62 compound
+    # effects; every legacy id resolves through aliases.
+    assert len(reg) == 62
+    for eid in ("fx.blur", "colour.balance", "fx.vignette",
+                "stage.matte", "colour.lift_gamma_gain",
+                "colour.curves", "colour.hue_vs",
                 "colour.qualifier", "fx.bloom", "fx.drop_shadow",
-                "clean.deband", "clean.despeckle",
+                "clean.deband", "clean.denoise",
                 "clean.edge_clean"):
         assert eid in ids
+    for legacy in ("pass.blur", "relight.saturation",
+                   "relight.vignette_protect_subject",
+                   "stage.feather", "colour.hue_vs_sat",
+                   "clean.despeckle"):
+        assert effects.resolve_effect_id(legacy) in ids
     assert {e["category"] for e in reg} == set(effects.CATEGORIES)
     # Legacy ids / UI element ids preserved (no orphans).
     by_id = effects.registry_by_id()
-    assert by_id["relight.saturation"]["ui_element_id"] == \
+    assert by_id["colour.balance"]["ui_element_id"] == \
         "rel-x-saturation"
-    assert by_id["stage.feather"]["ui_element_id"] == \
+    assert by_id["stage.matte"]["ui_element_id"] == \
         "stage-x-feather"
 
 
@@ -44,9 +50,11 @@ def test_stack_bypass_mix_reorder_compile():
     moved = effects.stack_move(stack, "c", -1)
     assert [e["uid"] for e in moved] == ["a", "c", "b", "d"]
     compiled = effects.compile_stack(stack)
-    assert compiled["relight"] == {"saturation": 1.5}
+    assert compiled["relight"] == {"saturation": 1.5,
+                                   "blur_amount": 1.0}
     assert compiled["stage_options"] == {"feather": 4}
-    assert compiled["pass_chain"][0]["op"] == "blur"
+    assert compiled["fx"][0]["effect_id"] == "fx.blur"
+    assert compiled["fx"][0]["params"]["radius"] == 9
     with pytest.raises(ValueError):
         effects.validate_stack([{"effect_id": "nope.nope"}])
 
@@ -133,7 +141,7 @@ def test_stack_presets_roundtrip(tmp_path):
 def test_effects_api(tmp_path):
     from amvfx import desktop_api, io_utils
     code, body = desktop_api.handle("GET", "/api/effects")
-    assert code == 200 and len(body["effects"]) == 164
+    assert code == 200 and len(body["effects"]) == 62
     img = tmp_path / "frame.png"
     io_utils.save_png(str(img), _img())
     code, body = desktop_api.handle("POST", "/api/effects/apply", {

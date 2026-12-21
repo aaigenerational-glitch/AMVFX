@@ -2593,6 +2593,48 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         shutil.rmtree(staging, ignore_errors=True)
         raise
     shutil.rmtree(staging, ignore_errors=True)
+    # Audio passthrough (bundle 18): the source movie carries
+    # the original audio (trimmed to the job's frame range);
+    # pass movies stay silent by design. The truth dict lands
+    # in the manifest exports + warnings -- copy vs re-encode
+    # vs silent-with-reason is never blurred.
+    audio_record = {"ok": False, "mode": "none",
+                    "note": "no source movie in this export "
+                            "(sequence/EXR) — audio is not "
+                            "carried in image sequences"}
+    if om["mode"] == "video" and is_video:
+        source_movie = os.path.join(
+            out_dir, f"source.{video_container}")
+        if os.path.isfile(source_movie):
+            from . import audio as _audio
+            fidelity = decode_info.get("fidelity") or {}
+            if fidelity.get("probed") and \
+                    not fidelity.get("has_audio"):
+                audio_record = {
+                    "ok": False, "mode": "none",
+                    "note": "input has no audio track — "
+                            "exports are silent"}
+            else:
+                audio_record = _audio.mux_audio(
+                    source_movie, input_path,
+                    start=(start_frame / float(fps)
+                           if start_frame and fps else 0.0),
+                    duration=len(frames) / effective_fps
+                    if effective_fps else None)
+                if effective_fps != float(fps):
+                    audio_record["note"] += (
+                        f"; export plays at {effective_fps:g} "
+                        f"fps vs source {float(fps):g} fps, so "
+                        "audio is trimmed to the export "
+                        "duration and will drift against "
+                        "picture over a long clip")
+            if progress:
+                progress(f"Audio: {audio_record['note']}")
+            if not audio_record["ok"] and \
+                    (decode_info.get("fidelity") or {}).get(
+                        "has_audio"):
+                export_warnings.append(
+                    "audio not carried: " + audio_record["note"])
     if contact_report is None:  # unreachable: built before publish
         contact_report = contact_sheet.analyse(per_frame, chosen)
         contact_report.update({"file": None, "path": None,
@@ -2710,6 +2752,10 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     # read mp4_per_pass; keep both keys truthful.
                     "mp4_per_pass": bool(video_files),
                     "video_files": video_files,
+                    # Audio truth (bundle 18): mode copy /
+                    # reencode / none + why. Only the source
+                    # movie carries audio; passes are silent.
+                    "audio": audio_record,
                     "video_container": video_container,
                     "video_codec": video_codec, "video_crf": video_crf,
                     # Effective playback rate + the requested export

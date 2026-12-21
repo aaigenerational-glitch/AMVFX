@@ -402,41 +402,43 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
     with gr.Row():
         inp = gr.File(label="Image or video", file_types=["image", "video"])
         with gr.Column():
-            profile = gr.Radio(PROFILES, value="lite", label="Profile")
-            alpha_source = gr.Radio(
-                ["BiRefNet (AI matte)", "Chroma key (green/blue screen)"],
-                value="BiRefNet (AI matte)", label="Alpha source")
-            key_color = gr.Dropdown(
-                ["green", "blue"], value="green",
-                label="Key colour (chroma key only)")
-            passes = gr.CheckboxGroup(
-                choices=["source", "alpha", "depth", "normal", "basecolor",
-                         "roughness", "metallic", "specular", "ao"],
-                value=["source", "alpha", "depth", "normal"],
-                label="Passes (gpu profile needed for basecolor/roughness/metallic/specular)")
-            with gr.Row():
-                gen_output_mode = gr.Dropdown(
-                    choices=[("Image sequence", "sequence"),
-                             ("Video per pass (one file each)", "video"),
-                             ("Multi-layer EXR", "exr")],
-                    value="sequence",
-                    label="Output (sequence OR video OR EXR)")
-                gen_image_format = gr.Dropdown(
-                    choices=[("PNG", "png"),
-                             ("JPEG (lossy, no alpha)", "jpeg"),
-                             ("TIFF 16-bit", "tiff")],
-                    value="png", label="Sequence format")
-            with gr.Row():
-                gen_container = gr.Dropdown(
-                    choices=["mp4", "mov", "mkv", "webm"], value="mp4",
-                    label="Video container")
-                gen_codec = gr.Dropdown(
-                    choices=["h264", "h265", "prores", "vp9"],
-                    value="h264",
-                    label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
-                gen_exr_companion = gr.Checkbox(
-                    value=False,
-                    label="Also write multi-layer EXR companion")
+            with gr.Accordion("Pass options", open=True):
+                profile = gr.Radio(PROFILES, value="lite", label="Profile")
+                alpha_source = gr.Radio(
+                    ["BiRefNet (AI matte)", "Chroma key (green/blue screen)"],
+                    value="BiRefNet (AI matte)", label="Alpha source")
+                key_color = gr.Dropdown(
+                    ["green", "blue"], value="green",
+                    label="Key colour (chroma key only)")
+                passes = gr.CheckboxGroup(
+                    choices=["source", "alpha", "depth", "normal", "basecolor",
+                             "roughness", "metallic", "specular", "ao"],
+                    value=["source", "alpha", "depth", "normal"],
+                    label="Passes (gpu profile needed for basecolor/roughness/metallic/specular)")
+            with gr.Accordion("Output format", open=False):
+                with gr.Row():
+                    gen_output_mode = gr.Dropdown(
+                        choices=[("Image sequence", "sequence"),
+                                 ("Video per pass (one file each)", "video"),
+                                 ("Multi-layer EXR", "exr")],
+                        value="sequence",
+                        label="Output (sequence OR video OR EXR)")
+                    gen_image_format = gr.Dropdown(
+                        choices=[("PNG", "png"),
+                                 ("JPEG (lossy, no alpha)", "jpeg"),
+                                 ("TIFF 16-bit", "tiff")],
+                        value="png", label="Sequence format")
+                with gr.Row():
+                    gen_container = gr.Dropdown(
+                        choices=["mp4", "mov", "mkv", "webm"], value="mp4",
+                        label="Video container")
+                    gen_codec = gr.Dropdown(
+                        choices=["h264", "h265", "prores", "vp9"],
+                        value="h264",
+                        label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
+                    gen_exr_companion = gr.Checkbox(
+                        value=False,
+                        label="Also write multi-layer EXR companion")
             btn = gr.Button("Generate passes", variant="primary")
     gallery = gr.Gallery(
         label="Pass previews (frame 1) — click a thumbnail to zoom",
@@ -490,7 +492,9 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
             "**roughness/metallic/specular**, grounding from **ao**, "
             "background protection from **alpha**, line art preserved. "
             "The same settings render in After Effects via the AMVFX "
-            "panel's Anime Relight section.")
+            "panel's Anime Relight section. **Color Correction** "
+        "(the 60-effect layer-chain studio) is desktop-app only - "
+        "see the Color Correction section below.")
         relight_dir = gr.Textbox(
             label="Job folder (filled in when you generate passes)")
         with gr.Row():
@@ -511,78 +515,81 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
             "Refresh preset previews on my clip")
         _defaults = _relight.preset_settings("studio_anime")
         relight_controls = []
-        for _name in RELIGHT_LIGHTS:
-            _light = _defaults.light(_name)
+        with gr.Accordion("Lights", open=True):
+            for _name in RELIGHT_LIGHTS:
+                _light = _defaults.light(_name)
+                with gr.Row():
+                    relight_controls.append(gr.Slider(
+                        0, 360, value=_light.azimuth, step=1,
+                        label=f"{_name} azimuth (0 front, 315 front-left)"))
+                    relight_controls.append(gr.Slider(
+                        -60, 90, value=_light.elevation, step=1,
+                        label=f"{_name} elevation"))
+                    relight_controls.append(gr.Slider(
+                        0, 3, value=_light.intensity, step=0.05,
+                        label=f"{_name} intensity"))
+                    relight_controls.append(gr.ColorPicker(
+                        value=_light.color, label=f"{_name} colour"))
+        with gr.Accordion("Look & style", open=False):
             with gr.Row():
                 relight_controls.append(gr.Slider(
-                    0, 360, value=_light.azimuth, step=1,
-                    label=f"{_name} azimuth (0 front, 315 front-left)"))
-                relight_controls.append(gr.Slider(
-                    -60, 90, value=_light.elevation, step=1,
-                    label=f"{_name} elevation"))
-                relight_controls.append(gr.Slider(
-                    0, 3, value=_light.intensity, step=0.05,
-                    label=f"{_name} intensity"))
+                    0, 1, value=_defaults.ambient_intensity, step=0.01,
+                    label="Ambient intensity"))
                 relight_controls.append(gr.ColorPicker(
-                    value=_light.color, label=f"{_name} colour"))
-        with gr.Row():
-            relight_controls.append(gr.Slider(
-                0, 1, value=_defaults.ambient_intensity, step=0.01,
-                label="Ambient intensity"))
-            relight_controls.append(gr.ColorPicker(
-                value=_defaults.ambient_color, label="Ambient colour"))
-            relight_controls.append(gr.Slider(
-                0.2, 2.5, value=_defaults.exposure, step=0.05,
-                label="Exposure"))
-            relight_controls.append(gr.Slider(
-                0, 6, value=_defaults.cel_steps, step=1,
-                label="Cel steps (0 smooth)"))
-        with gr.Row():
-            for _label, _val, _lo, _hi in (
-                    ("Cel softness", _defaults.cel_softness, 0, 1),
-                    ("Normal strength", _defaults.normal_strength, 0, 2),
-                    ("Specular strength", _defaults.specular_strength, 0, 3),
-                    ("Roughness scale", _defaults.roughness_scale, 0.1, 2)):
+                    value=_defaults.ambient_color, label="Ambient colour"))
                 relight_controls.append(gr.Slider(
-                    _lo, _hi, value=_val, step=0.05, label=_label))
-        with gr.Row():
-            for _label, _val in (
-                    ("AO strength", _defaults.ao_strength),
-                    ("Rim strength", _defaults.rim_strength),
-                    ("Cast shadow strength", _defaults.shadow_strength),
-                    ("Line-art preserve", _defaults.lineart_preserve),
-                    ("Depth fog", _defaults.fog_strength)):
+                    0.2, 2.5, value=_defaults.exposure, step=0.05,
+                    label="Exposure"))
                 relight_controls.append(gr.Slider(
-                    0, 1, value=_val, step=0.05, label=_label))
-        with gr.Row():
-            relight_controls.append(gr.Slider(
-                0.5, 2, value=1.0, step=0.05, label="Look: contrast"))
-            relight_controls.append(gr.Slider(
-                0, 2, value=0.0, step=0.05, label="Look: glow"))
-            relight_controls.append(gr.Slider(
-                0.3, 2.5, value=1.0, step=0.05,
-                label="Depth cleanup gamma (Levels)"))
-            relight_controls.append(gr.Dropdown(
-                choices=["anime", "realistic"], value="anime",
-                label="Style (anime = cel bands + line art)"))
-        with gr.Row():
-            relight_output_mode = gr.Dropdown(
-                choices=[("Image sequence", "sequence"),
-                         ("Video (one file)", "video")],
-                value="sequence",
-                label="Relight output (sequence OR video)")
-            relight_image_format = gr.Dropdown(
-                choices=[("PNG", "png"), ("JPEG (lossy, no alpha)",
-                                          "jpeg"),
-                         ("TIFF 16-bit", "tiff")],
-                value="png", label="Sequence format")
-            relight_container = gr.Dropdown(
-                choices=["mp4", "mov", "mkv", "webm"], value="mp4",
-                label="Video container")
-            relight_codec = gr.Dropdown(
-                choices=["h264", "h265", "prores", "vp9"],
-                value="h264",
-                label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
+                    0, 6, value=_defaults.cel_steps, step=1,
+                    label="Cel steps (0 smooth)"))
+            with gr.Row():
+                for _label, _val, _lo, _hi in (
+                        ("Cel softness", _defaults.cel_softness, 0, 1),
+                        ("Normal strength", _defaults.normal_strength, 0, 2),
+                        ("Specular strength", _defaults.specular_strength, 0, 3),
+                        ("Roughness scale", _defaults.roughness_scale, 0.1, 2)):
+                    relight_controls.append(gr.Slider(
+                        _lo, _hi, value=_val, step=0.05, label=_label))
+            with gr.Row():
+                for _label, _val in (
+                        ("AO strength", _defaults.ao_strength),
+                        ("Rim strength", _defaults.rim_strength),
+                        ("Cast shadow strength", _defaults.shadow_strength),
+                        ("Line-art preserve", _defaults.lineart_preserve),
+                        ("Depth fog", _defaults.fog_strength)):
+                    relight_controls.append(gr.Slider(
+                        0, 1, value=_val, step=0.05, label=_label))
+            with gr.Row():
+                relight_controls.append(gr.Slider(
+                    0.5, 2, value=1.0, step=0.05, label="Look: contrast"))
+                relight_controls.append(gr.Slider(
+                    0, 2, value=0.0, step=0.05, label="Look: glow"))
+                relight_controls.append(gr.Slider(
+                    0.3, 2.5, value=1.0, step=0.05,
+                    label="Depth cleanup gamma (Levels)"))
+                relight_controls.append(gr.Dropdown(
+                    choices=["anime", "realistic"], value="anime",
+                    label="Style (anime = cel bands + line art)"))
+        with gr.Accordion("Relight output", open=False):
+            with gr.Row():
+                relight_output_mode = gr.Dropdown(
+                    choices=[("Image sequence", "sequence"),
+                             ("Video (one file)", "video")],
+                    value="sequence",
+                    label="Relight output (sequence OR video)")
+                relight_image_format = gr.Dropdown(
+                    choices=[("PNG", "png"), ("JPEG (lossy, no alpha)",
+                                              "jpeg"),
+                             ("TIFF 16-bit", "tiff")],
+                    value="png", label="Sequence format")
+                relight_container = gr.Dropdown(
+                    choices=["mp4", "mov", "mkv", "webm"], value="mp4",
+                    label="Video container")
+                relight_codec = gr.Dropdown(
+                    choices=["h264", "h265", "prores", "vp9"],
+                    value="h264",
+                    label="Video codec (ProRes=MOV, VP9=WebM/MKV)")
         relight_img = gr.Image(label="Relit preview")
         relight_zip = gr.File(label="Relit sequence (ZIP)")
         relight_note = gr.Textbox(label="Relight status",
@@ -631,6 +638,23 @@ with gr.Blocks(title="AMVFX - Open-Source VFX Passes") as demo:
                         gen_codec, gen_exr_companion],
               [gallery, zoom, zoom_name, zip_out, note_out, history_md,
                relight_dir, relight_preset_gallery_ui])
+
+    # ---------------- Color Correction: desktop-only studio ----
+    with gr.Accordion("Color Correction - desktop app only",
+                      open=False):
+        gr.Markdown(
+            "The **Color Correction** studio (Magic Bullet "
+            "Looks-style layer chain: 62 compound effects, 342 "
+            "typed settings, looks browser, scopes, before/after "
+            "preview and render/export of every frame) lives in "
+            "the **desktop app**, between Stage & Looks and "
+            "Presets - this Gradio fallback does not include it. "
+            "Generate and relight here, then open the same job "
+            "folder in the desktop app to grade it; saved stacks "
+            "(effects_stack.json) can also be applied from the "
+            "After Effects CEP panel's Color Correction tab. "
+            "Guide: `docs/COLOR_CORRECTION.md` in the AMVFX "
+            "install folder.")
 
     # ---------------- Updates: check + install in place ----------------
     APP_DIR = os.path.dirname(os.path.abspath(__file__))

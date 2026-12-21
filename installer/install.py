@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -143,8 +144,11 @@ def self_update_payload(log_fn=log):
     current = payload_version()
     try:
         req = urllib.request.Request(
-            f"https://raw.githubusercontent.com/{REPO}/main/VERSION",
-            headers={"User-Agent": "AMVFX-Installer"})
+            f"https://raw.githubusercontent.com/{REPO}/main/VERSION"
+            f"?_amvfx_cb={time.time_ns()}",
+            headers={"User-Agent": "AMVFX-Installer",
+                     "Cache-Control": "no-cache",
+                     "Pragma": "no-cache"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             latest = resp.read().decode("utf-8", "replace").strip()
     except Exception as exc:
@@ -163,8 +167,11 @@ def self_update_payload(log_fn=log):
            f"v{latest} payload (app + extensions together)...")
     try:
         req = urllib.request.Request(
-            f"https://codeload.github.com/{REPO}/zip/refs/heads/main",
-            headers={"User-Agent": "AMVFX-Installer"})
+            f"https://codeload.github.com/{REPO}/zip/refs/heads/main"
+            f"?_amvfx_cb={time.time_ns()}",
+            headers={"User-Agent": "AMVFX-Installer",
+                     "Cache-Control": "no-cache",
+                     "Pragma": "no-cache"})
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = resp.read()
         work = tempfile.mkdtemp(prefix="amvfx_installer_")

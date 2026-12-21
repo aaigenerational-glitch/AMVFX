@@ -117,6 +117,11 @@ class Light:
     y: float = 0.0
     cone_angle: float = 45.0    # spot cone half-angle, degrees
     cone_softness: float = 0.4
+    # Light linking (bundle 18): both | subject | background.
+    # Subject/background split on the alpha matte; without an
+    # alpha pass the light is treated as both and the render
+    # says so (derived notes), never silently half-applied.
+    link: str = "both"
 
     def position(self):
         az, el = math.radians(self.azimuth), math.radians(self.elevation)
@@ -177,6 +182,12 @@ class RelightSettings:
     # streaked through the gobo when one is on.
     god_rays_strength: float = 0.0
     god_rays_falloff: float = 1.0
+    # Volumetric light cones (bundle 18): a visible cone volume
+    # from every enabled light toward the plate centre, shaped
+    # by the light's cone_angle/cone_softness (spot or not),
+    # depth/alpha occluded, tinted by the light colour and
+    # gated by its link. 0 = off (byte-identical legacy render).
+    volumetric_cone_strength: float = 0.0
     # Shadow tint: colour cast into cast/gobo shadow instead of
     # neutral darkening (cool blue shade under warm window light).
     shadow_tint: str = "#3355aa"
@@ -363,7 +374,8 @@ _SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
                     "depth_black", "depth_white", "depth_gamma",
                     "gobo_strength", "gobo_angle", "gobo_scale",
                     "gobo_softness", "god_rays_strength",
-                    "god_rays_falloff", "shadow_tint_strength",
+                    "god_rays_falloff", "volumetric_cone_strength",
+                    "shadow_tint_strength",
                     "saturation", "vibrance", "temperature", "tint", "highlights", "shadows_lift", "whites", "blacks", "gamma", "lift", "gain", "hue_shift", "split_shadow_strength", "split_highlight_strength", "vignette_strength", "vignette_size", "vignette_protect_subject", "grain_amount", "sharpen", "blur_amount", "chromatic_aberration", "halation", "diffusion", "depth_blur", "focal_depth", "light_wrap", "edge_glow", "outline_strength", "posterize_mix", "duotone_strength", "sepia", "bleach_bypass", "clarity", "dehaze", "teal_orange", "cross_process")
 
 # Renderable ranges for imported/API/CLI settings. Finite is not
@@ -396,10 +408,12 @@ _SETTING_RANGES = {
     "gobo_strength": (0.0, 1.0), "gobo_angle": (-3600.0, 3600.0),
     "gobo_scale": (0.05, 20.0), "gobo_softness": (0.0, 1.0),
     "god_rays_strength": (0.0, 4.0), "god_rays_falloff": (0.05, 10.0),
+    "volumetric_cone_strength": (0.0, 2.0),
     "shadow_tint_strength": (0.0, 1.0),
     "saturation": (0, 3), "vibrance": (-1, 1), "temperature": (-1, 1), "tint": (-1, 1), "highlights": (-1, 1), "shadows_lift": (-1, 1), "whites": (-1, 1), "blacks": (-1, 1), "gamma": (0.2, 3), "lift": (-0.5, 0.5), "gain": (0, 3), "hue_shift": (-180, 180), "split_shadow_strength": (0, 1), "split_highlight_strength": (0, 1), "vignette_strength": (0, 1), "vignette_size": (0.1, 1.5), "vignette_protect_subject": (0, 1), "grain_amount": (0, 1), "sharpen": (0, 2), "blur_amount": (0, 1), "chromatic_aberration": (0, 1), "halation": (0, 1), "diffusion": (0, 1), "depth_blur": (0, 1), "focal_depth": (0, 1), "light_wrap": (0, 1), "edge_glow": (0, 2), "outline_strength": (0, 1), "posterize_mix": (0, 1), "duotone_strength": (0, 1), "sepia": (0, 1), "bleach_bypass": (0, 1), "clarity": (-1, 1), "dehaze": (0, 1), "teal_orange": (0, 1), "cross_process": (0, 1),
 }
 GOBO_PATTERNS = ("none", "blinds", "foliage", "caustics", "custom")
+LIGHT_LINKS = ("both", "subject", "background")
 
 
 def _note(adjustments, message):
@@ -474,6 +488,13 @@ def _clean_light_field(key, value, fallback, adjustments=None,
         _note(adjustments,
               f"{label} {value!r:.60} is not point/spot/rim; "
               f"using {fallback!r}")
+        return fallback
+    if key == "link":
+        if value in LIGHT_LINKS:
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not "
+              f"{'/'.join(LIGHT_LINKS)}; using {fallback!r}")
         return fallback
     if key == "color":
         try:
@@ -592,11 +613,13 @@ def _clean_keyframe(raw, adjustments=None, label="animation"):
             if val is not None:
                 end[name] = _clamped(val, _SETTING_RANGES, name,
                                      f"{label}.{name}", adjustments)
-        elif name in ("key", "fill", "rim", "back"):
-            if not isinstance(fields, dict):
-                _note(adjustments,
-                      f"{label}.{name} is not an object; ignored")
-                continue
+        elif isinstance(name, str) and name.strip() and \
+                isinstance(fields, dict):
+            # Any rig light can keyframe (bundle 16), including
+            # user-added lights -- not just key/fill/rim/back.
+            # A name with no matching light is skipped at
+            # interpolation time, never a crash.
+            name = name.strip()[:64]
             clean = {}
             for k, v in fields.items():
                 if k in _ANIM_LIGHT_FIELDS:
@@ -735,7 +758,10 @@ def interpolated_settings(settings, t):
                 points.append((1.0, end[name]))
             setattr(out, name, value_at(points))
             continue
-        light = out.light(name)
+        try:
+            light = out.light(name)
+        except KeyError:
+            continue  # keyframed light not in this rig
         fields = set(mid.get(name, {})) | set(end.get(name, {}))
         for k in fields:
             points = [(0.0, getattr(light, k))]
@@ -748,6 +774,26 @@ def interpolated_settings(settings, t):
                                        is_color=(k == "color")))
     return out
 
+
+
+
+def solo_settings(settings, solo_name):
+    """Preview-only solo (bundle 16): a copy of ``settings``
+    with only ``solo_name`` contributing -- every other light
+    disabled and ambient zeroed, so the preview shows that
+    light's own contribution. The original settings (and any
+    render/preset saved from them) are untouched; an unknown
+    or empty solo name returns settings unchanged.
+    """
+    name = str(solo_name or "").strip()
+    if not name or not any(l.name == name
+                           for l in settings.lights):
+        return settings
+    out = RelightSettings.from_dict(settings.to_dict())
+    for light in out.lights:
+        light.enabled = light.name == name
+    out.ambient_intensity = 0.0
+    return out
 
 def _preset(**kw):
     s = RelightSettings()
@@ -808,8 +854,51 @@ PRESETS = {
 }
 
 
+# Look-browser taxonomy for the desktop Relight Studio preset
+# cards (bundle 10): every built-in preset carries a category and
+# a one-line description, served in /api/status so the cards,
+# category chips and search never invent their own grouping.
+PRESET_CATEGORIES = {
+    "studio_anime": "Clean",
+    "anime_window": "Daylight",
+    "golden_hour": "Daylight",
+    "sunset": "Warm",
+    "neon_night": "Night",
+    "moonlight": "Night",
+    "horror_red": "Genre",
+}
+PRESET_DESCRIPTIONS = {
+    "studio_anime": "Neutral studio key with cel bands — the "
+                    "clean starting point.",
+    "anime_window": "Warm window key with blinds gobo, god rays "
+                    "and a blue-tinted shadow.",
+    "golden_hour": "Low warm sun, soft fill, gentle rim, no cel "
+                   "banding.",
+    "sunset": "Orange key against a blue fill with a dusky fog.",
+    "neon_night": "Cyan key, magenta fill/rim and a purple back "
+                  "light — specular, no cel bands.",
+    "moonlight": "High cool key, faint blue ambient, thin fog.",
+    "horror_red": "Low red uplight with a deep shadow — underlit "
+                  "and uneasy.",
+}
+
+
 def preset_names():
     return list(PRESETS)
+
+
+def preset_category(name):
+    if name not in PRESETS:
+        raise ValueError(f"unknown relight preset {name!r}; "
+                         f"choose from {sorted(PRESETS)}")
+    return PRESET_CATEGORIES[name]
+
+
+def preset_description(name):
+    if name not in PRESETS:
+        raise ValueError(f"unknown relight preset {name!r}; "
+                         f"choose from {sorted(PRESETS)}")
+    return PRESET_DESCRIPTIONS[name]
 
 
 def preset_label(name):
@@ -1556,6 +1645,80 @@ def god_rays_map(settings, light, depth, gobo_map=None,
     if gobo_map is not None:
         rays = rays * (0.25 + 0.75 * gobo_map)
     return (rays * strength).astype(np.float32)
+
+
+def light_link_mask(light, alpha, shape=None):
+    """(mask, note): where a linked light may land.
+
+    both -> None (everywhere, legacy). subject -> alpha matte,
+    background -> 1-alpha. Without an alpha pass there is no
+    honest subject/background split, so the mask is None and
+    the note names the fallback instead of guessing from depth.
+    """
+    link = getattr(light, "link", "both")
+    if link not in ("subject", "background"):
+        return None, None
+    if alpha is None:
+        return None, (f"light {light.name!r} links to "
+                      f"{link} but the job has no alpha pass; "
+                      "treated as both — generate the alpha "
+                      "pass to link lights")
+    a = np.clip(np.asarray(alpha, np.float32), 0, 1)
+    return (a if link == "subject" else 1.0 - a), None
+
+
+def volumetric_cone_map(settings, light, depth, alpha=None):
+    """Visible cone volume for one light, intensity in [0, ~1].
+
+    A cone from the light's screen position aimed at the plate
+    centre: angular falloff across the light's cone_angle
+    (softened by cone_softness), radial fade with distance,
+    depth-aware (near subject occludes) and alpha-occluded,
+    gated by the light's link. Returns None when the global
+    volumetric strength is 0 or the light is off, so the
+    legacy render stays byte-identical.
+    """
+    strength = float(getattr(settings,
+                             "volumetric_cone_strength", 0.0))
+    if strength <= 0 or not light.enabled or light.intensity <= 0:
+        return None
+    h, w = depth.shape
+    aspect = w / max(h, 1)
+    lpos = light.position()
+    sx = (float(lpos[0]) / aspect * 0.5 + 0.5) * w
+    sy = (0.5 - float(lpos[1]) * 0.5) * h
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dx, dy = xx - sx, yy - sy
+    dist = np.hypot(dx, dy)
+    axis = np.array([w / 2.0 - sx, h / 2.0 - sy], np.float32)
+    axis_len = float(np.linalg.norm(axis))
+    if axis_len < 1e-3:
+        # Light dead-centre: cone axis is toward camera, the
+        # volume reads as a radial glow around the centre.
+        cone = 1.0 / (1.0 + (dist / max(h, w) * 1.6) ** 2)
+    else:
+        axis = axis / axis_len
+        cosang = (dx * axis[0] + dy * axis[1]) / (dist + 1e-6)
+        half = float(np.clip(light.cone_angle, 1.0, 180.0))
+        soft = float(np.clip(light.cone_softness, 0.0, 1.0))
+        cos_outer = math.cos(math.radians(half))
+        cos_inner = math.cos(math.radians(
+            max(half * (1.0 - soft), 1.0)))
+        cone = _smoothstep(cos_outer, cos_inner, cosang)
+        cone = cone / (1.0 + (dist / max(h, w) * 1.6) ** 2)
+    depth_term = 0.30 + 0.70 * (1.0 - np.clip(depth, 0, 1))
+    cone = cone * depth_term
+    if alpha is not None and getattr(light, "link", "both") \
+            != "subject":
+        # The subject occludes the volume behind it; a
+        # subject-linked cone hangs in front of the subject,
+        # so it is not occluded by its own matte.
+        cone = cone * (1.0 - 0.85 * np.clip(
+            np.asarray(alpha, np.float32), 0, 1))
+    mask, _note_text = light_link_mask(light, alpha)
+    if mask is not None:
+        cone = cone * mask
+    return (cone * strength).astype(np.float32)
 
 
 def _blur_rgb(a, radius):
@@ -2397,6 +2560,8 @@ def relight_frame(source, passes=None, settings=None,
                 return True
             if light.kind not in ("point", "spot", "rim"):
                 return True
+            if getattr(light, "link", "both") not in LIGHT_LINKS:
+                return True
             try:
                 hex_to_rgb(light.color)
             except (TypeError, ValueError):
@@ -2524,6 +2689,15 @@ def relight_frame(source, passes=None, settings=None,
                * float(settings.ambient_intensity))
     diffuse_light = np.broadcast_to(ambient, (h, w, 3)).copy()
     specular_light = np.zeros((h, w, 3), np.float32)
+    # Bundle 18 accumulators: background-linked light wash
+    # (applied over the plate after the alpha composite, since
+    # the composite would otherwise discard it) and the
+    # volumetric cone volume (linear RGB, split subject/
+    # background around the composite like god rays).
+    bg_link_wash = np.zeros((h, w, 3), np.float32)
+    cone_rgb = np.zeros((h, w, 3), np.float32)
+    cone_map = None
+    link_notes = []
     shadow_maps = {}
     gobo_map = None
     shadow_amount = np.zeros((h, w), np.float32)
@@ -2574,7 +2748,30 @@ def relight_frame(source, passes=None, settings=None,
                                            np.float32))
         energy = (colour * float(light.intensity)
                   * (atten * shadow)[..., None])
+        # Light linking: gate this light's diffuse+specular to
+        # its linked region. A background-linked light also
+        # accumulates a wash for after the alpha composite --
+        # pre-composite shading on the background region is
+        # replaced by the plate, so without the wash a
+        # background link would be invisible in the default
+        # composite mode. "both" keeps the legacy render.
+        link_mask, link_note = light_link_mask(light, alpha)
+        if link_note and link_note not in link_notes:
+            link_notes.append(link_note)
+        if link_mask is not None:
+            if light.link == "background" \
+                    and settings.composite_alpha:
+                bg_link_wash += energy * cel[..., None] \
+                    * link_mask[..., None]
+            energy = energy * link_mask[..., None]
         diffuse_light += energy * cel[..., None]
+        cone = volumetric_cone_map(settings, light, depth,
+                                   alpha=alpha)
+        if cone is not None:
+            cone_rgb += colour * cone[..., None] \
+                * float(light.intensity) * 0.35
+            cone_map = cone if cone_map is None else np.maximum(
+                cone_map, cone)
 
         # GGX specular: D * F * G / (4 NdotV NdotL), anime-boosted
         half = ldir + view
@@ -2603,7 +2800,13 @@ def relight_frame(source, passes=None, settings=None,
            * float(settings.rim_strength))
     if alpha is not None:
         rim = rim * alpha
+    if rim_light is not None \
+            and getattr(rim_light, "link", "both") == "background":
+        # The fresnel rim is a subject-edge term; a rim light
+        # linked to the background must not paint it.
+        rim = np.zeros_like(rim)
     rim_term = rim_colour * rim[..., None]
+    derived.extend(link_notes)
 
     diffuse = albedo * (1.0 - metallic[..., None]) * diffuse_light
     out_linear = (diffuse + specular_light + rim_term) * ao_term[..., None]
@@ -2638,6 +2841,14 @@ def relight_frame(source, passes=None, settings=None,
         else:
             out_linear = out_linear + ray_colour \
                 * rays_map[..., None] * 0.35
+    if cone_map is not None:
+        # Volumetric cones, same split as god rays: subject
+        # share in linear now, background share screen-blended
+        # over the plate after the composite.
+        if alpha is not None and settings.composite_alpha:
+            out_linear = out_linear + cone_rgb * alpha[..., None]
+        else:
+            out_linear = out_linear + cone_rgb
     out_linear *= float(settings.exposure)
 
     if settings.fog_strength > 0:
@@ -2716,6 +2927,21 @@ def relight_frame(source, passes=None, settings=None,
                 * (1.0 - alpha)[..., None]
             out = 1.0 - (1.0 - np.clip(out, 0, 1)) \
                 * (1.0 - np.clip(bg_rays, 0, 1))
+        if cone_map is not None:
+            bg_cone = _linear_to_srgb(
+                cone_rgb * float(settings.exposure)) \
+                * (1.0 - alpha)[..., None]
+            out = 1.0 - (1.0 - np.clip(out, 0, 1)) \
+                * (1.0 - np.clip(bg_cone, 0, 1))
+        if bg_link_wash.any():
+            # Background-linked lights wash the plate in their
+            # colour (screen blend, so the plate's detail
+            # survives); the subject is untouched by them.
+            wash = _linear_to_srgb(
+                bg_link_wash * float(settings.exposure) * 0.6) \
+                * (1.0 - alpha)[..., None]
+            out = 1.0 - (1.0 - np.clip(out, 0, 1)) \
+                * (1.0 - np.clip(wash, 0, 1))
 
     out = apply_post_chain(out, settings, components=post_components,
                            stage="boundary",
@@ -2748,6 +2974,7 @@ def relight_frame(source, passes=None, settings=None,
             "rim": np.clip(rim_term, 0, 1), "ao_term": ao_term,
             "shadows": shadow_maps, "depth": depth,
             "gobo": gobo_map, "god_rays": rays_map,
+            "volumetric_cone": cone_map,
             "shadow_amount": shadow_amount,
         }
     return out
@@ -3329,12 +3556,74 @@ def revert_relight(out_dir, version=None):
                           list_relight_snapshots(out_dir)]}
 
 
+def clean_frame_range(frame_range, count=None):
+    """Validate a render work area: (start, end) inclusive.
+
+    ``None`` = whole job. Accepts a [start, end] pair or a
+    {"start":…, "end":…} dict (API/UI shape); end may be None
+    for "to the last frame". Returns (start, end_or_None,
+    warnings). An end past the job clamps to the last frame
+    with a warning when ``count`` is known; a start past the
+    end of the job, a reversed range, or non-integer frames
+    raise ValueError naming the fix -- a work area must never
+    silently render the whole clip (or nothing).
+    """
+    if frame_range is None:
+        return 0, None, []
+    if isinstance(frame_range, dict):
+        start = frame_range.get("start", 0)
+        end = frame_range.get("end")
+    elif isinstance(frame_range, (list, tuple)) and \
+            len(frame_range) == 2:
+        start, end = frame_range
+    else:
+        raise ValueError(
+            "frame_range must be [start, end] or "
+            f"{{'start':…, 'end':…}}, got {frame_range!r}")
+    def _whole(value, name):
+        if isinstance(value, bool) or \
+                not isinstance(value, (int, float)) or \
+                value != value or value in (float("inf"),
+                                            float("-inf")) or \
+                int(value) != value:
+            raise ValueError(
+                f"work area {name} must be a whole frame "
+                f"number, got {value!r}")
+        return int(value)
+    start = _whole(start if start is not None else 0, "start")
+    if start < 0:
+        raise ValueError(
+            f"work area start {start} is before frame 0")
+    warnings = []
+    if end is not None:
+        end = _whole(end, "end")
+        if end < start:
+            raise ValueError(
+                f"work area end (frame {end + 1}) is before "
+                f"its start (frame {start + 1}) -- set the "
+                "out point at or after the in point")
+    if count:
+        if start >= count:
+            raise ValueError(
+                f"work area starts at frame {start + 1} but "
+                f"the job has only {count} frame(s) -- move "
+                "the in point inside the clip")
+        if end is not None and end >= count:
+            warnings.append(
+                f"work area end frame {end + 1} is past the "
+                f"job's {count} frame(s); clamped to frame "
+                f"{count}")
+            end = count - 1
+    return start, end, warnings
+
+
 def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 progress=None, output_mode="sequence",
                 cancel_event=None, image_format="png",
                 video_container="mp4", video_codec="h264",
                 video_crf=18, output_options=None, also_exr=False,
-                export_fps=0, encode_preset="medium"):
+                export_fps=0, encode_preset="medium",
+                frame_range=None):
     """Relight every frame of an AMVFX job folder, streaming.
 
     Exclusive primary output (same rule as Generate): output_mode
@@ -3401,7 +3690,24 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         raise RuntimeError(
             f"no source sequence, source video or multi-layer EXR "
             f"in {job_dir} - generate passes first")
-    warnings = []
+    # Work area (bundle 24): render only frames start..end
+    # (inclusive, original indices kept in sequence names so
+    # the partial render still aligns with the job). Light
+    # animation still interpolates over the WHOLE job, so a
+    # work-area render matches the same frames of a full one.
+    range_start, range_end, range_warnings = \
+        clean_frame_range(frame_range, count or None)
+    range_total = (min(range_end, count - 1) - range_start + 1
+                   if count and range_end is not None else
+                   count - range_start if count else None)
+    warnings = list(range_warnings)
+    if frame_range is not None:
+        warnings.append(
+            f"work area: rendering frames {range_start + 1}"
+            + (f"-{range_end + 1}" if range_end is not None
+               else "-end")
+            + (f" of {count}" if count else "")
+            + " (sequence names keep original frame numbers)")
     # Settings the caller had to clamp/fall back (imported preset,
     # API body, --set overrides) belong in the render record and
     # its warnings: the settings file used to describe the cleaned
@@ -3416,9 +3722,12 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         warnings.append(
             "ProRes quality is fixed by profile; the CRF setting "
             "does not apply")
-    if mode == "video" and count == 1:
+    if mode == "video" and (count == 1 or range_total == 1):
         mode = "sequence"
-        warnings.append("single-frame job: video output forced to "
+        warnings.append("single-frame " +
+                        ("work area" if range_total == 1
+                         and count != 1 else "job") +
+                        ": video output forced to "
                         "image sequence")
     # Context validation with the FINAL mode (a single-frame job
     # forced to sequence is judged as a sequence) and the passes
@@ -3478,12 +3787,25 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
     corrupt = []
     used = derived = None
     done = 0
+    last_index = None
+    published_names = []
     skipped_frames = 0
     skipped_rejected = 0
     try:
         last_src = None
         for i, src, src_path in iter_pass_frames_indexed(
                 job_dir, "source"):
+            if range_end is not None and i > range_end:
+                break
+            if i < range_start:
+                # Advance every pass holder so held-last
+                # semantics land on the right frame, and keep
+                # last_src for a corrupt first work-area frame.
+                if src is not None:
+                    last_src = src
+                for holder in passes.values():
+                    holder.frame()
+                continue
             if src is None:
                 corrupt.append({"pass": "source", "index": i,
                                 "file": src_path})
@@ -3585,12 +3907,25 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                         quality=out_opts["jpeg_quality"],
                         depth=out_opts["depth"],
                         png_compression=out_opts["png_compression"])
-            done = i + 1
+            done += 1
+            last_index = i
+            if mode == "sequence":
+                published_names.append(
+                    f"frame_{frame_no:04d}{seq_ext}")
             if progress:
-                progress(f"Relighting frame {done}/{count or done}",
-                         done / count if count else None)
+                total_frames = range_total or done
+                progress(
+                    f"Relighting frame {done}/{total_frames}"
+                    + (f" (job frame {i + 1})"
+                       if frame_range is not None else ""),
+                    done / total_frames if total_frames
+                    else None)
         for name, holder in passes.items():
             for index, path, held in holder.corrupt:
+                if index < range_start or (
+                        range_end is not None
+                        and index > range_end):
+                    continue  # outside the work area
                 corrupt.append({"pass": name, "index": index,
                                 "file": path})
                 warnings.append(
@@ -3602,7 +3937,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         if not done:
             raise RuntimeError(
                 f"no readable source frames in {job_dir}")
-        if count and done != count:
+        if count and frame_range is None and done != count:
             # The header/manifest count disagreed with the frames
             # actually decoded (truncated movie, stale manifest):
             # the record must say so instead of implying the
@@ -3614,11 +3949,17 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         if mode == "video":
             tmp_video = os.path.join(
                 work_dir, f"relit.{video_container}")
+            encode_opts = dict(out_opts)
+            if range_start:
+                # Temp frames keep original numbers; tell
+                # ffmpeg where the sequence starts.
+                encode_opts["starting_frame"] = (
+                    out_opts["starting_frame"] + range_start)
             if not io_utils.encode_video(
                     work_dir, tmp_video, fps,
                     container=video_container, codec=video_codec,
                     crf=video_crf, preset=encode_preset or "medium",
-                    options=out_opts):
+                    options=encode_opts):
                 raise RuntimeError(
                     "relight video encode failed: "
                     f"{io_utils.last_encode_error()} - the previous "
@@ -3648,9 +3989,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             ensure_snapshot()
             os.makedirs(relit_dir, exist_ok=True)
             published = set()
-            for i in range(out_opts["starting_frame"],
-                           out_opts["starting_frame"] + done):
-                fn = f"frame_{i:04d}{seq_ext}"
+            for fn in published_names:
                 os.replace(os.path.join(work_dir, fn),
                            os.path.join(relit_dir, fn))
                 published.add(fn)
@@ -3690,11 +4029,33 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 "data; those frames were re-rendered")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+    # Audio passthrough (bundle 18): a video render carries the
+    # job source movie's audio; a sequence is silent by design.
+    # Either way the record names it.
+    if mode == "video":
+        from . import audio as _audio
+        audio_record = _audio.carry_job_audio(
+            video_path, job_dir,
+            duration=done / fps if fps else None,
+            start=range_start / fps if fps else 0.0)
+    else:
+        audio_record = {"ok": False, "mode": "none",
+                        "note": "image sequence export — no "
+                                "audio track; render Video to "
+                                "carry the source audio"}
+    if mode == "video" and \
+            audio_record["note"] not in warnings:
+        warnings.append("audio: " + audio_record["note"])
     record = {"preset": preset, "settings": settings.to_dict(),
+              "audio": audio_record,
               "adjustments": adjustments,
               "animated": bool(clean_animation(settings.animation)),
               "used_passes": used, "derived": derived,
               "frames": done, "fps": fps, "output_mode": mode,
+              "frame_range": (
+                  {"start": range_start,
+                   "end": last_index} if frame_range
+                  is not None else None),
               "image_format": image_format,
               "video_container": video_container,
               "video_codec": video_codec, "video_crf": video_crf,
@@ -3712,9 +4073,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                   "corrupt_frames": corrupt},
               "relit_dir": relit_dir if mode == "sequence" else None,
               "first_frame": (os.path.join(
-                                  relit_dir,
-                                  f"frame_{out_opts['starting_frame']:04d}{seq_ext}")
-                              if mode == "sequence" else None),
+                                  relit_dir, published_names[0])
+                              if mode == "sequence"
+                              and published_names else None),
               "relit_video": video_path if mode == "video" else None,
               "relit_mp4": (video_path if mode == "video"
                             and video_container == "mp4" else None)}

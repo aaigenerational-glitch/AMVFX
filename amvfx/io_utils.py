@@ -562,7 +562,9 @@ def probe_video_fidelity(path: str) -> dict:
     import shutil
     info = {"probed": False, "has_audio": False, "audio_codecs": [],
             "has_alpha": False, "pix_fmt": None, "bit_depth": None,
-            "hdr_transfer": None, "warnings": []}
+            "hdr_transfer": None, "color_primaries": None,
+            "color_space": None, "wide_gamut": False,
+            "warnings": []}
     exe = shutil.which("ffprobe")
     if not exe:
         try:
@@ -611,14 +613,27 @@ def probe_video_fidelity(path: str) -> dict:
             transfer = str(stream.get("color_transfer") or "")
             if transfer in ("smpte2084", "arib-std-b67"):
                 info["hdr_transfer"] = transfer
+            # Wide gamut (bundle 18): Rec.2020 / Display P3
+            # primaries decode into the 8-bit sRGB/BT.709
+            # pipeline, so saturated colours outside sRGB clip
+            # to the gamut edge -- named, with the CC gamut
+            # warning scope + soft clip as the tools for it.
+            primaries = str(stream.get("color_primaries") or "")
+            info["color_primaries"] = primaries or None
+            info["color_space"] = str(
+                stream.get("color_space") or "") or None
+            info["wide_gamut"] = primaries in (
+                "bt2020", "smpte432", "smpte431")
     warnings = info["warnings"]
     if info["has_audio"]:
         warnings.append(
             "input has an audio track"
             + (f" ({', '.join(info['audio_codecs'])})"
                if info["audio_codecs"] else "")
-            + " — pass exports are silent; mux the original audio "
-              "back in your editor if you need it")
+            + " — the source movie and video renders carry it "
+              "(stream copy when the container allows, else "
+              "re-encoded, named in the render record); pass "
+              "movies and image sequences are silent by design")
     if info["has_alpha"]:
         warnings.append(
             f"input video carries an embedded alpha channel "
@@ -631,7 +646,16 @@ def probe_video_fidelity(path: str) -> dict:
         warnings.append(
             f"input is {detail} ({info['pix_fmt']}) — decode "
             "converts to 8-bit SDR, so HDR range/precision is "
-            "clipped in every pass")
+            "clipped in every pass; exports are tagged BT.709 "
+            "SDR with no HDR metadata (see Color Correction → "
+            "HDR / wide gamut notes; Soft clip rolls highlights "
+            "off instead of hard-clipping them)")
+    if info["wide_gamut"]:
+        warnings.append(
+            f"input is wide-gamut ({info['color_primaries']} "
+            "primaries) — decode converts to sRGB/BT.709, so "
+            "colours outside sRGB clip to the gamut edge; the "
+            "Color Correction gamut warning scope shows where")
     return info
 
 

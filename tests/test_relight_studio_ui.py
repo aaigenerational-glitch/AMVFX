@@ -170,7 +170,7 @@ def test_timeline_ui_contract():
     assert '"/api/timeline/build"' in JS
     assert "localTimelineFallback" in JS
     # Playhead bound to the player frame; ruler seeks.
-    assert "syncTimelinePlayhead(frame)" in JS
+    assert "syncTimelinePlayhead(frame, true)" in JS
     assert "seekRelPlayer" in JS
     # Trim edges drag, split button + Ctrl+Shift+D.
     assert "tl-trim-left" in JS and "tl-trim-right" in JS

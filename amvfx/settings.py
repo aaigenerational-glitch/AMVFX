@@ -93,7 +93,71 @@ DEFAULT_SETTINGS = {
     # backend defaults. also_exr is the Relight EXR companion.
     "output_options": {"gen": {}, "rel": {}},
     "also_exr": False,
+    # Explicit Generate pass selection (bundle 10 cards); []
+    # means "profile defaults" (lite five / gpu nine), never an
+    # empty job -- the renderer omits passes entirely then.
+    "passes": [],
+    # Workspace layout (bundle 13): where the user left the app --
+    # last section, per-panel collapse states (panel key -> open),
+    # whether the first-run tour is done, and the Color Correction
+    # chain autosave draft ({} = no draft; otherwise
+    # {name, job_dir, frame, saved_at, stack}). All renderer-owned
+    # state, validated below so a hand-edited file cannot poison
+    # startup or resurrect a corrupt chain.
+    "last_section": "home",
+    "panel_states": {},
+    "onboarding_done": False,
+    "cc_draft": {},
+    # Studio view prefs (bundle 15): chain cards vs node graph,
+    # scope layout, vectorscope skin-tone line. Renderer-owned,
+    # validated as enums/bool below.
+    "cc_chain_view": "cards",     # cards | nodes
+    "cc_scope_layout": "single",  # single | 2up | 4up
+    "cc_scope_skin_tone": False,
+    # Studio panel layout (bundle 21): splitter column widths for
+    # the Color Correction / Relight studios (px, clamped below)
+    # plus the shared preview-guides mode. {} = defaults. Focus
+    # mode and the Relight reference frame are session-only and
+    # deliberately never stored (a restart must not reopen with
+    # panels hidden or a stale reference over a new clip).
+    "studio_layout": {},
+    # Favourite / recent Color Correction tools (bundle 22):
+    # effect ids, favourites in the order starred, recents
+    # newest-first. Renderer-owned, validated below so a
+    # hand-edited file cannot inject junk rows into the Tools
+    # browser; unknown ids are kept (a later build may restore
+    # the effect) and simply not rendered.
+    "cc_tool_favourites": [],
+    "cc_tool_recents": [],
+    # Relight <-> Color Correction frame sync (bundle 23):
+    # stepping/playing/scrubbing in one studio moves the other
+    # studio's playhead to the same frame of the same job.
+    "studio_frame_sync": True,
+    # Recent projects (bundle 23): newest-first snapshots of
+    # saved/opened .amvfxproj workspaces so Home can reopen one
+    # in a click. Each entry is {name, saved_at, project} and
+    # the project goes through project.validate_project below;
+    # a snapshot is never trusted raw on reopen either (the
+    # renderer re-validates through /api/project/validate).
+    "recent_projects": [],
+    # Proxy preview quality (bundle 24): how wide the Relight /
+    # Color Correction live previews render. proxy=480px,
+    # balanced=960px, full=source width. Preview only -- renders
+    # always use full resolution. Balanced is the default: CC
+    # used to grade every preview at full source width (slow on
+    # 4K jobs) while Relight was capped at 720 with no choice.
+    "preview_quality": "balanced",  # proxy | balanced | full
 }
+
+# Preview width per quality (0 = source width / full).
+PREVIEW_QUALITY_WIDTHS = {"proxy": 480, "balanced": 960,
+                          "full": 0}
+
+# Mirrors pipeline.ALL_PASSES (kept local: settings must not
+# import the pipeline/model stack just to validate a list).
+# tests/test_polish_bundle10.py pins the two equal.
+PASS_NAMES = ("source", "alpha", "depth", "normal", "basecolor",
+              "roughness", "metallic", "specular", "ao")
 
 
 def _default_settings():
@@ -127,13 +191,21 @@ _ENUMS = {
     "relight_video_container": {"mp4", "mov", "mkv", "webm"},
     "relight_video_codec": {"h264", "h265", "prores", "vp9"},
     "output_mode": {"sequence", "video", "exr"},
+    "last_section": {"home", "generate", "relight", "stage",
+                     "color", "presets", "models", "extensions",
+                     "updates", "latest", "archive", "settings"},
     "image_format": {"png", "jpeg", "tiff"},
     "video_container": {"mp4", "mov", "mkv", "webm"},
     "video_codec": {"h264", "h265", "prores", "vp9"},
+    "cc_chain_view": {"cards", "nodes"},
+    "cc_scope_layout": {"single", "2up", "4up"},
+    "preview_quality": {"proxy", "balanced", "full"},
 }
 _BOOL_KEYS = {"animations", "auto_update", "exr_companion",
               "alpha_quality", "resume", "keep_blinks",
-              "settings_in_output_name", "onnx_fp16", "also_exr"}
+              "settings_in_output_name", "onnx_fp16", "also_exr",
+              "onboarding_done", "cc_scope_skin_tone",
+              "studio_frame_sync"}
 # export_fps is a float end to end (23.976 / 29.97 are standard
 # rates; pipeline + API accept them).  It used to sit in
 # _INT_RANGES, so a stored 23.976 silently truncated to 23 and the
@@ -158,6 +230,212 @@ _INT_RANGES = {  # key: (min, max)
 # fullmatch semantics: a bare $ also matches before a trailing
 # newline, so "#aabbcc\n" used to validate and store the newline.
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def _validate_cc_draft(value, warn):
+    """Clean Color Correction autosave draft, or {} for none.
+
+    The draft is a whole layer chain the renderer will offer to
+    restore on restart, so it is held to the same bar as a saved
+    preset: JSON-safe, bounded, plain types. A corrupt draft is
+    dropped with a warning instead of crashing startup or
+    restoring half a chain; the saved stack in the job folder and
+    stack presets are untouched either way.
+    """
+    if value in (None, {}):
+        return {}
+    if not isinstance(value, dict):
+        warn(f"cc_draft={value!r} is not an object -- draft dropped")
+        return {}
+    stack = value.get("stack")
+    if not isinstance(stack, list) or not stack:
+        warn("cc_draft has no layer stack -- draft dropped")
+        return {}
+    if len(stack) > 64:
+        warn(f"cc_draft stack has {len(stack)} layers (max 64) "
+             "-- draft dropped")
+        return {}
+    if not all(isinstance(layer, dict) for layer in stack):
+        warn("cc_draft stack layers must be objects -- draft dropped")
+        return {}
+    try:
+        clean_stack = _json_safe_settings(stack)
+        encoded = json.dumps(clean_stack)
+    except (ValueError, TypeError) as exc:
+        warn(f"cc_draft stack is not JSON-safe ({exc}) -- "
+             "draft dropped")
+        return {}
+    # 4 MB: a chain carrying an imported 33^3 .cube table
+    # (bundle 14) is ~1 MB of JSON; the old 256 KB cap dropped
+    # the whole autosave for exactly the chains worth keeping.
+    if len(encoded) > 4 * 1024 * 1024:
+        warn("cc_draft stack is over 4 MB -- draft dropped")
+        return {}
+    frame = value.get("frame", 0)
+    if isinstance(frame, bool) or not isinstance(frame, (int, float)) \
+            or not math.isfinite(frame):
+        warn(f"cc_draft frame={frame!r} is not a number -- using 0")
+        frame = 0
+    return {
+        "name": str(value.get("name") or "Autosave draft")[:120],
+        "job_dir": str(value.get("job_dir") or "")[:4096],
+        "frame": max(0, min(1000000, int(frame))),
+        "saved_at": str(value.get("saved_at") or "")[:64],
+        "stack": clean_stack,
+    }
+
+
+# Studio splitter widths (bundle 21): key -> (min, max) px. The
+# renderer mirrors these clamps; a hand-edited width outside the
+# range is clamped with a warning, never applied raw (a 4000px
+# Looks column would squeeze the preview off screen).
+STUDIO_LAYOUT_WIDTHS = {
+    "cc_left": (180, 460), "cc_right": (260, 560),
+    "rel_left": (180, 460), "rel_right": (260, 560),
+}
+STUDIO_GUIDES_MODES = ("off", "safe", "thirds", "centre", "all")
+
+
+def _validate_studio_layout(value, warn):
+    """Clean the studio_layout dict, or {} for defaults."""
+    if value in (None, {}):
+        return {}
+    if not isinstance(value, dict):
+        warn(f"studio_layout={value!r} is not an object -- "
+             "using default panel widths")
+        return {}
+    out = {}
+    for key, raw in value.items():
+        if key in STUDIO_LAYOUT_WIDTHS:
+            lo, hi = STUDIO_LAYOUT_WIDTHS[key]
+            if isinstance(raw, bool) or not isinstance(
+                    raw, (int, float)) or not math.isfinite(raw):
+                warn(f"studio_layout[{key!r}]={raw!r} is not a "
+                     "width in px -- using the default column")
+                continue
+            clamped = max(lo, min(hi, int(round(raw))))
+            if clamped != raw:
+                warn(f"studio_layout[{key!r}]={raw!r} is outside "
+                     f"{lo}-{hi}px -- clamped to {clamped}")
+            out[key] = clamped
+        elif key == "guides":
+            if isinstance(raw, str) and \
+                    raw.strip().lower() in STUDIO_GUIDES_MODES:
+                out[key] = raw.strip().lower()
+            else:
+                warn(f"studio_layout['guides']={raw!r} is not one "
+                     f"of {list(STUDIO_GUIDES_MODES)} -- guides off")
+        else:
+            warn(f"studio_layout[{key!r}] is not a known panel "
+                 "setting -- dropped")
+    return out
+
+
+_TOOL_ID_OK = None
+
+
+def _validate_tool_id_list(value, warn, key, cap):
+    """Clean a favourite/recent effect-id list, or []."""
+    global _TOOL_ID_OK
+    if _TOOL_ID_OK is None:
+        import re
+        _TOOL_ID_OK = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        warn(f"{key}={value!r} is not a list of effect ids -- "
+             "using none")
+        return []
+    out, dropped = [], []
+    for item in value:
+        if isinstance(item, str) and _TOOL_ID_OK.match(item):
+            if item not in out:
+                out.append(item)
+        else:
+            dropped.append(item)
+    if dropped:
+        warn(f"{key} entries {dropped!r} are not effect ids -- "
+             f"dropped, keeping {out!r}")
+    if len(out) > cap:
+        warn(f"{key} had over {cap} tools -- extra entries "
+             "dropped")
+        out = out[:cap]
+    return out
+
+
+# Recent-project caps (bundle 23): a project can carry a whole
+# .cube LUT table (~1 MB of JSON), so entries are bounded per
+# project and in total; the oldest fall off, named in warnings,
+# instead of settings.json growing without limit.
+RECENT_PROJECTS_MAX = 8
+RECENT_PROJECT_MAX_BYTES = 1536 * 1024
+RECENT_PROJECTS_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _validate_recent_projects(value, warn):
+    """Clean recent-project snapshots, or [] for none.
+
+    Every entry's project is run through the same
+    validate_project the save/open routes use, so a hand-edited
+    settings file cannot smuggle an unvalidated workspace into
+    the one-click reopen list. Nested settings inside a project
+    never carry recent_projects/cc_draft (project.py strips
+    them), so snapshots cannot recurse or bloat each other.
+    """
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        warn(f"recent_projects={value!r} is not a list of "
+             "project snapshots -- using none")
+        return []
+    from . import project as project_mod
+    out, seen_names, total = [], set(), 0
+    for entry in value:
+        if not isinstance(entry, dict) or \
+                not isinstance(entry.get("project"), dict):
+            warn("recent_projects entry was not a project "
+                 "snapshot -- dropped")
+            continue
+        try:
+            cleaned = project_mod.validate_project(
+                entry["project"])["project"]
+        except Exception as exc:  # invalid snapshot, named
+            warn(f"recent_projects entry dropped: {exc}")
+            continue
+        name = cleaned["name"]
+        if name in seen_names:
+            warn(f"recent_projects had {name!r} twice -- "
+                 "keeping the newest")
+            continue
+        try:
+            size = len(json.dumps(cleaned).encode("utf-8"))
+        except (TypeError, ValueError) as exc:
+            warn(f"recent project {name!r} is not JSON-safe "
+                 f"({exc}) -- dropped")
+            continue
+        if size > RECENT_PROJECT_MAX_BYTES:
+            warn(f"recent project {name!r} is over "
+                 f"{RECENT_PROJECT_MAX_BYTES // 1024} KB -- "
+                 "not kept in recents (the .amvfxproj file "
+                 "still opens normally)")
+            continue
+        if total + size > RECENT_PROJECTS_MAX_BYTES:
+            warn("recent_projects over "
+                 f"{RECENT_PROJECTS_MAX_BYTES // (1024 * 1024)} "
+                 "MB total -- oldest entries dropped")
+            break
+        seen_names.add(name)
+        total += size
+        out.append({"name": name,
+                    "saved_at": cleaned["saved_at"],
+                    "project": cleaned})
+        if len(out) >= RECENT_PROJECTS_MAX:
+            if len(value) > RECENT_PROJECTS_MAX:
+                warn(f"recent_projects had over "
+                     f"{RECENT_PROJECTS_MAX} projects -- "
+                     "oldest dropped")
+            break
+    return out
 
 
 def validate_settings(data, warnings=None):
@@ -298,6 +576,54 @@ def validate_settings(data, warnings=None):
                         continue
                     cleaned[side][opt_key] = checked[opt_key]
             out[key] = cleaned
+        elif key == "passes":
+            if isinstance(value, list):
+                chosen, dropped = [], []
+                for name in value:
+                    if isinstance(name, str) and \
+                            name in PASS_NAMES:
+                        if name not in chosen:
+                            chosen.append(name)
+                    else:
+                        dropped.append(name)
+                out[key] = chosen
+                if dropped:
+                    warn(f"passes={dropped!r} are not known pass "
+                         f"names -- dropped, keeping {chosen!r} "
+                         "([] = profile defaults)")
+            else:
+                warn(f"passes={value!r} is not a list of pass "
+                     "names -- using [] (profile defaults)")
+        elif key == "panel_states":
+            if isinstance(value, dict):
+                flags = {}
+                for k, v in value.items():
+                    key_text = str(k)[:160]
+                    if isinstance(v, bool) and key_text:
+                        flags[key_text] = v
+                    else:
+                        warn(f"panel_states[{k!r}]={v!r} is not "
+                             "true/false -- ignored (panel uses "
+                             "its default collapse state)")
+                    if len(flags) >= 200:
+                        warn("panel_states had over 200 panels -- "
+                             "extra entries dropped")
+                        break
+                out[key] = flags
+            else:
+                warn("panel_states was not an object -- ignored")
+        elif key == "cc_draft":
+            out[key] = _validate_cc_draft(value, warn)
+        elif key == "studio_layout":
+            out[key] = _validate_studio_layout(value, warn)
+        elif key == "cc_tool_favourites":
+            out[key] = _validate_tool_id_list(
+                value, warn, key, 64)
+        elif key == "cc_tool_recents":
+            out[key] = _validate_tool_id_list(
+                value, warn, key, 24)
+        elif key == "recent_projects":
+            out[key] = _validate_recent_projects(value, warn)
         elif key == "extensions_enabled":
             if isinstance(value, dict):
                 # Strict bools, like _BOOL_KEYS: bool("false") is
@@ -556,7 +882,29 @@ def update_settings(patch):
             # would wipe the other side's saved options.
             patch = dict(patch)
             incoming = patch.pop("output_options", None)
+            # panel_states patches one panel at a time (a toggle
+            # save must not wipe every other panel's state, and
+            # two toggles in flight must compose). An explicit
+            # empty dict is the workspace-reset: clear all.
+            panels = patch.pop("panel_states", None)
+            # studio_layout patches one splitter/guides key at a
+            # time for the same reason; {} is the workspace reset.
+            layout = patch.pop("studio_layout", None)
             merged.update(patch)
+            if isinstance(layout, dict):
+                merged["studio_layout"] = (
+                    {} if not layout else
+                    {**(merged.get("studio_layout") or {}),
+                     **layout})
+            elif layout is not None:
+                merged["studio_layout"] = layout
+            if isinstance(panels, dict):
+                merged["panel_states"] = (
+                    {} if not panels else
+                    {**(merged.get("panel_states") or {}),
+                     **panels})
+            elif panels is not None:
+                merged["panel_states"] = panels
             if isinstance(incoming, dict):
                 sides = incoming
                 if not ({"gen", "rel"} & set(incoming)):
@@ -977,6 +1325,14 @@ def existing_custom_look_name(name):
 @_user_data_locked
 def save_custom_look(look_dict):
     from . import looks as looks_mod
+    # An empty name silently became "Look" (Look.from_dict's
+    # default), so every unnamed save overwrote the last one;
+    # custom presets already refuse an empty name.
+    raw_name = look_dict.get("name") if isinstance(look_dict, dict) \
+        else None
+    if not _clean_preset_name(
+            raw_name if isinstance(raw_name, str) else ""):
+        raise ValueError("custom look needs a name")
     look = looks_mod.Look.from_dict(look_dict)
     if look.name.lower() in {b.name.lower()
                              for b in looks_mod.BUILTIN_LOOKS}:

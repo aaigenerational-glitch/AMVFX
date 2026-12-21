@@ -89,6 +89,6 @@ def test_updater_restores_every_generated_icon():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.258.0"
-    assert '__version__ = "0.258.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.258.0"' in read("desktop", "package.json")
+    assert read("VERSION").strip() == "0.283.0"
+    assert '__version__ = "0.283.0"' in read("amvfx", "__init__.py")
+    assert '"version": "0.283.0"' in read("desktop", "package.json")
