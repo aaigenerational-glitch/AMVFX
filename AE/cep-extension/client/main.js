@@ -398,7 +398,7 @@ function showTab(name) {
     function (b) { b.classList.toggle("active", b.dataset.tab === name); });
   Array.prototype.forEach.call(document.querySelectorAll(".tab"),
     function (s) { s.classList.toggle("active", s.id === "tab-" + name); });
-  if (name === "library") loadLibrary();
+  if (name === "library") { loadLibrary(); loadTimelineLibrary(); }
   if (name === "studio") refreshStage();
 }
 
@@ -1058,7 +1058,8 @@ function ensureJobDir(cb, onFail) {
 function setImportBusy(busy) {
   state.importBusy = busy;
   ["imp", "impRelight", "relBuild", "splitScenes",
-   "rejoinScenes", "zstack", "readCompLights", "buildRig"].forEach(function (id) {
+   "rejoinScenes", "zstack", "readCompLights", "buildRig",
+   "buildTimelineComp"].forEach(function (id) {
     var el = $(id); if (el) el.disabled = busy;
   });
 }
@@ -1208,6 +1209,176 @@ function loadLibrary() {
   });
 }
 $("refreshLib").addEventListener("click", loadLibrary);
+
+/* ---------- timeline library + transfer to AE (v0.254.0) ----
+ * Saved timelines live in <user dir>/timelines (AMVFX_USER_DIR
+ * respected, else ~/.amvfx/timelines), one JSON per entry --
+ * the same folder the desktop studio saves to. Import to AE
+ * hands the timeline document to the host builder
+ * (amvfxBuildTimelineJson); the status line reports exactly
+ * what the host built/skipped/approximated, never a blanket
+ * success. */
+function amvfxUserDir() {
+  if (typeof process !== "undefined" && process.env &&
+      process.env.AMVFX_USER_DIR)
+    return process.env.AMVFX_USER_DIR;
+  return node ? node.os.homedir() + "/.amvfx" : "";
+}
+function readTimelineFile(path) {
+  var data = JSON.parse(node.fs.readFileSync(path, "utf8"));
+  var tl = (data && data.timeline &&
+            data.kind !== "amvfx-timeline")
+    ? data.timeline : data;
+  if (!tl || tl.kind !== "amvfx-timeline")
+    throw new Error(path + " is not an amvfx-timeline document");
+  return { timeline: tl, metadata: (data && data.metadata) || {} };
+}
+function importTimelineToAe(tl, label) {
+  if (state.importBusy) {
+    status("An import is already running — wait for it to " +
+           "finish before importing a timeline (a second " +
+           "click would duplicate the comp).", "err");
+    return;
+  }
+  setImportBusy(true);
+  status("Building timeline comp in After Effects from " +
+         label + "…");
+  host("amvfxBuildTimelineJson", { timeline: tl },
+       function (res) {
+    setImportBusy(false);
+    var msg = hostResult(res); if (msg === null) return;
+    status(msg, "ok");
+  });
+}
+function loadTimelineLibrary() {
+  var grid = $("timelineLibraryGrid");
+  var note = $("timelineLibraryStatus");
+  if (!grid) return;
+  grid.innerHTML = "";
+  if (!node) {
+    grid.innerHTML = '<p class="hint">Node unavailable — ' +
+      'the timeline library cannot be read.</p>';
+    return;
+  }
+  var dir = amvfxUserDir() + "/timelines";
+  var names = [];
+  try { names = node.fs.readdirSync(dir); } catch (e) {}
+  var entries = [], corrupt = [];
+  names.filter(function (n) { return /\.json$/i.test(n); })
+    .sort().forEach(function (name) {
+      try {
+        var got = readTimelineFile(dir + "/" + name);
+        entries.push({ file: name, timeline: got.timeline,
+                       metadata: got.metadata });
+      } catch (e) {
+        corrupt.push(name + ": " + e.message);
+      }
+    });
+  entries.sort(function (a, b) {
+    return String(b.metadata.saved_at || "")
+      .localeCompare(String(a.metadata.saved_at || ""));
+  });
+  if (!entries.length)
+    grid.innerHTML = '<p class="hint">No saved timelines in ' +
+      dir + ' yet — save one from the desktop studio ' +
+      '(Save to Library) and it will appear here.</p>';
+  entries.forEach(function (entry) {
+    var tl = entry.timeline, meta = entry.metadata;
+    var card = document.createElement("div");
+    card.className = "libCard";
+    card.innerHTML = '<div class="libMeta"><b></b>' +
+      '<span></span></div>';
+    card.querySelector("b").textContent =
+      meta.name || tl.name || entry.file;
+    card.querySelector("span").textContent =
+      (tl.frames || "?") + " frames · " +
+      (tl.fps || "?") + " fps · " +
+      ((tl.layers || []).length) + " layer(s)" +
+      (meta.saved_at
+        ? " · " + String(meta.saved_at).slice(0, 10) : "") +
+      (tl.job_dir ? " · job " + tl.job_dir : "");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ghost slim";
+    btn.textContent = "Import to AE";
+    btn.addEventListener("click", function () {
+      importTimelineToAe(tl,
+        "saved timeline \u201c" +
+        (meta.name || tl.name || entry.file) + "\u201d");
+    });
+    card.appendChild(btn);
+    grid.appendChild(card);
+  });
+  if (note)
+    note.textContent = corrupt.length
+      ? "Corrupt library entr" +
+        (corrupt.length === 1 ? "y" : "ies") +
+        " skipped: " + corrupt.join("; ")
+      : (entries.length
+          ? entries.length + " saved timeline(s) in " + dir
+          : "");
+}
+$("refreshTimelineLib").addEventListener("click",
+                                         loadTimelineLibrary);
+/* Build timeline comp from the current job: an existing
+ * amvfx_timeline.json in the job folder wins (it is the edit
+ * the user saved); otherwise the engine builds one from the
+ * manifest (python -m amvfx timeline build) into a temp file.
+ * Either way the host builder does the AE work and its status
+ * (created/skipped/approximated) is shown verbatim. */
+function buildTimelineComp() {
+  if (state.importBusy || state.busy) {
+    status("Another AMVFX job is running — wait, then build " +
+           "the timeline comp.", "err");
+    return;
+  }
+  var dir = $("jobDir").value.trim() || state.jobDir || "";
+  if (!dir) {
+    status("Pick a passes folder first — Build timeline comp " +
+           "needs the current job.", "err");
+    return;
+  }
+  if (!node) {
+    status("Node unavailable in panel — cannot read the job " +
+           "timeline. Reinstall the AMVFX extension.", "err");
+    return;
+  }
+  var saved = [dir + "/amvfx_timeline.json",
+               dir + "/timeline.json"];
+  for (var i = 0; i < saved.length; i++) {
+    if (exists(saved[i])) {
+      try {
+        var got = readTimelineFile(saved[i]);
+        importTimelineToAe(got.timeline, saved[i]);
+      } catch (e) {
+        status("Timeline file " + saved[i] + " is unreadable: " +
+               e.message + " — fix or delete it, then retry " +
+               "(the engine build was not run over it).",
+               "err");
+      }
+      return;
+    }
+  }
+  var out = node.os.tmpdir() + "/amvfx_timeline_" +
+            Date.now() + ".json";
+  runEngine(["-m", "amvfx", "timeline", "build", dir,
+             "-o", out],
+            "Building timeline for " + dir, function (err) {
+    if (err) return;
+    var got;
+    try { got = readTimelineFile(out); }
+    catch (e) {
+      status("Engine timeline build wrote no readable " +
+             "timeline (" + e.message + "); nothing was " +
+             "imported.", "err");
+      return;
+    }
+    importTimelineToAe(got.timeline,
+                       "engine timeline for " + dir);
+  });
+}
+$("buildTimelineComp").addEventListener("click",
+                                        buildTimelineComp);
 
 /* ---------- relight studio ---------- */
 function relightSettings() {

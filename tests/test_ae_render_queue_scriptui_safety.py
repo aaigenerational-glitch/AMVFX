@@ -102,8 +102,9 @@ def test_resume_success_and_undo_and_preset_sync():
     assert "if (fresh || resumed)" in PANEL
     # ScriptUI undo groups close on throw at every site
     # (import, preset previews, relight controls, import relit,
-    # split scenes, rejoin scenes, build relight rig).
-    assert PANEL.count('app.beginUndoGroup(') == 7
+    # split scenes, rejoin scenes, build relight rig,
+    # build timeline comp v0.254).
+    assert PANEL.count('app.beginUndoGroup(') == 8
     assert "buildPassCompInner" in PANEL
     for label in ("preset previews", "relight controls",
                   "import relit"):

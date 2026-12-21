@@ -647,6 +647,15 @@ def last_encode_error() -> str:
     return _last_encode_error
 
 
+def last_encode_note() -> str:
+    """Non-fatal truth about the most recent encode_video: hardware
+    fallback, an option the codec cannot honour (ProRes keyframe
+    distance), a preset the hardware encoder does not take. Callers
+    surface this in job warnings -- it used to be computed and
+    dropped, so a silent software fallback looked like hardware."""
+    return _last_encode_note
+
+
 def _run_ffmpeg(cmd, out_path) -> bool:
     global _last_encode_error
     # Resolve (and if necessary auto-install) ffmpeg here, at the
@@ -824,40 +833,215 @@ _HW_ENCODERS = {
     "amf": {"h264": "h264_amf", "h265": "hevc_amf"},
 }
 _encoder_cache = None
+_probe_cache = {}
+
+
+def _ffmpeg_exe():
+    try:
+        from . import ffmpeg_tools
+        return ffmpeg_tools.find_ffmpeg() or "ffmpeg"
+    except Exception:
+        return "ffmpeg"
 
 
 def ffmpeg_encoders():
     global _encoder_cache
-    if _encoder_cache is None:
-        import subprocess
+    exe = _ffmpeg_exe()
+    if _encoder_cache is None or _encoder_cache[0] != exe:
         try:
             out = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-encoders"],
+                [exe, "-hide_banner", "-encoders"],
                 capture_output=True, text=True, timeout=20).stdout
         except Exception:
             out = ""
-        _encoder_cache = out
-    return _encoder_cache
+        _encoder_cache = (exe, out)
+    return _encoder_cache[1]
+
+
+def _vaapi_device():
+    override = os.environ.get("AMVFX_VAAPI_DEVICE")
+    if override:
+        return override
+    try:
+        renders = sorted(f for f in os.listdir("/dev/dri")
+                         if f.startswith("renderD"))
+    except OSError:
+        renders = []
+    return "/dev/dri/" + renders[0] if renders \
+        else "/dev/dri/renderD128"
+
+
+def _hw_input_args(hw):
+    """Global ffmpeg args a hardware encoder needs before -i."""
+    if hw == "vaapi":
+        return ["-vaapi_device", _vaapi_device()]
+    if hw == "qsv":
+        return ["-init_hw_device", "qsv=hw", "-filter_hw_device", "hw"]
+    return []
+
+
+def _hw_filter_suffix(hw):
+    """Filter tail uploading frames to the hardware surface."""
+    if hw == "vaapi":
+        return ",format=nv12,hwupload"
+    if hw == "qsv":
+        return ",format=nv12,hwupload=extra_hw_frames=64"
+    return ""
+
+
+def _hw_pix_fmt(hw):
+    # vaapi/qsv take hardware surfaces (no -pix_fmt); amf wants
+    # nv12; nvenc/videotoolbox accept yuv420p system memory.
+    return {"nvenc": "yuv420p", "videotoolbox": "yuv420p",
+            "amf": "nv12"}.get(hw)
+
+
+def _hw_quality_args(hw, crf):
+    """Constant-quality args per hardware encoder. -crf is a
+    libx264/libx265/libvpx option: passing it to a hardware
+    encoder is at best ignored, at worst a hard ffmpeg error, so
+    quality is mapped to each encoder's own control."""
+    crf = int(crf)
+    if hw == "nvenc":
+        return ["-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
+    if hw == "qsv":
+        return ["-global_quality", str(crf)]
+    if hw == "vaapi":
+        return ["-rc_mode", "CQP", "-qp", str(crf)]
+    if hw == "amf":
+        return ["-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf),
+                "-qp_b", str(crf)]
+    if hw == "videotoolbox":
+        # VideoToolbox -q:v is 0..100, higher is better; map the
+        # CRF scale onto it (crf 18 -> q 64).
+        return ["-q:v", str(max(1, min(100, 100 - 2 * crf)))]
+    raise ValueError(f"no quality mapping for hardware encoder "
+                     f"{hw!r}; refusing to guess ffmpeg flags")
+
+
+def _hw_preset_args(hw, preset):
+    """(args, note): x264 preset names mapped where the hardware
+    encoder has an equivalent; named in the note where it has not,
+    instead of passing an invalid -preset to ffmpeg."""
+    if hw == "nvenc":
+        mapped = {"ultrafast": "p1", "superfast": "p2",
+                  "veryfast": "p3", "faster": "p4", "fast": "p4",
+                  "medium": "p5", "slow": "p6", "slower": "p7",
+                  "veryslow": "p7"}.get(preset, "p5")
+        return ["-preset", mapped], ""
+    if hw == "qsv":
+        mapped = preset if preset in ("veryfast", "faster", "fast",
+                                      "medium", "slow", "slower",
+                                      "veryslow") else "veryfast"
+        return ["-preset", mapped], ""
+    if hw == "amf":
+        mapped = {"ultrafast": "speed", "superfast": "speed",
+                  "veryfast": "speed", "faster": "balanced",
+                  "fast": "balanced", "medium": "balanced",
+                  "slow": "quality", "slower": "quality",
+                  "veryslow": "quality"}.get(preset, "balanced")
+        return ["-quality", mapped], ""
+    return [], (f"encode preset {preset!r} does not apply to the "
+                f"{hw} hardware encoder; its default speed was used")
+
+
+def _probe_hardware_encoder(hw, encoder):
+    """(ok, detail): 1-frame test encode, cached per ffmpeg+encoder.
+
+    ffmpeg listing an encoder proves nothing about the machine: a
+    build with h264_nvenc compiled in but no NVIDIA GPU (or no
+    VAAPI device, no QSV driver) failed only at real encode time,
+    after generation, as a missing movie. The probe uses the same
+    device/filter/pixel-format/quality shape as the real encode,
+    so a pass means the combination we will actually run works."""
+    exe = _ffmpeg_exe()
+    key = (exe, encoder)
+    if key in _probe_cache:
+        return _probe_cache[key]
+    cmd = [exe, "-hide_banner", "-loglevel", "error", "-y"]
+    cmd += _hw_input_args(hw)
+    cmd += ["-f", "lavfi", "-i", "color=black:s=64x64:r=1",
+            "-frames:v", "1"]
+    suffix = _hw_filter_suffix(hw)
+    if suffix:
+        cmd += ["-vf", suffix.lstrip(",")]
+    cmd += ["-c:v", encoder]
+    pix = _hw_pix_fmt(hw)
+    if pix:
+        cmd += ["-pix_fmt", pix]
+    cmd += _hw_quality_args(hw, 18)
+    cmd += ["-f", "null", "-"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=30)
+        ok = r.returncode == 0
+        tail = [ln.strip() for ln in (r.stderr or "").splitlines()
+                if ln.strip()]
+        # The last line is often a generic muxer complaint; the
+        # driver/device error earlier in the log is the useful one.
+        named = [ln for ln in tail if any(
+            w in ln.lower() for w in
+            ("cannot", "error", "failed", "no such", "invalid",
+             "not supported", "unable"))]
+        detail = "" if ok else ((named[0] if named else tail[-1])[:200]
+                                if tail else
+                                f"ffmpeg exited {r.returncode}")
+    except Exception as exc:
+        ok, detail = False, str(exc)[:200]
+    _probe_cache[key] = (ok, detail)
+    return ok, detail
+
+
+def _resolve_encoder(codec, preference):
+    """(encoder_name, hw_kind_or_None, note).
+
+    auto picks the first hardware encoder that passes the probe,
+    else software with the fallback (and why) named; an explicit
+    choice that is unlisted or fails the probe is a ValueError
+    naming the encoder, never a silent swap or a missing movie."""
+    if preference in (None, "software"):
+        return VIDEO_CODECS[codec], None, ""
+    if codec not in ("h264", "h265"):
+        if preference == "auto":
+            return VIDEO_CODECS[codec], None, (
+                f"no hardware encoder for {codec}; used software "
+                f"{VIDEO_CODECS[codec]}")
+        raise ValueError(
+            f"hardware encoding {preference!r} has no {codec} "
+            f"encoder here -- {codec} encodes in software; choose "
+            "Auto or Software")
+    available = ffmpeg_encoders()
+    order = list(_HW_ENCODERS) if preference == "auto" \
+        else [preference]
+    failures = []
+    for hw in order:
+        name = _HW_ENCODERS.get(hw, {}).get(codec)
+        if not name:
+            failures.append(f"{hw}: no {codec} encoder")
+            continue
+        if name not in available:
+            failures.append(f"{name} not in this ffmpeg build")
+            continue
+        ok, detail = _probe_hardware_encoder(hw, name)
+        if ok:
+            return name, hw, f"hardware encoding via {name}"
+        failures.append(f"{name} failed its test encode"
+                        + (f" ({detail})" if detail else ""))
+    if preference == "auto":
+        return VIDEO_CODECS[codec], None, (
+            "no usable hardware encoder ("
+            + "; ".join(failures)
+            + f"); used software {VIDEO_CODECS[codec]}")
+    raise ValueError(
+        f"hardware encoder for {preference!r}/{codec} is not "
+        f"usable: {'; '.join(failures)} -- choose Auto (falls "
+        "back to software with a note) or Software")
 
 
 def hardware_encoder(codec, preference):
-    """(encoder_name, note). auto picks the first available HW
-    encoder, else software with the fallback named; an explicit
-    unavailable choice is an error, never a silent swap."""
-    if preference in (None, "software"):
-        return VIDEO_CODECS[codec], ""
-    available = ffmpeg_encoders()
-    order = list(_HW_ENCODERS) if preference == "auto" else [preference]
-    for hw in order:
-        name = _HW_ENCODERS.get(hw, {}).get(codec)
-        if name and name in available:
-            return name, f"hardware encoding via {name}"
-    if preference == "auto":
-        return VIDEO_CODECS[codec], \
-            "no hardware encoder available; used software"
-    raise ValueError(
-        f"hardware encoding {preference!r} is not available for "
-        f"{codec} in this ffmpeg build; choose Auto or Software")
+    """(encoder_name, note); see _resolve_encoder."""
+    name, _hw, note = _resolve_encoder(codec, preference)
+    return name, note
 
 
 def encode_video(seq_dir: str, out_path: str, fps: float,
@@ -877,67 +1061,142 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError(f"fps must be positive, got {fps!r}")
     _ensure_parent(out_path)
-    opts = output_module.validate_options(options)
-    encoder, _hw_note = hardware_encoder(
+    # Context validation: channels/depth/hardware/profile options
+    # that cannot apply to this codec fail here, before ffmpeg,
+    # with the fix named -- not as a silently different movie.
+    opts = output_module.validate_options(
+        options, mode="video", codec=codec)
+    encoder, hw, hw_note = _resolve_encoder(
         codec, opts["hardware_encoding"])
-    global _last_encode_note
-    _last_encode_note = _hw_note
-    start_number = opts["starting_frame"]
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps)]
-    if start_number:
-        cmd += ["-start_number", str(start_number)]
-    cmd += ["-i", os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
-            "-c:v", encoder]
-    rate = []
-    if opts["rate_control"] in ("cbr", "vbr") and codec != "prores":
-        target = f"{opts['bitrate_mbps']}M"
-        rate = ["-b:v", target]
-        if opts["rate_control"] == "cbr":
-            rate += ["-minrate", target, "-maxrate", target,
-                     "-bufsize", target]
-        elif opts["max_bitrate_mbps"]:
-            rate += ["-maxrate", f"{opts['max_bitrate_mbps']}M",
-                     "-bufsize", f"{opts['max_bitrate_mbps'] * 2}M"]
-    if opts["keyframe_distance"]:
-        rate += ["-g", str(opts["keyframe_distance"])]
-    if codec == "prores":
-        pix = "yuva444p10le" if opts["prores_profile"] >= 4 \
-            else "yuv422p10le"
-        cmd += ["-vf", _COLOUR_FILTER,
-                "-profile:v", str(opts["prores_profile"]),
-                "-pix_fmt", pix]
-    elif codec == "vp9":
-        # x264 preset names map to VP9 speed: faster preset =
-        # higher cpu-used + realtime deadline.
-        cpu_used = {"ultrafast": 8, "superfast": 6, "veryfast": 5,
-                    "faster": 4, "fast": 3, "medium": 2, "slow": 1,
-                    "slower": 0, "veryslow": 0}.get(preset, 2)
-        cmd += ["-vf", _COLOUR_FILTER, "-pix_fmt", "yuv420p"]
-        cmd += rate if rate else ["-crf", str(crf), "-b:v", "0"]
-        cmd += ["-deadline", "realtime" if cpu_used >= 5 else "good",
-                "-cpu-used", str(cpu_used)]
-    else:
-        # h264/h265 yuv420p needs even dimensions (see _EVEN_PAD);
-        # x265 also needs >=16px per side.
-        cmd += ["-vf", (_X265_PAD if codec == "h265" else _EVEN_PAD)
-                + "," + _COLOUR_FILTER, "-pix_fmt", "yuv420p"]
-        cmd += rate if rate else ["-crf", str(crf)]
-        if encoder == VIDEO_CODECS[codec]:
-            cmd += ["-preset", preset]
-        if opts["codec_profile"]:
-            cmd += ["-profile:v", opts["codec_profile"]]
-        if opts["codec_level"]:
-            cmd += ["-level", opts["codec_level"]]
-        if container in ("mp4", "mov"):
-            cmd += ["-movflags", "+faststart"]
-        if codec == "h265" and container in ("mp4", "mov"):
-            # hvc1 tag: QuickTime/AE refuse untagged HEVC in MP4/MOV.
-            cmd += ["-tag:v", "hvc1"]
-    # Tag the colour space we actually write (sRGB/BT.709 primaries,
-    # limited range yuv) instead of leaving hosts to guess -- an
-    # untagged pass movie gets interpreted differently per host.
-    # The filter chain above stamps the frames (that is what lands
-    # in the file); these output options are the second belt.
-    cmd += _COLOUR_TAGS
-    cmd.append(out_path)
-    return _run_ffmpeg(cmd, out_path)
+    notes = [hw_note] if hw_note else []
+    global _last_encode_note, _last_encode_error
+
+    def build(enc, hw_kind):
+        """ffmpeg argv for one encoder choice."""
+        cmd = ["ffmpeg", "-y"]
+        if hw_kind:
+            cmd += _hw_input_args(hw_kind)
+        cmd += ["-framerate", str(fps)]
+        if opts["starting_frame"]:
+            cmd += ["-start_number", str(opts["starting_frame"])]
+        cmd += ["-i", os.path.join(seq_dir, f"frame_%04d{seq_ext}"),
+                "-c:v", enc]
+        # Rate control and keyframe distance are independent: -g
+        # used to ride in the rate list, so setting a keyframe
+        # distance in CRF mode dropped -crf entirely (encoder
+        # default quality) and VP9 lost its -b:v 0 constant-
+        # quality marker.
+        rate = []
+        if opts["rate_control"] in ("cbr", "vbr") \
+                and codec != "prores":
+            target = f"{opts['bitrate_mbps']}M"
+            rate = ["-b:v", target]
+            if opts["rate_control"] == "cbr":
+                rate += ["-minrate", target, "-maxrate", target,
+                         "-bufsize", target]
+            elif opts["max_bitrate_mbps"]:
+                rate += ["-maxrate", f"{opts['max_bitrate_mbps']}M",
+                         "-bufsize",
+                         f"{opts['max_bitrate_mbps'] * 2}M"]
+        gop = (["-g", str(opts["keyframe_distance"])]
+               if opts["keyframe_distance"] else [])
+        if codec == "prores":
+            pix = "yuva444p10le" if opts["prores_profile"] >= 4 \
+                else "yuv422p10le"
+            cmd += ["-vf", _COLOUR_FILTER,
+                    "-profile:v", str(opts["prores_profile"]),
+                    "-pix_fmt", pix]
+            cmd += gop
+        elif codec == "vp9":
+            # x264 preset names map to VP9 speed: faster preset =
+            # higher cpu-used + realtime deadline.
+            cpu_used = {"ultrafast": 8, "superfast": 6,
+                        "veryfast": 5, "faster": 4, "fast": 3,
+                        "medium": 2, "slow": 1, "slower": 0,
+                        "veryslow": 0}.get(preset, 2)
+            cmd += ["-vf", _COLOUR_FILTER, "-pix_fmt", "yuv420p"]
+            cmd += rate if rate else ["-crf", str(crf), "-b:v", "0"]
+            cmd += gop
+            cmd += ["-deadline",
+                    "realtime" if cpu_used >= 5 else "good",
+                    "-cpu-used", str(cpu_used)]
+        else:
+            # h264/h265 yuv420p needs even dimensions (see
+            # _EVEN_PAD); x265 also needs >=16px per side.
+            filt = (_X265_PAD if codec == "h265" else _EVEN_PAD) \
+                + "," + _COLOUR_FILTER
+            if hw_kind:
+                filt += _hw_filter_suffix(hw_kind)
+            cmd += ["-vf", filt]
+            pix = _hw_pix_fmt(hw_kind) if hw_kind else "yuv420p"
+            if pix:
+                cmd += ["-pix_fmt", pix]
+            if rate:
+                cmd += rate
+            elif hw_kind:
+                cmd += _hw_quality_args(hw_kind, crf)
+            else:
+                cmd += ["-crf", str(crf)]
+            cmd += gop
+            if hw_kind:
+                preset_args, preset_note = _hw_preset_args(
+                    hw_kind, preset)
+                cmd += preset_args
+                if preset_note and preset_note not in notes:
+                    notes.append(preset_note)
+            else:
+                cmd += ["-preset", preset]
+            if opts["codec_profile"]:
+                cmd += ["-profile:v", opts["codec_profile"]]
+            if opts["codec_level"]:
+                cmd += ["-level", opts["codec_level"]]
+            if container in ("mp4", "mov"):
+                cmd += ["-movflags", "+faststart"]
+            if codec == "h265" and container in ("mp4", "mov"):
+                # hvc1 tag: QuickTime/AE refuse untagged HEVC in
+                # MP4/MOV.
+                cmd += ["-tag:v", "hvc1"]
+        # Tag the colour space we actually write (sRGB/BT.709
+        # primaries, limited range yuv) instead of leaving hosts
+        # to guess. The filter chain stamps the frames (that is
+        # what lands in the file); these are the second belt.
+        cmd += _COLOUR_TAGS
+        cmd.append(out_path)
+        return cmd
+
+    if codec == "prores" and opts["keyframe_distance"] > 1:
+        notes.append(
+            "ProRes is intra-only (every frame is a keyframe); "
+            f"keyframe_distance={opts['keyframe_distance']} "
+            "cannot apply")
+    _last_encode_note = "; ".join(notes)
+    if _run_ffmpeg(build(encoder, hw), out_path):
+        _last_encode_note = "; ".join(notes)
+        return True
+    failure = _last_encode_error
+    if hw and opts["hardware_encoding"] == "auto":
+        # Probe passed but the real encode failed (driver reset,
+        # resolution the hardware rejects): auto means fall back,
+        # with the fallback and the failure both named.
+        notes.append(
+            f"hardware encoder {encoder} failed the encode "
+            f"({failure}); fell back to software "
+            f"{VIDEO_CODECS[codec]}")
+        _last_encode_note = "; ".join(notes)
+        if _run_ffmpeg(build(VIDEO_CODECS[codec], None), out_path):
+            _last_encode_note = "; ".join(notes)
+            return True
+        _last_encode_error = (
+            f"hardware encoder {encoder} failed ({failure}) and "
+            f"the software fallback also failed: "
+            f"{_last_encode_error}")
+        _last_encode_note = "; ".join(notes)
+        return False
+    if hw:
+        _last_encode_error = (
+            f"hardware encoder {encoder} "
+            f"({opts['hardware_encoding']}) failed the encode: "
+            f"{failure} -- choose Auto or Software, or check the "
+            "GPU/driver")
+    _last_encode_note = "; ".join(notes)
+    return False

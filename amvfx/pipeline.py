@@ -428,10 +428,22 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
             "video_codec": codec if video else None,
             "video_crf": video_crf if crf_matters else None,
             "export_fps": export_fps,
+            # Scoped to what can change this mode/codec/format's
+            # bytes (a JPEG-quality tweak must not bust resume for
+            # a PNG job), int fields normalised by validate_options
+            # (jpeg_quality 95.1 and 95.9 write identical bytes).
             "output_options": (
-                {k: v for k, v in
-                 output_module.validate_options(
-                     output_options).items()
+                {k: v for k, v in output_module.scoped_options(
+                    output_module.validate_options(
+                        output_options, mode=mode,
+                        image_format=(image_format
+                                      if mode == "sequence"
+                                      else None),
+                        codec=codec if video else None),
+                    mode=mode, image_format=image_format,
+                    codec=codec,
+                    exr_companion=bool(exr_companion)
+                    and mode != "exr").items()
                  if v != output_module.OPTION_DEFAULTS[k]}
                 or None),
             # Exported-depth flip decides the depth pass bytes;
@@ -556,6 +568,25 @@ def check_resume(out_dir, fingerprint):
                          if stored.get(k) != fingerprint[k])
         return None, ("settings/input changed since the previous job "
                       f"({', '.join(changed)})")
+    # A job that reused existing frames via skip_existing cannot
+    # claim verified-complete: those frames may predate the job's
+    # settings, and nothing in the folder proves otherwise. An
+    # identical re-run regenerates (and re-warns if it skips
+    # again) instead of resuming possibly-stale content as truth.
+    _exports = manifest.get("exports")
+    _skipped = manifest.get("skipped_frames")
+    if not _is_int(_skipped) and isinstance(_exports, dict):
+        _skipped = _exports.get("skipped_frames")
+    if _is_int(_skipped) and _skipped > 0:
+        return None, (f"previous job reused {_skipped} existing "
+                      "frame(s) via skip_existing — they may "
+                      "predate its settings, so it is not verified "
+                      "complete; regenerating")
+    _opts = fingerprint.get("output_options")
+    _starting = (_opts.get("starting_frame")
+                 if isinstance(_opts, dict) else 0)
+    starting_frame = (_starting if _is_int(_starting)
+                      and _starting > 0 else 0)
     # The fingerprint matching is not enough: the manifest's own
     # claims must agree with the request it was stored under. A
     # manifest listing only a subset of the requested passes, a
@@ -621,7 +652,9 @@ def check_resume(out_dir, fingerprint):
             return None, (f"previous manifest claims unknown image "
                           f"format {image_format!r}")
         expected += [os.path.join(p, f"frame_{i:04d}{ext}")
-                     for p in passes for i in range(frames)]
+                     for p in passes
+                     for i in range(starting_frame,
+                                    starting_frame + frames)]
     elif mode == "video":
         container = (fingerprint.get("video_container")
                      or exports.get("video_container") or "mp4")
@@ -647,7 +680,8 @@ def check_resume(out_dir, fingerprint):
                       "been unavailable then)")
     if mode == "exr" or exports.get("multilayer_exr"):
         expected += [os.path.join("exr", f"frame_{i:04d}.exr")
-                     for i in range(frames)]
+                     for i in range(starting_frame,
+                                    starting_frame + frames)]
     if not expected:
         return None, "previous manifest lists no output files"
     # Extra stale managed frames: a previous longer/different job's
@@ -673,7 +707,9 @@ def check_resume(out_dir, fingerprint):
             if rel not in expected_set:
                 stale.append((rel, int(m.group(1))))
     if stale:
-        beyond = [rel for rel, idx in stale if idx >= frames]
+        beyond = [rel for rel, idx in stale
+                  if idx >= starting_frame + frames
+                  or idx < starting_frame]
         shown = ", ".join(rel for rel, _ in stale[:4])
         detail = (f" beyond the manifest's {frames}-frame count"
                   if beyond else " not claimed by the manifest")
@@ -1854,13 +1890,23 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Output Module first: exclusive mode + container/codec matrix
     # rejected before any decode/model work (an invalid pair used to
     # burn the whole generate, then fail inside ffmpeg).
-    out_opts = output_module.validate_options(output_options)
     om = output_module.resolve(
         input_path, output_mode=output_mode,
         exr_companion=exr_companion, export_png=export_png,
         export_mp4=export_mp4, export_exr=export_exr,
         image_format=image_format, video_container=video_container,
         video_codec=video_codec)
+    # Context validation: JPEG+16-bit, channels without an alpha
+    # pass, hardware encoding for VP9/ProRes and options that
+    # cannot change this mode's bytes fail here, before decode or
+    # model work -- they used to burn the whole generate and fail
+    # (or silently not apply) at export.
+    out_opts = output_module.validate_options(
+        output_options, mode=om["mode"],
+        image_format=(om["image_format"]
+                      if om["mode"] == "sequence" else None),
+        codec=om["video_codec"] if om["mode"] == "video" else None,
+        passes=chosen, exr_companion=om["exr_companion"])
     # Collision policy resolved before decode/model work: 'fail'
     # refuses an existing job folder in seconds, 'version' picks a
     # free _2/_3 sibling, 'overwrite' (default) defers cleaning the
@@ -2242,6 +2288,9 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     stale_warnings = []
     contact_report = None
     contact_warnings = []
+    export_warnings = []
+    skipped_frames = 0
+    skipped_rejected = 0
     try:
         produced = [p for p in per_frame[0].keys()]
         for warning in om["warnings"]:
@@ -2300,12 +2349,27 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     existing = os.path.join(
                         out_dir, pname,
                         f"frame_{frame_no:04d}{seq_ext}")
+                    copied = False
                     if out_opts["skip_existing"] and \
                             os.path.isfile(existing) and \
                             os.path.getsize(existing) > 0:
-                        os.makedirs(pdir, exist_ok=True)
-                        shutil.copy2(existing, dest)
-                    else:
+                        # Only reuse a frame that plausibly matches
+                        # current settings: dimensions must equal
+                        # the transformed output size. A corrupt or
+                        # wrong-size frame regenerates instead of
+                        # being copied into the new job.
+                        want = output_module.output_dimensions(
+                            d[pname].shape[1], d[pname].shape[0],
+                            out_opts)
+                        dims = _sequence_frame_dims(existing)
+                        if dims == want:
+                            os.makedirs(pdir, exist_ok=True)
+                            shutil.copy2(existing, dest)
+                            copied = True
+                            skipped_frames += 1
+                        else:
+                            skipped_rejected += 1
+                    if not copied:
                         io_utils.save_image(
                             dest,
                             output_module.transform_frame(
@@ -2360,22 +2424,58 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     if ok:
                         video_files.append(out_name)
                         export_progress(f"Encoded {out_name}")
+                        note = io_utils.last_encode_note()
+                        if note and note not in export_warnings:
+                            export_warnings.append(note)
+                            if progress:
+                                progress(f"Warning: {note}")
                     elif progress:
                         progress(f"Warning: could not encode {out_name}: "
                                  f"{io_utils.last_encode_error()}")
         exr_written = False
         if exr_wanted and exr_available:
             exr_dir = os.path.join(staging, "exr")
+            # Crop/resize apply to EXR too (channels do not: every
+            # pass is its own layer). They used to be silently
+            # ignored for EXR, so the EXR geometry disagreed with
+            # the sequence beside it.
+            transform = any(out_opts[k] for k in (
+                "crop_top", "crop_bottom", "crop_left", "crop_right",
+                "resize_width", "resize_height", "resize_percent"))
             for i, d in enumerate(per_frame):
                 _check_cancel(cancel_event,
                               f"exporting EXR frame "
                               f"{i + 1}/{len(per_frame)}")
-                io_utils.write_multilayer_exr(
-                    os.path.join(
-                        exr_dir,
-                        f"frame_{i + out_opts['starting_frame']:04d}.exr"),
-                    d, depth=out_opts["exr_depth"],
-                    compression=out_opts["exr_compression"])
+                frame_no = i + out_opts["starting_frame"]
+                dest = os.path.join(exr_dir,
+                                    f"frame_{frame_no:04d}.exr")
+                existing = os.path.join(
+                    out_dir, "exr", f"frame_{frame_no:04d}.exr")
+                copied = False
+                if out_opts["skip_existing"] and \
+                        os.path.isfile(existing) and \
+                        os.path.getsize(existing) > 0:
+                    first = next(iter(d.values()))
+                    want = output_module.output_dimensions(
+                        first.shape[1], first.shape[0], out_opts)
+                    if _sequence_frame_dims(existing) == want:
+                        os.makedirs(exr_dir, exist_ok=True)
+                        shutil.copy2(existing, dest)
+                        copied = True
+                        skipped_frames += 1
+                    else:
+                        skipped_rejected += 1
+                if not copied:
+                    passes = d
+                    if transform:
+                        passes = {
+                            k: output_module.transform_frame(
+                                v, d.get("alpha"),
+                                {**out_opts, "channels": "rgb"})
+                            for k, v in d.items()}
+                    io_utils.write_multilayer_exr(
+                        dest, passes, depth=out_opts["exr_depth"],
+                        compression=out_opts["exr_compression"])
                 export_frame_done(
                     f"Exporting EXR — frame {i + 1}/{len(per_frame)}")
             exr_written = True
@@ -2402,6 +2502,24 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 "exr",
                 f"frame_{i + out_opts['starting_frame']:04d}.exr")
                 for i in range(len(per_frame))]
+        if skipped_frames:
+            warning = (
+                f"skip_existing reused {skipped_frames} existing "
+                "frame(s) from the output folder; they may predate "
+                "the current settings (only dimensions were "
+                "verified) -- this job is not verified-complete "
+                "for resume")
+            export_warnings.append(warning)
+            if progress:
+                progress(f"Warning: {warning}")
+        if skipped_rejected:
+            warning = (
+                f"skip_existing found {skipped_rejected} existing "
+                "frame(s) with wrong dimensions or corrupt data; "
+                "those frames were regenerated")
+            export_warnings.append(warning)
+            if progress:
+                progress(f"Warning: {warning}")
         incomplete = [rel for rel in expected
                       if not os.path.isfile(os.path.join(staging, rel))
                       or os.path.getsize(os.path.join(staging, rel)) == 0]
@@ -2502,8 +2620,15 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "source_fps": float(fps),
         "input_decode": decode_info,
         "warnings": decode_warnings + stale_warnings
-        + contact_warnings,
-        "resolution": [int(frames[0].shape[1]), int(frames[0].shape[0])],
+        + contact_warnings + export_warnings,
+        # Output (post crop/resize) resolution: resume verifies
+        # sequence frames against this, so it must describe the
+        # files written, not the source frames.
+        "resolution": list(output_module.output_dimensions(
+            frames[0].shape[1], frames[0].shape[0], out_opts)),
+        "source_resolution": [int(frames[0].shape[1]),
+                              int(frames[0].shape[0])],
+        "skipped_frames": skipped_frames,
         "profile": profile,
         "device": device,
         "onnx_provider": onnx_provider,
@@ -2570,10 +2695,14 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     "previous_job_replaced": bool(previous_job and collision_policy == "overwrite"),
                     "exr_companion": om["exr_companion"],
                     "output_options": out_opts,
-                    "files": output_module.describe(om, produced)
+                    "skipped_frames": skipped_frames,
+                    "skipped_rejected": skipped_rejected,
+                    "files": output_module.describe(
+                        om, produced,
+                        starting_frame=out_opts["starting_frame"])
                     + ([contact_sheet.CONTACT_SHEET_FILENAME]
                        if contact_report.get("file") else []),
-                    "warnings": om["warnings"],
+                    "warnings": om["warnings"] + export_warnings,
                     "png_sequences": om["mode"] == "sequence",
                     "image_format": image_format,
                     "video_per_pass": bool(video_files),
@@ -2591,7 +2720,9 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     # Actual movie size (h264/h265 pad odd frames).
                     "video_resolution": (
                         io_utils.video_resolution(
-                            frames[0].shape[1], frames[0].shape[0],
+                            *output_module.output_dimensions(
+                                frames[0].shape[1],
+                                frames[0].shape[0], out_opts),
                             video_codec)
                         if om["mode"] == "video" else None),
                     "multilayer_exr": exr_written},

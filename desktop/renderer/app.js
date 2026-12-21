@@ -8,7 +8,29 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
      "'": "&#39;" }[c]));
-let state = { settings: {}, presets: [], custom_presets: [], extensions: [] };
+let state = { settings: {}, presets: [], custom_presets: [],
+  custom_preset_settings: {}, extensions: [] };
+// Extra relight tools are dirty-tracked: only controls the user
+// (or an applied preset) actually changed are sent, so untouched
+// defaults -- notably back_intensity 0.8 -- never enable a back
+// light or override a preset's fill/rim/ambient/post values.
+const relightExtraDirty = new Set();
+let relightFillEnabled = true, relightRimEnabled = true,
+  relightBackEnabled = false;
+// Relight Studio state (v0.253.0): the light rig and overlay stack
+// are first-class lists, seeded from the defaults / an applied
+// preset and emitted by sliderSettings() as lights[]/overlays[].
+// relightLights stays null until first use so seeding can read the
+// key-light sliders' current values.
+let relightLights = null;
+let relightSelectedLight = "key";
+let relightOverlays = [];
+let relightSelectedOverlay = "";
+let relightActivePresetId = "";
+let relightKnownPasses = null; // null = unknown (badge only)
+let relTimeline = null;
+let relTimelineSelected = "";
+let relPreviewsAutoJob = "";
 let apiPort = null;
 let apiToken = null;
 let countdownTimer = null;
@@ -184,6 +206,20 @@ async function fileUrl(path) {
   return `${base}/file?path=${encodeURIComponent(path)}${tok}`;
 }
 
+// Section -> preview player, filled in once both players exist
+// (goto can run at startup, before the Player class is defined).
+let sectionPlayers = null;
+function pauseOffscreenPlayers(activeSection, reason) {
+  if (!sectionPlayers) return;
+  for (const [section, player] of Object.entries(sectionPlayers)) {
+    if (section === activeSection || !player.playing) continue;
+    player.pause();
+    const status = $(player.pre + "-status");
+    if (status) status.textContent =
+      "Preview paused (" + reason + ") — your place is kept; " +
+      "press Play to resume.";
+  }
+}
 function goto(section) {
   document.querySelectorAll("#nav-items button").forEach((b) =>
     b.classList.toggle("active", b.dataset.section === section));
@@ -192,6 +228,13 @@ function goto(section) {
   // The hero loop is motion nobody is watching off Home: pause the
   // video there (the particle canvas checks the same condition).
   if (typeof syncHeroVideo === "function") syncHeroVideo();
+  // Same for the preview players, with higher stakes: leaving
+  // Relight while it played kept stepping frames and firing a
+  // live-relight engine render per frame indefinitely (Loop is
+  // on by default), competing with whatever the user went to do;
+  // a Generate video kept its audio playing in a section where
+  // Space no longer targets it. Pause, keep the place, say so.
+  pauseOffscreenPlayers(section, "you left this section");
 }
 document.querySelectorAll("#nav-items button").forEach((b) =>
   b.addEventListener("click", () => goto(b.dataset.section)));
@@ -415,9 +458,25 @@ function applySettings(s, forceKeys) {
   restoreSelect("rel-container", s.relight_video_container, "mp4");
   restoreSelect("rel-codec", s.relight_video_codec, "h264");
   $("rel-crf").value = s.relight_video_crf ?? 18;
-  if (typeof renderOutputModule === "function") renderOutputModule();
+  // Format Options + Relight EXR companion persist like the rest
+  // of the Output Module. Only force-written on first apply /
+  // import / a patch that set them, so an unrelated save does not
+  // clobber a half-typed Format Options field.
+  if (force("output_options") &&
+      typeof restoreFormatOptions === "function") {
+    const oo = s.output_options || {};
+    restoreFormatOptions("gen", oo.gen);
+    restoreFormatOptions("rel", oo.rel);
+  }
+  if (force("also_exr")) $("rel-also-exr").checked = s.also_exr === true;
   if (typeof renderRelightOutputModule === "function")
     renderRelightOutputModule();
+  // Restoring a saved Video mode over a still input already in
+  // the field must re-force sequence/EXR, not leave Video armed.
+  if (typeof enforceFormatForInput === "function")
+    enforceFormatForInput();
+  else if (typeof renderOutputModule === "function")
+    renderOutputModule();
   showHeroMedia(s.hero_media);
 }
 
@@ -606,6 +665,10 @@ async function renderThumbs(el, previews, onPick) {
   for (const p of previews || []) {
     const btn = document.createElement("button");
     btn.className = "thumb";
+    if (p.preset || p.id) btn.dataset.presetId = p.preset || p.id;
+    if (btn.dataset.presetId &&
+        btn.dataset.presetId === relightActivePresetId)
+      btn.classList.add("active-preset");
     const img = document.createElement("img");
     img.src = await fileUrl(p.path);
     if (seq !== el._thumbSeq) return;
@@ -655,7 +718,12 @@ function renderPresets() {
           ((r && r.error) || "engine returned no preset list");
         return;
       }
-      state.custom_presets = r.custom_presets; renderPresets();
+      state.custom_presets = r.custom_presets;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      renderPresets();
       $("preset-status").textContent =
         `Duplicated “${presetName}” as “${r.saved}” — ` +
         "the original is untouched.";
@@ -687,10 +755,16 @@ function renderPresets() {
           ((r && r.error) || "engine returned no preset list");
         return;
       }
-      state.custom_presets = r.custom_presets; renderPresets();
+      state.custom_presets = r.custom_presets;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      renderPresets();
       $("preset-status").textContent =
         `Deleted custom preset “${r.deleted || presetName}”.`;
     }));
+  renderLookCards(); // studio Looks column follows preset state
 }
 
 $("preset-import").addEventListener("click", () =>
@@ -712,7 +786,10 @@ $("preset-import-file").addEventListener("change", async (e) => {
     if (!r || r.error || !Array.isArray(r.custom_presets))
       throw new Error((r && r.error) ||
         "engine returned no preset list");
-    state.custom_presets = r.custom_presets; renderPresets();
+    state.custom_presets = r.custom_presets;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      renderPresets();
     $("preset-status").textContent = r.replaced
       ? `Replaced custom preset “${r.replaced}” with the ` +
         `imported “${r.saved || data.name}” — kept across updates.`
@@ -788,6 +865,10 @@ async function refreshStatus() {
   renderPresets(); renderExtensions(); renderModels(); renderDeviceHint();
   renderFfmpegStatus(state.ffmpeg);
   renderHistory(state.history);
+  // A pass-tool list that failed to load at startup (engine not
+  // ready yet) repopulates on the next successful status refresh
+  // instead of staying empty until relaunch.
+  if (typeof loadPassTools === "function") loadPassTools();
   return true;
 }
 
@@ -1062,6 +1143,9 @@ $("gen-pick").addEventListener("click", async () => {
   const picked = await window.amvfx.pickFile();
   if (picked) {
     $("gen-input").value = picked;
+    // Programmatic set fires no input/change, so a browsed still
+    // kept Video armed (typing the same path forced sequence).
+    enforceFormatForInput();
     previewChosenClip(picked);
   }
 });
@@ -1154,7 +1238,12 @@ function generateSettingsPatch() {
     collision_policy: $("gen-collision").value,
     resume: $("gen-resume").checked,
     output_mode: $("gen-output-mode").value,
-    output_options: collectOutputOptions("gen"),
+    // Persist BOTH sides (all fields, so switching format keeps
+    // the other format's options); the Relight side is lenient
+    // here so a half-typed Relight field cannot block a Generate
+    // settings save -- it is named when Relight itself saves.
+    output_options: { gen: collectOutputOptions("gen", true),
+                      rel: collectOutputOptions("rel", true, true) },
     exr_companion: $("gen-exr-companion").checked,
     image_format: $("gen-imgfmt").value,
     video_container: $("gen-container").value,
@@ -1190,7 +1279,14 @@ function generateSettingsPatch() {
         "that change was not saved.";
       return;
     }
-    saveSettings(generateSettingsPatch()).catch((e) => {
+    let patch;
+    try { patch = generateSettingsPatch(); }
+    catch (e) {
+      $("gen-settings-note").textContent = e.message +
+        " That change was not saved.";
+      return;
+    }
+    saveSettings(patch).catch((e) => {
       $("gen-settings-note").textContent =
         "Could not save Generate settings: " + e.message;
     });
@@ -1263,6 +1359,15 @@ $("gen-run").addEventListener("click", async () => {
       "Error: pick an image or video first (Browse… or drop a file).";
     return;
   }
+  // Format Options ride the Generate payload (they used to be
+  // collected only for the settings patch, so the render ignored
+  // them); an invalid relevant field is named here, not by a
+  // backend failure after the models load.
+  try { collectOutputOptions("gen"); }
+  catch (e) {
+    $("gen-status").textContent = "Error: " + e.message;
+    return;
+  }
   $("gen-run").disabled = true;
   genResultInput = null;
   $("gen-previews").innerHTML = ""; // old job's thumbs are not this run's
@@ -1287,6 +1392,7 @@ $("gen-run").addEventListener("click", async () => {
       settings_in_output_name:
         $("gen-settings-in-output-name").checked,
       output_mode: $("gen-output-mode").value,
+      output_options: collectOutputOptions("gen"),
       exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
       video_container: $("gen-container").value,
@@ -1395,9 +1501,13 @@ async function loadPresetPreviews() {
       return;
     }
     if (r.error) { $("rel-status").textContent = "Error: " + r.error; return; }
-    $("rel-status").textContent = "Click a preset — that's your clip.";
+    $("rel-status").textContent =
+      "Click a look to apply it to the sliders + live preview " +
+      "(Render exports it). That's your clip.";
     await renderThumbs($("rel-previews"), r.preset_previews,
-      (p) => renderRelight(p.preset));
+      (p) => applyLookPreset(p.preset));
+    setLooksStatus("Previews rendered on your clip — click a " +
+      "look to apply it live.");
   } finally { setRelJobBusy(false); }
 }
 $("rel-previews-btn").addEventListener("click", loadPresetPreviews);
@@ -1441,7 +1551,18 @@ function sliderSettings() {
         color: $("rel-mid-color").value } };
     }
   }
-  return extraRelightSettings(settings);
+  extraRelightSettings(settings);
+  // Studio rig: full lights[] (canonical + user-added) and the
+  // overlay stack. Extra (non-light) tools stay dirty-only above,
+  // so untouched defaults still never override a preset; the
+  // named key/fill/rim/back dicts mirror lights[] for older
+  // readers, and the backend merges them over the list.
+  settings.lights = relightSettingsLights(settings);
+  for (const light of settings.lights)
+    if (["key", "fill", "rim", "back"].includes(light.name))
+      settings[light.name] = { ...light };
+  settings.overlays = relightOverlays.map((o) => ({ ...o }));
+  return settings;
 }
 // Relight output module: same exclusive sequence/video rule and
 // container->codec matrix as Generate (OM_CODECS above).
@@ -1454,37 +1575,58 @@ const FORMAT_OPTION_FIELDS = [
   ["channels", "Channels", "select", [["rgb","RGB"],["alpha","Alpha"],["rgb_alpha","RGB + Alpha"]]],
   ["depth", "Depth", "select", [[8,"8-bit"],["16","16-bit"]]],
   ["premultiplied", "Color", "select", [["true","Premultiplied (Matted)"],["false","Straight (Unmatted)"]]],
-  ["resize_width", "Resize width (0 = source)", "number", 0],
-  ["resize_height", "Resize height (0 = source)", "number", 0],
-  ["resize_percent", "Resize % (0 = off)", "number", 0],
+  ["resize_width", "Resize width (0 = source)", "number", 0, [0, 16384, 1]],
+  ["resize_height", "Resize height (0 = source)", "number", 0, [0, 16384, 1]],
+  ["resize_percent", "Resize % (0 = off)", "number", 0, [0, 400, "any"]],
   ["lock_aspect", "Lock aspect ratio", "check", true],
-  ["crop_top", "Crop top", "number", 0],
-  ["crop_bottom", "Crop bottom", "number", 0],
-  ["crop_left", "Crop left", "number", 0],
-  ["crop_right", "Crop right", "number", 0],
-  ["jpeg_quality", "JPEG quality", "number", 95],
-  ["png_compression", "PNG compression 0-9", "number", 3],
+  ["crop_top", "Crop top", "number", 0, [0, 16384, 1]],
+  ["crop_bottom", "Crop bottom", "number", 0, [0, 16384, 1]],
+  ["crop_left", "Crop left", "number", 0, [0, 16384, 1]],
+  ["crop_right", "Crop right", "number", 0, [0, 16384, 1]],
+  ["jpeg_quality", "JPEG quality", "number", 95, [1, 100, 1]],
+  ["png_compression", "PNG compression 0-9", "number", 3, [0, 9, 1]],
   ["rate_control", "Bitrate encoding", "select", [["crf","CRF quality"],["vbr","VBR, 1 pass"],["cbr","CBR"]]],
-  ["bitrate_mbps", "Target bitrate (Mbps)", "number", 15],
-  ["max_bitrate_mbps", "Max bitrate Mbps (VBR, 0 = none)", "number", 0],
-  ["keyframe_distance", "Key frame distance (0 = auto)", "number", 0],
+  ["bitrate_mbps", "Target bitrate (Mbps)", "number", 15, [0.1, 1000, "any"]],
+  ["max_bitrate_mbps", "Max bitrate Mbps (VBR, 0 = none)", "number", 0, [0, 1000, "any"]],
+  ["keyframe_distance", "Key frame distance (0 = auto)", "number", 0, [0, 100000, 1]],
   ["codec_profile", "Codec profile (blank = auto)", "text", ""],
   ["codec_level", "Codec level (blank = auto)", "text", ""],
   ["hardware_encoding", "Performance / encoding", "select",
     [["software","Software Encoding"],["auto","Hardware Encoding (auto)"],
      ["nvenc","NVIDIA NVENC"],["qsv","Intel Quick Sync"],
      ["videotoolbox","Apple VideoToolbox"],["vaapi","VAAPI"],["amf","AMD AMF"]]],
-  ["prores_profile", "ProRes profile 0-5", "number", 3],
-  ["starting_frame", "Starting frame #", "number", 0],
+  ["prores_profile", "ProRes profile 0-5", "number", 3, [0, 5, 1]],
+  ["starting_frame", "Starting frame #", "number", 0, [0, 1000000, 1]],
   ["skip_existing", "Skip existing frames", "check", false],
   ["exr_depth", "EXR depth", "select", [["half","16-bit half float"],["float","32-bit float"]]],
   ["exr_compression", "EXR compression", "select",
     [["zip","ZIP"],["none","None"],["rle","RLE"],["piz","PIZ"]]],
 ];
+// Which fields the selected format actually honours (mirrors
+// output_module.validate_options + the writers): sending a stale
+// invalid video field with a sequence render used to fail the
+// whole job over a control that could not affect it.
+const FORMAT_OPTION_RELEVANCE = {
+  sequence: ["channels", "depth", "premultiplied", "resize_width",
+    "resize_height", "resize_percent", "lock_aspect", "crop_top",
+    "crop_bottom", "crop_left", "crop_right", "jpeg_quality",
+    "png_compression", "starting_frame", "skip_existing"],
+  video: ["channels", "premultiplied", "resize_width",
+    "resize_height", "resize_percent", "lock_aspect", "crop_top",
+    "crop_bottom", "crop_left", "crop_right", "rate_control",
+    "bitrate_mbps", "max_bitrate_mbps", "keyframe_distance",
+    "codec_profile", "codec_level", "hardware_encoding",
+    "prores_profile"],
+  exr: ["channels", "premultiplied", "resize_width",
+    "resize_height", "resize_percent", "lock_aspect", "crop_top",
+    "crop_bottom", "crop_left", "crop_right", "starting_frame",
+    "skip_existing", "exr_depth", "exr_compression"],
+};
 function buildFormatOptions(prefix) {
   const host = $(prefix + "-format-options");
   if (!host || host.children.length) return;
-  host.innerHTML = FORMAT_OPTION_FIELDS.map(([key, label, kind, def]) => {
+  host.innerHTML = FORMAT_OPTION_FIELDS.map(
+    ([key, label, kind, def, range]) => {
     const id = `${prefix}-fo-${key}`;
     if (kind === "select")
       return `<label>${label} <select id="${id}">` +
@@ -1493,46 +1635,151 @@ function buildFormatOptions(prefix) {
     if (kind === "check")
       return `<label class="check"><input type="checkbox" id="${id}"` +
         (def ? " checked" : "") + `> ${label}</label>`;
-    return `<label>${label} <input type="${kind}" id="${id}" value="${def}"></label>`;
+    const bounds = range
+      ? ` min="${range[0]}" max="${range[1]}" step="${range[2]}"` : "";
+    return `<label>${label} <input type="${kind}" id="${id}"` +
+      ` value="${def}"${bounds}></label>`;
   }).join("");
+  // Persist on change (like the rest of the Output Module), so
+  // closing the app keeps Format Options; an invalid field is
+  // named and that change is not saved.
+  host.querySelectorAll("input, select").forEach((el) =>
+    el.addEventListener("change", () => saveFormatOptions(prefix)));
 }
-function collectOutputOptions(prefix) {
+function saveFormatOptions(prefix) {
+  let patch;
+  try {
+    patch = prefix === "gen" ? generateSettingsPatch()
+      : relightSettingsPatch();
+  } catch (e) {
+    $(prefix === "gen" ? "gen-settings-note" : "rel-status")
+      .textContent = e.message + " That change was not saved.";
+    return;
+  }
+  saveSettings(patch).catch((e) => {
+    $(prefix === "gen" ? "gen-settings-note" : "rel-status")
+      .textContent = "Could not save Format Options: " + e.message;
+  });
+  if (prefix === "gen" &&
+      typeof scheduleGenerateReprobe === "function")
+    scheduleGenerateReprobe();
+}
+function relightSettingsPatch() {
+  return {
+    relight_output_mode: $("rel-output-mode").value,
+    relight_image_format: $("rel-imgfmt").value,
+    relight_video_container: $("rel-container").value,
+    relight_video_codec: $("rel-codec").value,
+    relight_video_crf: Number($("rel-crf").value),
+    output_options: { gen: collectOutputOptions("gen", true, true),
+                      rel: collectOutputOptions("rel", true) },
+    also_exr: $("rel-also-exr").checked };
+}
+function restoreFormatOptions(prefix, saved) {
   buildFormatOptions(prefix);
-  const out = {};
+  if (!saved || typeof saved !== "object") return;
   for (const [key, , kind] of FORMAT_OPTION_FIELDS) {
+    if (!(key in saved)) continue;
     const el = $(`${prefix}-fo-${key}`);
     if (!el) continue;
-    if (kind === "check") out[key] = el.checked;
-    else if (key === "depth" || key.endsWith("_width") ||
-             key.endsWith("_height") || key.startsWith("crop_") ||
-             ["jpeg_quality","png_compression","keyframe_distance",
-              "prores_profile","starting_frame"].includes(key))
-      out[key] = Number(el.value) || 0;
-    else if (["resize_percent","bitrate_mbps","max_bitrate_mbps"]
-             .includes(key)) out[key] = Number(el.value) || 0;
-    else if (key === "premultiplied") out[key] = el.value === "true";
-    else out[key] = el.value;
+    if (kind === "check") el.checked = saved[key] === true;
+    else if (key === "premultiplied")
+      el.value = saved[key] === false ? "false" : "true";
+    else el.value = saved[key];
+    if (kind === "select" && !el.value && el.options.length)
+      el.selectedIndex = 0;
+  }
+}
+// collectOutputOptions(prefix): fields relevant to the selected
+// format, for the render payload. (prefix, true): every field,
+// for persistence. (prefix, true, true): every field but invalid
+// ones fall back to their default instead of throwing (the other
+// side's half-typed field must not block this side's save).
+// A cleared number field is its default, never Number("") === 0
+// (clearing JPEG quality used to send 0 and fail the render).
+function collectOutputOptions(prefix, all, lenient) {
+  buildFormatOptions(prefix);
+  const modeEl = $(prefix + "-output-mode");
+  const mode = modeEl ? modeEl.value : "sequence";
+  const companion = prefix === "gen"
+    ? ($("gen-exr-companion") && $("gen-exr-companion").checked)
+    : ($("rel-also-exr") && $("rel-also-exr").checked);
+  const relevant = new Set(FORMAT_OPTION_RELEVANCE[mode] ||
+    FORMAT_OPTION_RELEVANCE.sequence);
+  if (companion && mode !== "exr") {
+    relevant.add("exr_depth"); relevant.add("exr_compression");
+    relevant.add("starting_frame"); relevant.add("skip_existing");
+  }
+  const out = {};
+  for (const [key, label, kind, def, range] of FORMAT_OPTION_FIELDS) {
+    if (!all && !relevant.has(key)) continue;
+    const el = $(`${prefix}-fo-${key}`);
+    if (!el) continue;
+    const invalid = (want) => {
+      if (lenient) { out[key] = def; return; }
+      throw new Error(`Format Options: ${label} must be ${want} ` +
+        `(default ${def === "" ? "blank" : def}) — fix it first.`);
+    };
+    if (kind === "check") { out[key] = el.checked; continue; }
+    if (key === "premultiplied") {
+      out[key] = el.value === "true"; continue;
+    }
+    if (kind === "select") {
+      out[key] = key === "depth" ? Number(el.value) : el.value;
+      continue;
+    }
+    if (kind === "text") {
+      const v = el.value.trim();
+      if (/[\s;|&$`]/.test(v)) { invalid("a simple token"); continue; }
+      out[key] = v; continue;
+    }
+    const raw = el.value.trim();
+    if (raw === "") { out[key] = def; continue; }
+    const num = Number(raw);
+    const whole = range && range[2] === 1;
+    if (!Number.isFinite(num) || (whole && !Number.isInteger(num)) ||
+        (range && (num < range[0] || num > range[1]))) {
+      invalid(range
+        ? `${whole ? "a whole number" : "a number"} ` +
+          `${range[0]}-${range[1]}`
+        : "a number");
+      continue;
+    }
+    out[key] = num;
   }
   return out;
 }
 buildFormatOptions("gen"); buildFormatOptions("rel");
 $("gen-input").addEventListener("input", enforceFormatForInput);
 $("gen-input").addEventListener("change", enforceFormatForInput);
+$("gen-output-mode").addEventListener("change", enforceFormatForInput);
 enforceFormatForInput();
-// Still/image-model input forces PNG sequence (John's rule): a
-// still has no movie to encode, and image models generate
-// frame by frame.
+// Still/image-model input cannot encode a movie (John's rule):
+// Video is disabled and a Video selection flips to an image
+// sequence. EXR stays available -- the backend resolves a still
+// to sequence OR multi-layer EXR (output_module.resolve), so the
+// hint must not claim PNG is forced when EXR is selected.
 function enforceFormatForInput() {
   const input = ($("gen-input") ? $("gen-input").value : "").trim();
   const isVideo = /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(input);
   const mode = $("gen-output-mode");
+  if (!mode) return;
   const videoOpt = [...mode.options].find((o) => o.value === "video");
   if (videoOpt) videoOpt.disabled = !!input && !isVideo;
-  if (input && !isVideo && mode.value === "video") mode.value = "sequence";
-  $("gen-format-force").textContent = input && !isVideo
-    ? "Still image / image-model input: Format forced to PNG " +
-      "Sequence (frame-by-frame; there is no movie to encode)."
-    : "";
+  let flipped = false;
+  if (input && !isVideo && mode.value === "video") {
+    mode.value = "sequence"; flipped = true;
+  }
+  $("gen-format-force").textContent = !(input && !isVideo) ? ""
+    : mode.value === "exr"
+      ? "Still image / image-model input: Video is unavailable; " +
+        "OpenEXR Sequence selected (frame-by-frame, all passes " +
+        "in one file)."
+      : "Still image / image-model input: " +
+        (flipped ? "Format forced to Image Sequence"
+                 : "Image Sequence selected") +
+        " (frame-by-frame; there is no movie to encode). " +
+        "OpenEXR Sequence is also available.";
   if (typeof renderOutputModule === "function") renderOutputModule();
 }
 function renderRelightOutputModule() {
@@ -1565,7 +1812,7 @@ renderRelightOutputModule();
 // app keeps sequence/video + container/codec/CRF choices. An empty
 // CRF is not saved (Number("") is 0 = silently lossless).
 ["rel-output-mode", "rel-imgfmt", "rel-container", "rel-codec",
- "rel-crf"].forEach((id) =>
+ "rel-crf", "rel-also-exr"].forEach((id) =>
   $(id).addEventListener("change", () => {
     const crf = $("rel-crf").value;
     if (!isWholeCrf(crf)) {
@@ -1574,12 +1821,14 @@ renderRelightOutputModule();
         "that change was not saved.";
       return;
     }
-    saveSettings({
-      relight_output_mode: $("rel-output-mode").value,
-      relight_image_format: $("rel-imgfmt").value,
-      relight_video_container: $("rel-container").value,
-      relight_video_codec: $("rel-codec").value,
-      relight_video_crf: Number(crf) }).catch((e) => {
+    let patch;
+    try { patch = relightSettingsPatch(); }
+    catch (e) {
+      $("rel-status").textContent = e.message +
+        " That change was not saved.";
+      return;
+    }
+    saveSettings(patch).catch((e) => {
       $("rel-status").textContent =
         "Could not save Relight output settings: " + e.message;
     });
@@ -1589,9 +1838,31 @@ renderRelightOutputModule();
 // preset appears not to have applied.
 function applyPresetToSliders(presetId) {
   const found = (state.presets || []).find((p) => p.id === presetId);
-  if (!found || !found.settings) return false;
-  const st = found.settings;
-  const key = (st.lights || []).find((l) => l.name === "key") || {};
+  // Custom presets ship their settings in status too
+  // (custom_preset_settings); without them a custom click moved
+  // no slider and the next touch snapped back to the old look.
+  let st = found && found.settings;
+  let label = found && found.label;
+  if (!st) {
+    const customs = state.custom_preset_settings || {};
+    const name = Object.keys(customs).find(
+      (n) => n.toLowerCase() === String(presetId).toLowerCase());
+    if (name) { st = customs[name]; label = name; }
+  }
+  if (!st || typeof st !== "object") return false;
+  return applySettingsToSliders(st, label, presetId);
+}
+function applySettingsToSliders(st, label, presetId) {
+  if (!st || typeof st !== "object") return false;
+  // Lights arrive as a list (built-ins / normalised customs) or
+  // as named dicts (raw sliderSettings saves / imports).
+  const lights = {};
+  if (Array.isArray(st.lights))
+    for (const l of st.lights) if (l && l.name) lights[l.name] = l;
+  for (const name of ["key", "fill", "rim", "back"])
+    if (st[name] && typeof st[name] === "object")
+      lights[name] = { ...(lights[name] || {}), ...st[name] };
+  const key = lights.key || {};
   const set = (id, v) => { if (v !== undefined && $(id)) $(id).value = v; };
   set("rel-az", key.azimuth); set("rel-el", key.elevation);
   set("rel-int", key.intensity); set("rel-color", key.color);
@@ -1601,15 +1872,68 @@ function applyPresetToSliders(presetId) {
   set("rel-gobo-strength", st.gobo_strength);
   set("rel-gobo-angle", st.gobo_angle); set("rel-gobo-scale", st.gobo_scale);
   set("rel-gobo-softness", st.gobo_softness);
+  set("rel-gobo-image", st.gobo_image || "");
   set("rel-rays", st.god_rays_strength);
   set("rel-rays-falloff", st.god_rays_falloff);
   set("rel-shadow-tint", st.shadow_tint);
   set("rel-shadow-tint-strength", st.shadow_tint_strength);
+  $("rel-alpha-bypass").checked = st.alpha_bypass === true ||
+    st.composite_alpha === false;
+  // Animation controls: a preset without animation turns it off,
+  // so Render does not silently keep the previous look's move.
+  const anim = (st.animation && typeof st.animation === "object")
+    ? st.animation : {};
+  const animKey = (frame) => (frame && frame.key) || {};
+  $("rel-anim").checked = !!(anim.end && anim.end.key);
+  set("rel-easing", anim.easing); set("rel-anim-loop", anim.loop);
+  set("rel-end-az", animKey(anim.end).azimuth);
+  set("rel-end-el", animKey(anim.end).elevation);
+  set("rel-end-int", animKey(anim.end).intensity);
+  set("rel-end-color", animKey(anim.end).color);
+  $("rel-mid").checked = !!(anim.mid && anim.mid.key);
+  set("rel-mid-at", anim.mid_at);
+  set("rel-mid-az", animKey(anim.mid).azimuth);
+  set("rel-mid-el", animKey(anim.mid).elevation);
+  set("rel-mid-int", animKey(anim.mid).intensity);
+  set("rel-mid-color", animKey(anim.mid).color);
+  // Extra tools (fill/rim/back/ambient/fog/rim strength/post...):
+  // set every control the preset specifies and mark it dirty, so
+  // a following manual Render/Save sends the preset's values --
+  // untouched defaults must never override the preset, and the
+  // back light only enables when the preset enables it.
+  if (typeof buildRelightExtraTools === "function")
+    buildRelightExtraTools();
+  relightFillEnabled = !lights.fill || lights.fill.enabled !== false;
+  relightRimEnabled = !lights.rim || lights.rim.enabled !== false;
+  relightBackEnabled = !!(lights.back && lights.back.enabled === true);
+  for (const t of RELIGHT_EXTRA_TOOLS) {
+    let v;
+    const nested = /^(fill|rim|back)_(intensity|color)$/.exec(t.key);
+    if (nested) v = (lights[nested[1]] || {})[nested[2]];
+    else if (t.key.startsWith("key_"))
+      v = key[t.key.slice(4)];
+    else v = st[t.key];
+    if (v === undefined) continue;
+    const el = $("rel-x-" + t.key);
+    if (!el) continue;
+    el.value = v;
+    relightExtraDirty.add(t.key);
+    syncExtraToolValue(t.key);
+  }
   if (typeof syncLightHandle === "function") syncLightHandle();
+  // Every readout follows the sliders the preset just moved.
+  RELIGHT_SLIDERS.forEach((id) => syncSliderValue(id));
+  relightActivePresetId = String(presetId);
+  seedRelightLightsFromSettings(st, lights);
+  relightOverlays = Array.isArray(st.overlays)
+    ? st.overlays.map((o) => ({ ...o })) : [];
+  relightSelectedOverlay =
+    (relightOverlays[0] && relightOverlays[0].id) || "";
+  renderLightList(); renderOverlayList(); syncLightHandle();
   document.querySelectorAll("#rel-previews button").forEach((b) =>
     b.classList.toggle("active-preset",
-      b.textContent.toLowerCase().includes(
-        (found.label || "").toLowerCase())));
+      b.dataset.presetId === relightActivePresetId));
+  refreshDirtyBadges();
   return true;
 }
 async function renderRelight(preset) {
@@ -1642,6 +1966,11 @@ async function renderRelight(preset) {
     $("rel-status").textContent =
       `Render cancelled — existing preset “${existingPreset}” ` +
       "kept. Clear the custom name to render without saving.";
+    return;
+  }
+  try { collectOutputOptions("rel"); }
+  catch (e) {
+    $("rel-status").textContent = "Error: " + e.message;
     return;
   }
   setRelJobBusy(true);
@@ -1710,14 +2039,20 @@ $("rel-plate-btn").addEventListener("click", async () => {
   if (!job) { $("rel-status").textContent =
     "Error: pick a generated job folder first — the plate is " +
     "built from its passes."; return; }
-  $("rel-status").textContent = "Exporting character plate…";
-  const r = await api("POST", "/api/character-plate",
-    { job_dir: job,
-      premultiplied: $("rel-plate-premult").checked })
-    .catch((e) => ({ error: e.message }));
-  $("rel-status").textContent = r.error ? "Error: " + r.error
-    : `Character plate: ${r.frames} frame(s) in ${r.out_dir} ` +
-      `(passes: ${r.passes.join(", ")}) — load it in Stage & Looks.`;
+  const btn = $("rel-plate-btn");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $("rel-status").textContent =
+    `Exporting character plate from ${job}…`;
+  try {
+    const r = await api("POST", "/api/character-plate",
+      { job_dir: job,
+        premultiplied: $("rel-plate-premult").checked })
+      .catch((e) => ({ error: e.message }));
+    $("rel-status").textContent = r.error ? "Error: " + r.error
+      : `Character plate: ${r.frames} frame(s) in ${r.out_dir} ` +
+        `(passes: ${r.passes.join(", ")}) — load it in Stage & Looks.`;
+  } finally { btn.disabled = false; }
 });
 // Save preset used to run a full relight render: it demanded a job
 // folder and a valid CRF, overwrote the job's relit output, and if
@@ -1746,7 +2081,11 @@ $("rel-save-custom").addEventListener("click", async () => {
         ((r && r.error) || "engine returned no preset list");
       return;
     }
-    state.custom_presets = r.custom_presets; renderPresets();
+    state.custom_presets = r.custom_presets;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
+      renderPresets();
+      renderLookCards(true);
     $("rel-status").textContent =
       (r.replaced
         ? `Replaced custom preset “${r.replaced}”`
@@ -2156,6 +2495,8 @@ $("set-import-file").addEventListener("change", async (e) => {
     state.settings = r.settings;
     if (Array.isArray(r.custom_presets)) {
       state.custom_presets = r.custom_presets;
+      if (r.custom_preset_settings)
+        state.custom_preset_settings = r.custom_preset_settings;
       renderPresets();
     }
     applySettings(state.settings, null); // import replaces everything
@@ -2738,19 +3079,33 @@ async function liveRelight() {
   if (relightQueued) { relightQueued = false; liveRelight(); }
 }
 const relPlayer = new Player("rel", () => liveRelight());
+sectionPlayers = { generate: genPlayer, relight: relPlayer };
+// Page Visibility (MDN): a hidden/minimised window is not being
+// watched, so preview playback pauses there too — the hero video
+// already did, but the players kept rendering live-relight frames
+// through the engine (throttled timers, still one render a second)
+// and playing audio. No auto-resume on return: the note in the
+// section status says where it stopped and Play resumes in place.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden)
+    pauseOffscreenPlayers(null, "the AMVFX window was hidden");
+});
 // Relight slider value readouts: the sliders alone hid the exact
 // azimuth/elevation/intensity being rendered, so matching a look
 // across sessions meant guessing. Each range gets a numeric output
 // (degrees where the control is an angle), kept in sync on load and
 // on every input, including drag-the-light (it dispatches "input").
 const RELIGHT_SLIDERS = ["rel-az", "rel-el", "rel-int", "rel-cel",
-  "rel-spec", "rel-shadow", "rel-glow", "rel-end-az", "rel-end-el",
+  "rel-spec", "rel-shadow", "rel-glow", "rel-gobo-strength",
+  "rel-gobo-angle", "rel-gobo-scale", "rel-gobo-softness",
+  "rel-rays", "rel-rays-falloff", "rel-shadow-tint-strength",
+  "rel-end-az", "rel-end-el",
   "rel-end-int", "rel-mid-at", "rel-mid-az", "rel-mid-el",
   "rel-mid-int"];
 function syncSliderValue(id) {
   const input = $(id), out = $(id + "-value");
   if (!input || !out) return;
-  const deg = /-(az|el)$/.test(id);
+  const deg = /-(az|el|angle)$/.test(id);
   out.textContent = deg ? Math.round(Number(input.value)) + "\u00b0"
     : String(Number(input.value));
 }
@@ -2760,14 +3115,27 @@ RELIGHT_SLIDERS.forEach((id) => {
 });
 
 let liveTimer = null;
+// Gobo / god-rays / shadow-tint feed sliderSettings but were not
+// live-wired: dragging them changed nothing until another slider
+// moved, and their readouts never synced.
 ["rel-az", "rel-el", "rel-int", "rel-color", "rel-cel", "rel-spec",
- "rel-shadow", "rel-glow", "rel-style", "rel-anim", "rel-end-az",
+ "rel-shadow", "rel-glow", "rel-style", "rel-gobo",
+ "rel-gobo-strength", "rel-gobo-angle", "rel-gobo-scale",
+ "rel-gobo-softness", "rel-gobo-image", "rel-rays",
+ "rel-rays-falloff", "rel-shadow-tint", "rel-shadow-tint-strength",
+ "rel-anim", "rel-end-az",
  "rel-end-el", "rel-end-int", "rel-end-color", "rel-easing", "rel-anim-loop",
  "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el", "rel-mid-int",
- "rel-mid-color"].forEach((id) =>
-  $(id).addEventListener("input", () => {
+ "rel-mid-color"].forEach((id) => {
+  const queue = () => {
     clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 20);
-  }));
+  };
+  $(id).addEventListener("input", queue);
+  // Selects/colour/text commit on change in some engines.
+  if (["rel-gobo", "rel-gobo-image", "rel-shadow-tint",
+       "rel-style"].includes(id))
+    $(id).addEventListener("change", queue);
+});
 
 // Drag-the-light: a sun handle over the relight preview. Horizontal
 // position = key azimuth (0-360), vertical = elevation (-60..90, top
@@ -2784,13 +3152,29 @@ function syncLightHandle() {
     " — drag to move it";
   lightHandle.setAttribute("aria-valuetext",
     `azimuth ${Math.round(az)} degrees, elevation ${Math.round(el)} degrees`);
+  lightHandle.classList.toggle("selected-light-handle",
+    relightSelectedLight === "key");
+  renderLightHandles(); // per-light handles for the rest of the rig
 }
-function setLightFromPointer(e) {
+function setLightFromPointer(e, lightName) {
   const stage = $("rel-stage").getBoundingClientRect();
   const fx = Math.min(1, Math.max(0, (e.clientX - stage.left) / stage.width));
   const fy = Math.min(1, Math.max(0, (e.clientY - stage.top) / stage.height));
-  $("rel-az").value = Math.round(fx * 360);
-  $("rel-el").value = Math.round(90 - fy * 150);
+  const az = Math.round(fx * 360), el = Math.round(90 - fy * 150);
+  if (lightName && lightName !== "key") {
+    const light = ensureRelightLights()
+      .find((l) => l.name === lightName);
+    if (!light) return;
+    relightSelectedLight = lightName;
+    light.azimuth = az; light.elevation = el;
+    syncLightHandle(); syncLightEditor(); renderLightList();
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(liveRelight, 20);
+    return;
+  }
+  relightSelectedLight = "key";
+  $("rel-az").value = az;
+  $("rel-el").value = el;
   syncLightHandle();
   // Both sliders changed: dispatching only azimuth left the
   // elevation readout (and any elevation listener) showing the
@@ -2800,6 +3184,7 @@ function setLightFromPointer(e) {
 }
 lightHandle.addEventListener("pointerdown", (e) => {
   e.preventDefault();
+  relightSelectedLight = "key"; renderLightList();
   lightHandle.setPointerCapture(e.pointerId);
   relLightDragging = true;
   lightHandle.classList.add("dragging");
@@ -2834,94 +3219,1956 @@ lightHandle.addEventListener("keydown", (e) => {
 syncLightHandle();
 
 
-// MBL-style relight layout: move existing nodes (ids/listeners
-// preserved) into looks | preview | tools + bottom chain.
+// Relight Studio layout (v0.253.0): fixed-height studio --
+// Looks (240) | centre preview (flex) | tabbed Tools (340), each
+// column scrolling internally, AE-style timeline along the
+// bottom. Existing nodes move (ids/listeners preserved); the
+// old bottom tool chain becomes tabs at the TOP of Tools:
+// Lights/Colour/Effects/Matte/Lens/Post/Export.
 const RELIGHT_STAGES = [
-  ["subject", "Subject", ["rel-alpha-bypass", "rel-plate-btn"]],
-  ["light", "Light", ["rel-az", "rel-el", "rel-int", "rel-color",
+  ["lights", "Lights", ["rel-az", "rel-el", "rel-int", "rel-color",
     "rel-gobo", "rel-gobo-strength", "rel-gobo-angle",
     "rel-gobo-scale", "rel-gobo-softness", "rel-gobo-image",
-    "rel-rays", "rel-rays-falloff"]],
-  ["matte", "Matte", ["rel-cel", "rel-spec", "rel-shadow",
-    "rel-shadow-tint", "rel-shadow-tint-strength"]],
+    "rel-rays", "rel-rays-falloff", "rel-anim", "rel-end-az",
+    "rel-end-el", "rel-end-int", "rel-end-color", "rel-easing",
+    "rel-anim-loop", "rel-mid", "rel-mid-at", "rel-mid-az",
+    "rel-mid-el", "rel-mid-int", "rel-mid-color"]],
+  ["colour", "Colour", ["rel-shadow-tint",
+    "rel-shadow-tint-strength"]],
+  ["effects", "Effects", []],
+  ["matte", "Matte", ["rel-alpha-bypass", "rel-plate-btn",
+    "rel-plate-premult", "rel-cel", "rel-spec", "rel-shadow"]],
   ["lens", "Lens", ["rel-glow"]],
-  ["camera", "Camera", ["rel-anim", "rel-end-az", "rel-end-el",
-    "rel-end-int", "rel-end-color", "rel-easing", "rel-anim-loop",
-    "rel-mid", "rel-mid-at", "rel-mid-az", "rel-mid-el",
-    "rel-mid-int", "rel-mid-color"]],
-  ["post", "Post", ["rel-style", "rel-output-mode", "rel-imgfmt",
-    "rel-container", "rel-codec", "rel-crf", "rel-also-exr"]],
+  ["post", "Post", ["rel-style"]],
+  ["export", "Export", ["rel-output-mode", "rel-imgfmt",
+    "rel-container", "rel-codec", "rel-crf", "rel-also-exr",
+    "rel-format-details", "rel-om-hint", "rel-custom-name",
+    "rel-save-custom"]],
 ];
+// Always reachable without hunting tabs: Live + Render live in
+// the centre toolbar, Save preset in the Export tab.
+const RELIGHT_ALWAYS = ["rel-live", "rel-render", "rel-save-custom",
+  "rel-custom-name"];
+// Extra-tool tab per key (unlisted post-chain keys land in Post).
+const RELIGHT_EXTRA_STAGES = {
+  fill_intensity: "lights", fill_color: "lights",
+  rim_intensity: "lights", rim_color: "lights",
+  back_intensity: "lights", back_color: "lights",
+  key_distance: "lights", key_radius: "lights",
+  key_wrap: "lights", ambient_intensity: "lights",
+  ambient_color: "lights",
+  saturation: "colour", vibrance: "colour",
+  temperature: "colour", tint: "colour", highlights: "colour",
+  shadows_lift: "colour", whites: "colour", blacks: "colour",
+  gamma: "colour", lift: "colour", gain: "colour",
+  hue_shift: "colour", split_shadow_strength: "colour",
+  split_highlight_strength: "colour", duotone_strength: "colour",
+  sepia: "colour", bleach_bypass: "colour",
+  teal_orange: "colour", cross_process: "colour",
+  exposure: "colour",
+  fog_strength: "effects", fog_color: "effects",
+  outline_strength: "effects", light_wrap: "effects",
+  edge_glow: "effects", posterize_mix: "effects",
+  cel_softness: "matte", normal_strength: "matte",
+  diffuse_mix: "matte", roughness_scale: "matte",
+  metallic_scale: "matte", ao_strength: "matte",
+  rim_strength: "matte", rim_power: "matte",
+  depth_strength: "matte", depth_black: "matte",
+  depth_white: "matte", depth_gamma: "matte",
+  lineart_preserve: "matte",
+  glow_threshold: "lens", chromatic_aberration: "lens",
+  halation: "lens", diffusion: "lens", blur_amount: "lens",
+  depth_blur: "lens", focal_depth: "lens",
+  vignette_strength: "lens", vignette_size: "lens",
+  vignette_protect_subject: "lens", grain_amount: "lens",
+  sharpen: "post", clarity: "post", dehaze: "post",
+};
+const RELIGHT_GROUPS = {
+  lights: ["Light list", "Key light", "Fill / rim / back",
+    "Gobo & rays", "Animation"],
+  colour: ["Colour"],
+  effects: ["Effects", "Overlay layers"],
+  matte: ["Matte & passes", "Character plate"],
+  lens: ["Lens"],
+  post: ["Post"],
+  export: ["Export", "Custom preset"],
+};
+const RELIGHT_BLEND_MODES = ["normal", "multiply", "screen",
+  "overlay", "add", "subtract", "divide", "soft_light",
+  "hard_light", "color_dodge", "color_burn", "linear_dodge",
+  "darken", "lighten", "difference"];
+// Controls that need a generated pass to do their job. Badge
+// always; disable only when the loaded job is KNOWN to lack the
+// pass (manifest/timeline truth, never a guess).
+const RELIGHT_PASS_REQUIREMENTS = {
+  "rel-shadow": "depth", "rel-rays": "depth",
+  "rel-alpha-bypass": "alpha", "rel-plate-btn": "alpha",
+  "rel-spec": "specular",
+  "rel-x-depth_blur": "depth", "rel-x-focal_depth": "depth",
+  "rel-x-depth_strength": "depth", "rel-x-depth_black": "depth",
+  "rel-x-depth_white": "depth", "rel-x-depth_gamma": "depth",
+  "rel-x-fog_strength": "depth", "rel-x-outline_strength": "depth",
+  "rel-x-dehaze": "depth",
+  "rel-x-normal_strength": "normal",
+  "rel-x-diffuse_mix": "basecolor",
+  "rel-x-roughness_scale": "roughness",
+  "rel-x-metallic_scale": "metallic", "rel-x-ao_strength": "ao",
+  "rel-x-light_wrap": "alpha", "rel-x-edge_glow": "alpha",
+  "rel-x-vignette_protect_subject": "alpha",
+};
+let currentRelightStage = "lights";
+let relLightEditorTab = "position";
+
+function relightGroupFor(id, stage) {
+  if (stage === "lights") {
+    if (/^rel-(az|el|int|color)$/.test(id)) return "Key light";
+    if (/^rel-(gobo|rays)/.test(id)) return "Gobo & rays";
+    if (/^rel-(anim|end|mid|easing)/.test(id)) return "Animation";
+    return "Fill / rim / back";
+  }
+  if (stage === "matte")
+    return /plate|alpha-bypass/.test(id)
+      ? "Character plate" : "Matte & passes";
+  if (stage === "export")
+    return /custom|save/.test(id) ? "Custom preset" : "Export";
+  return (RELIGHT_GROUPS[stage] || ["Post"])[0];
+}
+function tagRelightStage(id, stage) {
+  const el = $(id);
+  if (!el) return;
+  // Filter at the individual control/label level: tagging whole
+  // .sliders blocks showed every slider in the block for any tab.
+  const target = el.closest("label") || el;
+  target.dataset.relStage = stage;
+  target.dataset.relGroup = relightGroupFor(id, stage);
+}
+function groupBody(stage, group) {
+  return document.querySelector(
+    `.rel-tool-group[data-rel-stage-panel="${stage}"]` +
+    `[data-rel-group="${group}"] .rel-group-body`);
+}
+function distributeRelightTools() {
+  // Move every tagged control into its tab/group. Runs at layout
+  // time (HTML controls) and again after the extra tools build.
+  document.querySelectorAll(
+    "#rel-tool-staging [data-rel-stage], " +
+    "#rel-extra-tools [data-rel-stage]").forEach((el) => {
+    const body = groupBody(el.dataset.relStage,
+      el.dataset.relGroup ||
+      relightGroupFor("", el.dataset.relStage));
+    if (body) body.appendChild(el);
+  });
+}
+function selectRelightStage(stage) {
+  if (!RELIGHT_STAGES.some(([id]) => id === stage)) stage = "lights";
+  currentRelightStage = stage;
+  document.querySelectorAll("#rel-tool-tabs [role='tab']")
+    .forEach((b) => {
+      const on = b.dataset.stage === stage;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
+  applyToolSearch();
+}
+function applyToolSearch() {
+  const input = $("rel-tool-search");
+  const query = input ? input.value.trim().toLowerCase() : "";
+  document.querySelectorAll(".rel-tabpanel").forEach((panel) => {
+    const stage = panel.dataset.stage;
+    if (!query) {
+      panel.hidden = stage !== currentRelightStage;
+      panel.querySelectorAll(".rel-tool-group").forEach((g) => {
+        g.hidden = false;
+        g.querySelectorAll("[data-rel-stage]").forEach((el) => {
+          el.hidden = false;
+        });
+      });
+      return;
+    }
+    // Search looks across every tab: matching controls surface
+    // wherever they live, groups without a match collapse away.
+    let panelHit = false;
+    panel.querySelectorAll(".rel-tool-group").forEach((g) => {
+      let hit = false;
+      g.querySelectorAll("[data-rel-stage]").forEach((el) => {
+        const text = (el.textContent + " " +
+          (el.querySelector("input,select,button") || el).id)
+          .toLowerCase();
+        el.hidden = !text.includes(query);
+        if (!el.hidden) hit = true;
+      });
+      const custom = g.querySelector(
+        "#rel-light-list-wrap, #rel-overlay-wrap");
+      if (custom && custom.textContent.toLowerCase()
+          .includes(query)) hit = true;
+      g.hidden = !hit;
+      if (hit) { g.open = true; panelHit = true; }
+    });
+    panel.hidden = !panelHit;
+  });
+}
+function controlIsDirty(el) {
+  if (el.id && el.id.startsWith("rel-x-"))
+    return relightExtraDirty.has(el.id.slice("rel-x-".length));
+  if (el.type === "checkbox") return el.checked !== el.defaultChecked;
+  if (el.tagName === "SELECT")
+    return [...el.options].some((o) => o.defaultSelected) &&
+      !el.options[el.selectedIndex]?.defaultSelected;
+  return el.defaultValue !== undefined &&
+    String(el.value) !== String(el.defaultValue);
+}
+function refreshDirtyBadges() {
+  document.querySelectorAll(".rel-tool-group").forEach((g) => {
+    const badge = g.querySelector(".dirty-badge");
+    if (!badge) return;
+    let count = [...g.querySelectorAll("input, select")]
+      .filter(controlIsDirty).length;
+    if (g.dataset.relGroup === "Light list")
+      count += Math.max(0, ensureRelightLights().length - 4);
+    if (g.dataset.relGroup === "Overlay layers")
+      count += relightOverlays.length;
+    badge.hidden = !count;
+    badge.textContent = count ? String(count) : "";
+    badge.title = count
+      ? `${count} changed control(s) in this group` : "";
+  });
+}
+function applyPassBadges() {
+  for (const [id, pass] of
+       Object.entries(RELIGHT_PASS_REQUIREMENTS)) {
+    const el = $(id);
+    if (!el) continue;
+    const label = el.closest("label") || el.parentElement;
+    if (!label) continue;
+    let badge = label.querySelector(
+      `.pass-badge[data-pass="${pass}"]`);
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "pass-badge pill";
+      badge.dataset.pass = pass;
+      label.appendChild(badge);
+    }
+    const known = Array.isArray(relightKnownPasses);
+    const missing = known && !relightKnownPasses.includes(pass);
+    badge.textContent = missing ? `no ${pass} pass` : pass;
+    badge.classList.toggle("warn", !!missing);
+    badge.title = missing
+      ? `This job has no ${pass} pass — regenerate with it to ` +
+        "use this control"
+      : `Needs the ${pass} pass`;
+    label.classList.toggle("pass-missing", !!missing);
+    if (missing) {
+      if (!el.disabled) el.dataset.passDisabled = "1";
+      el.disabled = true;
+    } else if (el.dataset.passDisabled) {
+      el.disabled = false;
+      delete el.dataset.passDisabled;
+    }
+  }
+}
+
+// ---- Looks column -------------------------------------------------
+function setLooksStatus(text) {
+  const el = $("rel-looks-status");
+  if (el) el.textContent = text;
+}
+function lookPresetEntries() {
+  const entries = (state.presets || []).map((p) => ({
+    id: p.id, label: p.label || p.id, custom: false,
+    settings: p.settings || {} }));
+  for (const name of state.custom_presets || [])
+    entries.push({ id: name, label: name, custom: true,
+      settings: (state.custom_preset_settings || {})[name] || {} });
+  return entries;
+}
+function lookColourChips(settings) {
+  const lights = {};
+  if (Array.isArray(settings.lights))
+    for (const l of settings.lights)
+      if (l && l.name) lights[l.name] = l;
+  for (const name of ["key", "fill", "rim", "back"])
+    if (settings[name]) lights[name] =
+      { ...(lights[name] || {}), ...settings[name] };
+  const chips = ["key", "fill", "rim", "back"]
+    .map((n) => lights[n] && lights[n].color)
+    .filter((c) => typeof c === "string" && /^#[0-9a-f]{6}$/i
+      .test(c));
+  if (typeof settings.shadow_tint === "string" &&
+      /^#[0-9a-f]{6}$/i.test(settings.shadow_tint))
+    chips.push(settings.shadow_tint);
+  return chips.length ? chips.slice(0, 5)
+    : ["#ffd9a0", "#a8c8ff", "#ffffff"];
+}
+function renderLookCards(force) {
+  const host = $("rel-previews");
+  if (!host) return;
+  if (!force && host.querySelector("img")) {
+    // Rendered preview thumbs stay; just keep the active ring true.
+    host.querySelectorAll("button").forEach((b) =>
+      b.classList.toggle("active-preset",
+        b.dataset.presetId === relightActivePresetId));
+    return;
+  }
+  const entries = lookPresetEntries();
+  host.innerHTML = "";
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "looks-empty";
+    empty.id = "rel-looks-empty";
+    empty.textContent = "No looks yet — presets load with the " +
+      "engine status; dial in a look and Save preset (Export tab).";
+    host.appendChild(empty);
+    setLooksStatus("Waiting for preset list…");
+    return;
+  }
+  for (const entry of entries) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "look-card";
+    card.dataset.presetId = entry.id;
+    if (entry.id === relightActivePresetId)
+      card.classList.add("active-preset");
+    const chips = document.createElement("span");
+    chips.className = "look-chips";
+    chips.innerHTML = lookColourChips(entry.settings).map((c) =>
+      `<span class="look-chip" style="background:${esc(c)}">` +
+      "</span>").join("");
+    const name = document.createElement("span");
+    name.className = "look-name";
+    name.textContent = entry.label;
+    const kind = document.createElement("span");
+    kind.className = "look-kind";
+    kind.textContent = entry.custom ? "Custom" : "Built-in";
+    card.append(chips, name, kind);
+    card.title = `Apply “${entry.label}” to the sliders + ` +
+      "live preview (Render exports it)";
+    card.addEventListener("click", () =>
+      applyLookPreset(entry.id));
+    host.appendChild(card);
+  }
+  if (!$("rel-job") || !$("rel-job").value.trim())
+    setLooksStatus("Pick a job folder, then click a look — it " +
+      "applies live. Previews render on your clip.");
+}
+function applyLookPreset(presetId) {
+  // Card click = sliders + live preview, never a full render.
+  if (!applyPresetToSliders(presetId)) {
+    setLooksStatus(`Look “${presetId}” has no settings to apply.`);
+    return;
+  }
+  setLooksStatus(`Applied “${presetId}” — live preview updated; ` +
+    "Render (centre toolbar) exports it.");
+  $("rel-status").textContent =
+    `Look “${presetId}” applied to sliders + live preview.`;
+  liveRelight();
+}
+
+// ---- Light rig ----------------------------------------------------
+const CANONICAL_LIGHTS = ["key", "fill", "rim", "back"];
+function defaultRelightLights() {
+  const num = (id, fallback) => {
+    const el = $(id);
+    const v = el ? Number(el.value) : NaN;
+    return Number.isFinite(v) ? v : fallback;
+  };
+  return [
+    { name: "key", enabled: true, azimuth: num("rel-az", 315),
+      elevation: num("rel-el", 35), distance: 2.2, radius: 2.5,
+      color: ($("rel-color") || {}).value || "#ffd9a0",
+      intensity: num("rel-int", 1.4), wrap: 0.35, kind: "point",
+      x: 0, y: 0, cone_angle: 45, cone_softness: 0.4 },
+    { name: "fill", enabled: true, azimuth: 45, elevation: 20,
+      distance: 2.4, radius: 3.0, color: "#a8c8ff",
+      intensity: 0.55, wrap: 0.6, kind: "point", x: 0, y: 0,
+      cone_angle: 45, cone_softness: 0.4 },
+    { name: "rim", enabled: true, azimuth: 180, elevation: 35,
+      distance: 2.0, radius: 2.2, color: "#ffffff",
+      intensity: 1.1, wrap: 0.15, kind: "rim", x: 0, y: 0,
+      cone_angle: 45, cone_softness: 0.4 },
+    { name: "back", enabled: false, azimuth: 180, elevation: 10,
+      distance: 2.6, radius: 3.0, color: "#ff88cc",
+      intensity: 0.8, wrap: 0.5, kind: "point", x: 0, y: 0,
+      cone_angle: 45, cone_softness: 0.4 },
+  ];
+}
+function normalizeLight(raw, fallback) {
+  const base = { ...(fallback || defaultRelightLights()[0]) };
+  const out = { ...base };
+  if (!raw || typeof raw !== "object") return out;
+  if (raw.name) out.name = String(raw.name);
+  if (typeof raw.enabled === "boolean") out.enabled = raw.enabled;
+  for (const key of ["azimuth", "elevation", "distance", "radius",
+                     "intensity", "wrap", "x", "y", "cone_angle",
+                     "cone_softness"]) {
+    const v = Number(raw[key]);
+    if (raw[key] !== undefined && Number.isFinite(v)) out[key] = v;
+  }
+  if (typeof raw.color === "string" &&
+      /^#[0-9a-f]{6}$/i.test(raw.color)) out.color = raw.color;
+  if (["point", "spot", "rim"].includes(raw.kind))
+    out.kind = raw.kind;
+  return out;
+}
+function ensureRelightLights() {
+  if (!Array.isArray(relightLights) || !relightLights.length)
+    relightLights = defaultRelightLights();
+  return relightLights;
+}
+function selectedLight() {
+  const lights = ensureRelightLights();
+  return lights.find((l) => l.name === relightSelectedLight) ||
+    lights[0];
+}
+function seedRelightLightsFromSettings(st, named) {
+  const defaults = defaultRelightLights();
+  const byName = new Map();
+  if (Array.isArray(st.lights))
+    for (const raw of st.lights)
+      if (raw && raw.name) byName.set(String(raw.name), raw);
+  for (const [name, raw] of Object.entries(named || {}))
+    byName.set(name, { ...(byName.get(name) || {}), ...raw,
+                       name });
+  const lights = [];
+  for (const [name, raw] of byName)
+    lights.push(normalizeLight(raw,
+      defaults.find((d) => d.name === name)));
+  for (const d of defaults)
+    if (!byName.has(d.name)) lights.push({ ...d });
+  // Canonical order first, user lights after (stable list).
+  lights.sort((a, b) =>
+    (CANONICAL_LIGHTS.indexOf(a.name) < 0 ? 99
+      : CANONICAL_LIGHTS.indexOf(a.name)) -
+    (CANONICAL_LIGHTS.indexOf(b.name) < 0 ? 99
+      : CANONICAL_LIGHTS.indexOf(b.name)));
+  relightLights = lights;
+  if (!lights.some((l) => l.name === relightSelectedLight))
+    relightSelectedLight = "key";
+}
+function relightSettingsLights(settings) {
+  // Full rig for the engine. Key follows its sliders; fill/rim/
+  // back follow dirty extra controls (settings[name] only exists
+  // then) so untouched defaults never override a preset rig.
+  return ensureRelightLights().map((light) => {
+    const out = { ...light };
+    if (light.name === "key" && settings.key)
+      Object.assign(out, settings.key, { name: "key" });
+    if (["fill", "rim", "back"].includes(light.name)) {
+      if (settings[light.name])
+        Object.assign(out, settings[light.name],
+          { name: light.name });
+      out.enabled = light.name === "fill" ? relightFillEnabled
+        : light.name === "rim" ? relightRimEnabled
+        : relightBackEnabled;
+    }
+    return out;
+  });
+}
+function syncCanonicalEnabled(light) {
+  if (light.name === "fill") relightFillEnabled = light.enabled;
+  if (light.name === "rim") relightRimEnabled = light.enabled;
+  if (light.name === "back") relightBackEnabled = light.enabled;
+}
+function syncCanonicalLightFromExtra(key, el) {
+  const nested = /^(fill|rim|back)_(intensity|color)$/.exec(key);
+  const lights = ensureRelightLights();
+  if (nested) {
+    const light = lights.find((l) => l.name === nested[1]);
+    if (!light) return;
+    light[nested[2]] = nested[2] === "color"
+      ? el.value : Number(el.value);
+    if (nested[2] === "intensity")
+      light.enabled = Number(el.value) > 0;
+    syncCanonicalEnabled(light);
+  } else if (key.startsWith("key_")) {
+    const light = lights.find((l) => l.name === "key");
+    if (light) light[key.slice(4)] = Number(el.value);
+  } else return;
+  renderLightList(); syncLightEditor(); renderLightHandles();
+}
+function queueLiveRelight() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(liveRelight, 20);
+}
+function renderLightList() {
+  const host = $("rel-light-list");
+  if (!host) return;
+  host.innerHTML = "";
+  for (const light of ensureRelightLights()) {
+    const row = document.createElement("div");
+    row.className = "light-row" +
+      (light.name === relightSelectedLight ? " selected" : "") +
+      (light.enabled ? "" : " disabled-light");
+    row.dataset.lightName = light.name;
+    const eye = document.createElement("button");
+    eye.type = "button"; eye.className = "eye-btn";
+    eye.textContent = light.enabled ? "👁" : "—";
+    eye.title = `${light.enabled ? "Disable" : "Enable"} ` +
+      `${light.name} light`;
+    eye.setAttribute("aria-pressed", String(light.enabled));
+    eye.addEventListener("click", (e) => {
+      e.stopPropagation();
+      light.enabled = !light.enabled;
+      syncCanonicalEnabled(light);
+      renderLightList(); renderLightHandles(); queueLiveRelight();
+    });
+    const chip = document.createElement("span");
+    chip.className = "look-chip";
+    chip.style.background = light.color;
+    const label = document.createElement("button");
+    label.type = "button"; label.className = "light-row-main";
+    label.textContent = `${light.name} · ${light.kind} · ` +
+      `${Number(light.intensity).toFixed(2)}`;
+    label.addEventListener("click", () => {
+      relightSelectedLight = light.name;
+      renderLightList(); syncLightEditor(); syncLightHandle();
+    });
+    row.append(eye, chip, label);
+    host.appendChild(row);
+  }
+  syncLightEditor();
+}
+function uniqueLightName(base) {
+  const names = new Set(ensureRelightLights().map((l) => l.name));
+  let name = base, suffix = 2;
+  while (names.has(name)) name = `${base}-${suffix++}`;
+  return name;
+}
+function addLight(copyOf) {
+  const lights = ensureRelightLights();
+  const light = copyOf
+    ? { ...copyOf, name: uniqueLightName(copyOf.name + "-copy") }
+    : normalizeLight({ name: uniqueLightName("light"),
+        azimuth: 0, elevation: 45, intensity: 1,
+        color: "#ffffff", enabled: true, kind: "point" });
+  lights.push(light);
+  relightSelectedLight = light.name;
+  renderLightList(); renderLightHandles(); refreshDirtyBadges();
+  queueLiveRelight();
+}
+function deleteSelectedLight() {
+  const light = selectedLight();
+  if (CANONICAL_LIGHTS.includes(light.name)) {
+    // Canonical delete = disable: the engine always carries the
+    // four rig lights, so removing one would silently resurrect.
+    light.enabled = false;
+    syncCanonicalEnabled(light);
+    $("rel-status").textContent = `“${light.name}” is a rig ` +
+      "light — disabled instead of deleted (eye re-enables it).";
+  } else {
+    relightLights = ensureRelightLights()
+      .filter((l) => l.name !== light.name);
+    relightSelectedLight = "key";
+  }
+  renderLightList(); renderLightHandles(); refreshDirtyBadges();
+  queueLiveRelight();
+}
+function alignSelectedLight(action) {
+  const light = selectedLight();
+  const lights = ensureRelightLights();
+  if (action === "left") light.azimuth = 270;
+  else if (action === "centre") light.azimuth = 0;
+  else if (action === "right") light.azimuth = 90;
+  else if (action === "top") light.elevation = 75;
+  else if (action === "middle") light.elevation = 35;
+  else if (action === "bottom") light.elevation = -30;
+  else if (action === "mirror")
+    light.azimuth = (360 - light.azimuth) % 360;
+  else if (action === "snap45") {
+    light.azimuth = Math.round(light.azimuth / 45) * 45 % 360;
+    light.elevation = Math.max(-60, Math.min(90,
+      Math.round(light.elevation / 45) * 45));
+  } else if (action === "distribute") {
+    lights.forEach((l, i) => {
+      l.azimuth = Math.round(i * 360 / lights.length);
+    });
+  }
+  if (light.name === "key" || action === "distribute") {
+    const key = lights.find((l) => l.name === "key");
+    if (key) {
+      $("rel-az").value = key.azimuth;
+      $("rel-el").value = key.elevation;
+      syncSliderValue("rel-az"); syncSliderValue("rel-el");
+    }
+  }
+  renderLightList(); syncLightHandle(); queueLiveRelight();
+}
+function syncLightEditor() {
+  const host = $("rel-light-editor");
+  if (!host) return;
+  const light = selectedLight();
+  const set = (id, v) => {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = v;
+  };
+  set("rel-le-az", light.azimuth); set("rel-le-el", light.elevation);
+  set("rel-le-intensity", light.intensity);
+  set("rel-le-color", light.color);
+  set("rel-le-distance", light.distance);
+  set("rel-le-radius", light.radius);
+  set("rel-le-wrap", light.wrap);
+  set("rel-le-cone", light.cone_angle);
+  set("rel-le-cone-softness", light.cone_softness);
+  set("rel-le-kind", light.kind);
+  const title = $("rel-le-title");
+  if (title) title.textContent =
+    `${light.name} light (${light.kind})` +
+    (light.enabled ? "" : " — disabled");
+  host.querySelectorAll("[data-light-tab]").forEach((b) => {
+    const on = b.dataset.lightTab === relLightEditorTab;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  host.querySelectorAll("[data-light-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.lightPanel !== relLightEditorTab;
+  });
+}
+function lightEditorChanged(field, value) {
+  const light = selectedLight();
+  light[field] = value;
+  if (light.name === "key") {
+    const map = { azimuth: "rel-az", elevation: "rel-el",
+      intensity: "rel-int", color: "rel-color" };
+    if (map[field]) {
+      $(map[field]).value = value;
+      if (map[field] !== "rel-color")
+        syncSliderValue(map[field]);
+    }
+    if (["distance", "radius", "wrap"].includes(field)) {
+      const el = $("rel-x-key_" + field);
+      if (el) { el.value = value;
+        relightExtraDirty.add("key_" + field); }
+    }
+    syncLightHandle();
+  }
+  if (["fill", "rim", "back"].includes(light.name) &&
+      ["intensity", "color"].includes(field)) {
+    const el = $(`rel-x-${light.name}_${field}`);
+    if (el) { el.value = value;
+      relightExtraDirty.add(`${light.name}_${field}`); }
+    if (field === "intensity") {
+      light.enabled = Number(value) > 0;
+      syncCanonicalEnabled(light);
+    }
+  }
+  renderLightList(); renderLightHandles(); refreshDirtyBadges();
+  queueLiveRelight();
+}
+function renderLightHandles() {
+  const stage = $("rel-stage");
+  if (!stage) return;
+  const lights = ensureRelightLights()
+    .filter((l) => l.name !== "key");
+  const existing = [...stage.querySelectorAll(
+    ".rel-light-handle-extra")];
+  const signature = lights.map((l) => l.name).join(",");
+  if (stage.dataset.lightHandles !== signature) {
+    existing.forEach((el) => el.remove());
+    stage.dataset.lightHandles = signature;
+    for (const light of lights) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "light-handle rel-light-handle-extra";
+      btn.dataset.lightName = light.name;
+      btn.textContent = "☀";
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        btn.setPointerCapture(e.pointerId);
+        relLightDragging = true;
+        btn.classList.add("dragging");
+        setLightFromPointer(e, light.name);
+      });
+      btn.addEventListener("pointermove", (e) => {
+        if (btn.classList.contains("dragging"))
+          setLightFromPointer(e, light.name);
+      });
+      ["pointerup", "pointercancel"].forEach((ev) =>
+        btn.addEventListener(ev, () => {
+          relLightDragging = false;
+          btn.classList.remove("dragging");
+          liveRelight();
+        }));
+      btn.addEventListener("keydown", (e) => {
+        const step = e.shiftKey ? 15 : 5;
+        if (e.key === "ArrowLeft") light.azimuth -= step;
+        else if (e.key === "ArrowRight") light.azimuth += step;
+        else if (e.key === "ArrowUp") light.elevation += step;
+        else if (e.key === "ArrowDown") light.elevation -= step;
+        else return;
+        e.preventDefault(); e.stopPropagation();
+        light.azimuth = ((light.azimuth % 360) + 360) % 360;
+        light.elevation = Math.max(-60,
+          Math.min(90, light.elevation));
+        relightSelectedLight = light.name;
+        renderLightList(); renderLightHandles();
+        queueLiveRelight();
+      });
+      stage.appendChild(btn);
+    }
+  }
+  stage.querySelectorAll(".rel-light-handle-extra")
+    .forEach((btn) => {
+      const light = lights.find(
+        (l) => l.name === btn.dataset.lightName);
+      if (!light) return;
+      btn.style.left = (light.azimuth / 360 * 100) + "%";
+      btn.style.top = ((90 - light.elevation) / 150 * 100) + "%";
+      btn.style.background =
+        `radial-gradient(circle at 35% 35%, #ffffff, ` +
+        `${light.color} 60%, ${light.color})`;
+      btn.style.opacity = light.enabled ? "1" : "0.35";
+      btn.classList.toggle("selected-light-handle",
+        light.name === relightSelectedLight);
+      btn.title = `${light.name} light: azimuth ` +
+        `${Math.round(light.azimuth)}°, elevation ` +
+        `${Math.round(light.elevation)}° — drag to move it`;
+      btn.setAttribute("aria-label", btn.title);
+    });
+}
+
+// ---- Overlay layers -----------------------------------------------
+function defaultOverlay(source) {
+  const count = relightOverlays.length + 1;
+  const base = { id: `overlay-${count}`, source, path: "",
+    color: "#ffffff", color2: "#000000", gradient: "linear",
+    angle: 90, blend: "normal", opacity: 100, scale: 1,
+    x: 0.5, y: 0.5, rotation: 0, enabled: true };
+  if (source === "gradient")
+    Object.assign(base, { color: "#ff2e63", color2: "#08d9d6",
+      blend: "screen", opacity: 35 });
+  if (source === "solid") base.opacity = 20;
+  const ids = new Set(relightOverlays.map((o) => o.id));
+  let i = count;
+  while (ids.has(base.id)) base.id = `overlay-${++i}`;
+  return base;
+}
+function selectedOverlay() {
+  return relightOverlays.find(
+    (o) => o.id === relightSelectedOverlay) ||
+    relightOverlays[0] || null;
+}
+function overlayChanged() {
+  renderOverlayList(); refreshDirtyBadges(); queueLiveRelight();
+}
+function renderOverlayList() {
+  const host = $("rel-overlay-list");
+  if (!host) return;
+  host.innerHTML = "";
+  if (!relightOverlays.length) {
+    host.innerHTML = "<p class=\"hint\">No overlay layers — " +
+      "add a gradient, solid or image; they composite after " +
+      "the post chain in live preview and renders.</p>";
+  }
+  for (const overlay of relightOverlays) {
+    const row = document.createElement("div");
+    row.className = "light-row" +
+      (overlay.id === relightSelectedOverlay ? " selected" : "") +
+      (overlay.enabled ? "" : " disabled-light");
+    row.dataset.overlayId = overlay.id;
+    const eye = document.createElement("button");
+    eye.type = "button"; eye.className = "eye-btn";
+    eye.textContent = overlay.enabled ? "👁" : "—";
+    eye.title = `${overlay.enabled ? "Disable" : "Enable"} ` +
+      `${overlay.id}`;
+    eye.setAttribute("aria-pressed", String(overlay.enabled));
+    eye.addEventListener("click", (e) => {
+      e.stopPropagation();
+      overlay.enabled = !overlay.enabled;
+      overlayChanged();
+    });
+    const chip = document.createElement("span");
+    chip.className = "look-chip";
+    chip.style.background = overlay.source === "gradient"
+      ? `linear-gradient(90deg, ${overlay.color}, ` +
+        `${overlay.color2})` : overlay.color;
+    const label = document.createElement("button");
+    label.type = "button"; label.className = "light-row-main";
+    label.textContent = `${overlay.id} · ${overlay.source} · ` +
+      `${overlay.blend} · ${Math.round(overlay.opacity)}%`;
+    label.addEventListener("click", () => {
+      relightSelectedOverlay = overlay.id;
+      renderOverlayList();
+    });
+    row.append(eye, chip, label);
+    host.appendChild(row);
+  }
+  syncOverlayEditor();
+}
+function syncOverlayEditor() {
+  const host = $("rel-overlay-editor");
+  if (!host) return;
+  const overlay = selectedOverlay();
+  host.hidden = !overlay;
+  if (!overlay) return;
+  const set = (id, v) => {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = v;
+  };
+  set("rel-ov-source", overlay.source);
+  set("rel-ov-path", overlay.path || "");
+  set("rel-ov-color", overlay.color);
+  set("rel-ov-color2", overlay.color2);
+  set("rel-ov-gradient", overlay.gradient);
+  set("rel-ov-angle", overlay.angle);
+  set("rel-ov-blend", overlay.blend);
+  set("rel-ov-opacity", overlay.opacity);
+  set("rel-ov-scale", overlay.scale);
+  set("rel-ov-x", overlay.x); set("rel-ov-y", overlay.y);
+  set("rel-ov-rotation", overlay.rotation);
+  const title = $("rel-ov-title");
+  if (title) title.textContent = `${overlay.id} (${overlay.source})`;
+}
+
+// ---- Timeline -----------------------------------------------------
+function localTimelineFallback(job, frames, fps) {
+  const count = Math.max(1, Math.floor(Number(frames) || 1));
+  const layer = (id, name, kind, extra) => ({
+    id, name, kind, media: null, pass: null, start_frame: 0,
+    in_frame: 0, duration_frames: count, enabled: true,
+    guide: false, blend: "normal", opacity: 100, effects: [],
+    relight_settings: null, keyframes: [], ...(extra || {}) });
+  return {
+    kind: "amvfx-timeline", schema: 1,
+    name: (job || "timeline").split(/[\\/]/).filter(Boolean)
+      .pop() || "timeline",
+    job_dir: job || "", fps: Number(fps) || 24, frames: count,
+    width: 0, height: 0, scene_cuts: [],
+    layers: [layer("source", "Source", "source",
+               { media: "source", pass: "source" }),
+             layer("relight", "Relight", "relight",
+               { relight_settings: sliderSettings() })],
+    lights: sliderSettings().lights, ambient: {},
+    relight_settings: sliderSettings(), warnings: [], missing: [],
+  };
+}
+function timelineLayer(id) {
+  return relTimeline && (relTimeline.layers || [])
+    .find((l) => l.id === id);
+}
+function syncTimelineFromStudio() {
+  if (!relTimeline) return null;
+  const settings = sliderSettings();
+  relTimeline.relight_settings = settings;
+  relTimeline.lights = settings.lights;
+  const job = $("rel-job").value.trim();
+  if (job) relTimeline.job_dir = job;
+  // The topmost relight segment carries the current look; split
+  // segments keep their own settings (scene-cut workflow).
+  const relightLayers = (relTimeline.layers || [])
+    .filter((l) => l.kind === "relight");
+  if (relightLayers.length)
+    relightLayers[relightLayers.length - 1].relight_settings =
+      settings;
+  return relTimeline;
+}
+async function onRelightJobLoaded(job, info) {
+  // Timeline model from the engine (manifest-exclusive); local
+  // source+relight fallback when the build route refuses.
+  let tl = null;
+  try {
+    const r = await api("POST", "/api/timeline/build",
+      { job_dir: job, settings: sliderSettings() });
+    if (r && r.timeline) tl = r.timeline;
+    else if (r && r.error) throw new Error(r.error);
+  } catch (e) {
+    tl = null;
+    $("rel-timeline-status").textContent =
+      "Timeline build unavailable (" + e.message +
+      ") — showing local source + relight layers.";
+  }
+  if ($("rel-job").value.trim() !== job) return;
+  relTimeline = tl || localTimelineFallback(job,
+    (info && (info.count ||
+      (info.frames && info.frames.length))) || 1,
+    info && info.fps);
+  if (!Array.isArray(relightKnownPasses) &&
+      Array.isArray(relTimeline.layers)) {
+    const present = relTimeline.layers
+      .map((l) => l.pass).filter(Boolean);
+    if (present.length) {
+      relightKnownPasses = present;
+      applyPassBadges();
+    }
+  }
+  relTimelineSelected =
+    (relTimeline.layers[relTimeline.layers.length - 1] || {}).id
+    || "";
+  renderTimeline();
+  refreshTimelineLibrary();
+  // Preset previews auto-run once per job load (not per scrub).
+  if (relPreviewsAutoJob !== job && !relJobBusy) {
+    relPreviewsAutoJob = job;
+    loadPresetPreviews();
+  }
+}
+function seekRelPlayer(frame) {
+  const target = Math.max(0, Math.floor(Number(frame) || 0));
+  if (relPlayer.mode === "sequence")
+    relPlayer.showFrame(target);
+  else if (relPlayer.mode === "video")
+    relPlayer.video.currentTime = target / relPlayer.fps;
+  syncTimelinePlayhead(target);
+}
+function syncTimelinePlayhead(frame) {
+  const head = $("rel-timeline-playhead");
+  const readout = $("rel-timeline-frame");
+  if (!relTimeline || !head) return;
+  const current = frame === undefined ? relPlayer.frame : frame;
+  const total = Math.max(1, relTimeline.frames || 1);
+  head.style.left = `calc(180px + (100% - 180px) * ` +
+    `${Math.min(1, Math.max(0, current / total))})`;
+  if (readout) readout.textContent =
+    `frame ${current + 1}/${total} @ ${relTimeline.fps || 24} fps`;
+}
+function timelineStatus(text) {
+  const el = $("rel-timeline-status");
+  if (el) el.textContent = text;
+}
+function uniqueLayerId(base) {
+  const ids = new Set((relTimeline.layers || []).map((l) => l.id));
+  let id = base, suffix = 2;
+  while (ids.has(id)) id = `${base}-${suffix++}`;
+  return id;
+}
+function splitTimelineLayer() {
+  const layer = timelineLayer(relTimelineSelected);
+  if (!layer) { timelineStatus("Select a layer to split."); return; }
+  const frame = relPlayer.frame;
+  const start = layer.start_frame || 0;
+  const end = start + (layer.duration_frames || 0);
+  if (!(start < frame && frame < end)) {
+    timelineStatus(`Split needs the playhead strictly inside ` +
+      `“${layer.name}” (frames ${start + 1}–${end}); ` +
+      `playhead is on frame ${frame + 1}.`);
+    return;
+  }
+  const right = JSON.parse(JSON.stringify(layer));
+  right.id = uniqueLayerId(layer.id + "-b");
+  right.name = `${layer.name} (2)`;
+  right.start_frame = frame;
+  right.in_frame = (layer.in_frame || 0) + (frame - start);
+  right.duration_frames = end - frame;
+  layer.duration_frames = frame - start;
+  layer.keyframes = (layer.keyframes || [])
+    .filter((kf) => (kf.frame || 0) < frame);
+  right.keyframes = (right.keyframes || [])
+    .filter((kf) => (kf.frame || 0) >= frame);
+  relTimeline.layers.splice(
+    relTimeline.layers.indexOf(layer) + 1, 0, right);
+  relTimelineSelected = right.id;
+  renderTimeline();
+  timelineStatus(`Split “${layer.name}” at frame ${frame + 1}; ` +
+    "the right segment keeps its own relight settings.");
+}
+function duplicateTimelineLayer() {
+  const layer = timelineLayer(relTimelineSelected);
+  if (!layer) return;
+  const copy = JSON.parse(JSON.stringify(layer));
+  copy.id = uniqueLayerId(layer.id + "-copy");
+  copy.name = `${layer.name} copy`;
+  relTimeline.layers.splice(
+    relTimeline.layers.indexOf(layer) + 1, 0, copy);
+  relTimelineSelected = copy.id;
+  renderTimeline();
+}
+function deleteTimelineLayer() {
+  const layer = timelineLayer(relTimelineSelected);
+  if (!layer) return;
+  relTimeline.layers = relTimeline.layers
+    .filter((l) => l.id !== layer.id);
+  relTimelineSelected =
+    (relTimeline.layers[relTimeline.layers.length - 1] || {}).id
+    || "";
+  renderTimeline();
+  timelineStatus(`Deleted layer “${layer.name}”.`);
+}
+function moveTimelineLayer(delta) {
+  // delta +1 = up the stack (toward the viewer, AE order).
+  const layer = timelineLayer(relTimelineSelected);
+  if (!layer) return;
+  const index = relTimeline.layers.indexOf(layer);
+  const next = index + delta;
+  if (next < 0 || next >= relTimeline.layers.length) {
+    timelineStatus(`“${layer.name}” is already at the ` +
+      (delta > 0 ? "top" : "bottom") + " of the stack.");
+    return;
+  }
+  relTimeline.layers.splice(index, 1);
+  relTimeline.layers.splice(next, 0, layer);
+  renderTimeline();
+}
+function layerKeyframeDiamonds(layer) {
+  const diamonds = [];
+  for (const kf of layer.keyframes || [])
+    if (Number.isFinite(Number(kf.frame)))
+      diamonds.push({ frame: Number(kf.frame),
+        title: `keyframe ${kf.property || ""} @ frame ` +
+          `${Number(kf.frame) + 1}` });
+  const settings = layer.relight_settings ||
+    (relTimeline && relTimeline.relight_settings) || {};
+  const anim = settings.animation;
+  if ((layer.kind === "relight" || layer.kind === "light") &&
+      anim && anim.end) {
+    const start = layer.start_frame || 0;
+    const duration = layer.duration_frames || 1;
+    diamonds.push({ frame: start,
+      title: "light animation start" });
+    if (anim.mid)
+      diamonds.push({
+        frame: start + Math.round(
+          (Number(anim.mid_at) || 0.5) * duration),
+        title: "light animation mid keyframe" });
+    diamonds.push({ frame: start + duration - 1,
+      title: "light animation end" });
+  }
+  return diamonds;
+}
+function layerSummary(layer) {
+  const bits = [`${layer.kind}`,
+    `start ${layer.start_frame + 1}`,
+    `in ${(layer.in_frame || 0) + 1}`,
+    `${layer.duration_frames} frame(s)`,
+    `blend ${layer.blend || "normal"}`,
+    `opacity ${layer.opacity ?? 100}%`];
+  if (layer.pass) bits.push(`pass ${layer.pass}`);
+  if (layer.media) bits.push(`media ${layer.media}`);
+  if (layer.guide) bits.push("guide (not rendered)");
+  if (!layer.enabled) bits.push("disabled");
+  const effects = layer.effects || [];
+  if (effects.length)
+    bits.push("effects: " + effects.map((e) =>
+      typeof e === "string" ? e
+        : `${e.type || "effect"}` +
+          (e.value !== undefined ? `=${e.value}` : ""))
+      .join(", "));
+  if (layer.relight_settings) {
+    const s = layer.relight_settings;
+    const lights = (s.lights || [])
+      .filter((l) => l.enabled).map((l) => l.name).join("+");
+    bits.push("relight settings" +
+      (lights ? ` (lights ${lights})` : "") +
+      ((s.overlays || []).length
+        ? `, ${s.overlays.length} overlay(s)` : ""));
+  }
+  if (layer.overlay)
+    bits.push(`overlay ${layer.overlay.source} ` +
+      `${layer.overlay.blend} ${layer.overlay.opacity}%`);
+  return bits.join(" · ");
+}
+function renderTimeline() {
+  const tracks = $("rel-timeline-tracks");
+  const ruler = $("rel-timeline-ruler");
+  const inspector = $("rel-timeline-inspector");
+  if (!tracks || !ruler || !inspector) return;
+  const total = relTimeline
+    ? Math.max(1, relTimeline.frames || 1) : 1;
+  // Ruler ticks: label roughly every tenth of the timeline.
+  const step = Math.max(1, Math.round(total / 10));
+  let ticks = "";
+  for (let f = 0; f < total; f += step)
+    ticks += `<span class="tl-tick" style="left:` +
+      `${f / total * 100}%">${f + 1}</span>`;
+  ruler.innerHTML = ticks;
+  tracks.innerHTML = "";
+  if (!relTimeline || !(relTimeline.layers || []).length) {
+    tracks.innerHTML = "<p class=\"hint\">No timeline yet — " +
+      "load a job folder and its passes/source/relight layers " +
+      "appear here.</p>";
+    inspector.innerHTML = "";
+    syncTimelinePlayhead(0);
+    return;
+  }
+  // AE order: top of stack first.
+  for (const layer of [...relTimeline.layers].reverse()) {
+    const row = document.createElement("div");
+    row.className = "tl-row" +
+      (layer.id === relTimelineSelected ? " selected" : "");
+    row.dataset.layerId = layer.id;
+    const head = document.createElement("div");
+    head.className = "tl-head";
+    const eye = document.createElement("button");
+    eye.type = "button"; eye.className = "eye-btn";
+    eye.textContent = layer.enabled ? "👁" : "—";
+    eye.title = `${layer.enabled ? "Disable" : "Enable"} ` +
+      layer.name;
+    eye.setAttribute("aria-pressed", String(!!layer.enabled));
+    eye.addEventListener("click", () => {
+      layer.enabled = !layer.enabled;
+      renderTimeline();
+    });
+    const name = document.createElement("button");
+    name.type = "button"; name.className = "tl-name";
+    name.textContent = `${layer.name}` +
+      (layer.guide ? " (guide)" : "");
+    name.title = layerSummary(layer);
+    name.addEventListener("click", () => {
+      relTimelineSelected = layer.id;
+      renderTimeline();
+    });
+    head.append(eye, name);
+    const lane = document.createElement("div");
+    lane.className = "tl-lane";
+    const bar = document.createElement("div");
+    bar.className = `tl-bar tl-kind-${layer.kind}` +
+      (layer.enabled ? "" : " tl-disabled") +
+      (layer.guide ? " tl-guide" : "");
+    bar.dataset.layerId = layer.id;
+    const place = () => {
+      bar.style.left =
+        `${(layer.start_frame || 0) / total * 100}%`;
+      bar.style.width =
+        `${Math.max(0.5, (layer.duration_frames || 1) /
+          total * 100)}%`;
+    };
+    place();
+    bar.innerHTML =
+      "<span class=\"tl-trim tl-trim-left\" " +
+      "data-trim=\"left\" title=\"Trim head\"></span>" +
+      `<span class="tl-bar-label">${esc(layer.name)}</span>` +
+      "<span class=\"tl-trim tl-trim-right\" " +
+      "data-trim=\"right\" title=\"Trim tail\"></span>";
+    for (const diamond of layerKeyframeDiamonds(layer)) {
+      const mark = document.createElement("span");
+      mark.className = "tl-keyframe";
+      mark.title = diamond.title;
+      const span = Math.max(1, layer.duration_frames || 1);
+      mark.style.left = `${Math.min(100, Math.max(0,
+        (diamond.frame - (layer.start_frame || 0)) /
+        span * 100))}%`;
+      bar.appendChild(mark);
+    }
+    bar.addEventListener("pointerdown", (e) => {
+      relTimelineSelected = layer.id;
+      const mode = e.target.dataset.trim
+        ? "trim-" + e.target.dataset.trim : "move";
+      const laneWidth = lane.getBoundingClientRect().width || 1;
+      const startX = e.clientX;
+      const orig = { start: layer.start_frame || 0,
+        duration: layer.duration_frames || 1,
+        inFrame: layer.in_frame || 0 };
+      bar.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const delta = Math.round(
+          (ev.clientX - startX) / laneWidth * total);
+        if (mode === "move") {
+          layer.start_frame = Math.max(0, Math.min(
+            total - 1, orig.start + delta));
+        } else if (mode === "trim-left") {
+          const shift = Math.max(-orig.inFrame, Math.min(
+            orig.duration - 1, delta));
+          layer.start_frame = Math.max(0, orig.start + shift);
+          const applied = layer.start_frame - orig.start;
+          layer.in_frame = orig.inFrame + applied;
+          layer.duration_frames = orig.duration - applied;
+        } else {
+          layer.duration_frames = Math.max(1,
+            orig.duration + delta);
+        }
+        place();
+      };
+      const up = () => {
+        bar.removeEventListener("pointermove", move);
+        bar.removeEventListener("pointerup", up);
+        bar.removeEventListener("pointercancel", up);
+        renderTimeline();
+        timelineStatus(`“${layer.name}”: start frame ` +
+          `${layer.start_frame + 1}, in ` +
+          `${(layer.in_frame || 0) + 1}, ` +
+          `${layer.duration_frames} frame(s).`);
+      };
+      bar.addEventListener("pointermove", move);
+      bar.addEventListener("pointerup", up);
+      bar.addEventListener("pointercancel", up);
+      renderTimelineInspector();
+      document.querySelectorAll(".tl-row").forEach((r) =>
+        r.classList.toggle("selected",
+          r.dataset.layerId === layer.id));
+    });
+    lane.appendChild(bar);
+    row.append(head, lane);
+    tracks.appendChild(row);
+  }
+  renderTimelineInspector();
+  syncTimelinePlayhead();
+}
+function renderTimelineInspector() {
+  const inspector = $("rel-timeline-inspector");
+  if (!inspector) return;
+  const layer = timelineLayer(relTimelineSelected);
+  if (!layer) { inspector.innerHTML = ""; return; }
+  inspector.innerHTML =
+    `<b>${esc(layer.name)}</b> ` +
+    `<span class="hint">${esc(layerSummary(layer))}</span>` +
+    `<label>Blend <select id="rel-tl-blend">` +
+    RELIGHT_BLEND_MODES.map((m) =>
+      `<option value="${m}"${m === (layer.blend || "normal")
+        ? " selected" : ""}>${m}</option>`).join("") +
+    "</select></label>" +
+    `<label>Opacity <input type="range" id="rel-tl-opacity" ` +
+    `min="0" max="100" step="1" value="${layer.opacity ?? 100}">` +
+    `<output id="rel-tl-opacity-value">${layer.opacity ?? 100}` +
+    "</output></label>" +
+    `<label class="check"><input type="checkbox" ` +
+    `id="rel-tl-enabled"${layer.enabled ? " checked" : ""}> ` +
+    "Enabled</label>" +
+    `<label class="check"><input type="checkbox" ` +
+    `id="rel-tl-guide"${layer.guide ? " checked" : ""}> ` +
+    "Guide (not rendered)</label>";
+  $("rel-tl-blend").addEventListener("change", (e) => {
+    layer.blend = e.target.value;
+    if (layer.overlay) layer.overlay.blend = e.target.value;
+    renderTimeline();
+  });
+  $("rel-tl-opacity").addEventListener("input", (e) => {
+    layer.opacity = Number(e.target.value);
+    if (layer.overlay) layer.overlay.opacity = layer.opacity;
+    $("rel-tl-opacity-value").textContent = e.target.value;
+  });
+  $("rel-tl-opacity").addEventListener("change", renderTimeline);
+  $("rel-tl-enabled").addEventListener("change", (e) => {
+    layer.enabled = e.target.checked;
+    renderTimeline();
+  });
+  $("rel-tl-guide").addEventListener("change", (e) => {
+    layer.guide = e.target.checked;
+    renderTimeline();
+  });
+}
+async function refreshTimelineLibrary() {
+  const host = $("rel-timeline-library");
+  if (!host) return;
+  let r;
+  try { r = await api("GET", "/api/timelines"); }
+  catch (e) { r = { error: e.message }; }
+  host.innerHTML = "";
+  if (!r || r.error) {
+    host.innerHTML = "<span class=\"hint\">Library unavailable: " +
+      esc((r && r.error) || "no reply") + "</span>";
+    return;
+  }
+  const entries = r.timelines || [];
+  if (!entries.length)
+    host.innerHTML = "<span class=\"hint\">No saved timelines " +
+      "yet — Save to Library keeps this edit.</span>";
+  for (const entry of entries) {
+    const row = document.createElement("span");
+    row.className = "tl-library-row";
+    const load = document.createElement("button");
+    load.type = "button";
+    load.textContent = `${entry.name} (${entry.frames ?? "?"}f)`;
+    load.title = `Load “${entry.name}”` +
+      (entry.job_dir ? ` — job ${entry.job_dir}` : "");
+    load.addEventListener("click", async () => {
+      const got = await api("GET",
+        "/api/timelines/" + encodeURIComponent(entry.id))
+        .catch((e) => ({ error: e.message }));
+      if (!got || got.error || !got.timeline) {
+        timelineStatus("Load failed: " +
+          ((got && got.error) || "no timeline returned"));
+        return;
+      }
+      relTimeline = got.timeline;
+      relTimelineSelected =
+        (relTimeline.layers[relTimeline.layers.length - 1] || {})
+          .id || "";
+      if (relTimeline.job_dir)
+        $("rel-job").value = relTimeline.job_dir;
+      const settings = relTimeline.relight_settings ||
+        ((relTimeline.layers || []).find(
+          (l) => l.kind === "relight") || {}).relight_settings;
+      if (settings)
+        applySettingsToSliders(settings, relTimeline.name, "");
+      renderTimeline();
+      timelineStatus(`Loaded “${entry.name}” from the library.`);
+      liveRelight();
+    });
+    const del = document.createElement("button");
+    del.type = "button"; del.textContent = "✕";
+    del.title = `Delete “${entry.name}” from the library`;
+    del.setAttribute("aria-label", del.title);
+    del.addEventListener("click", async () => {
+      const gone = await api("POST", "/api/timelines/delete",
+        { id: entry.id }).catch((e) => ({ error: e.message }));
+      timelineStatus(gone && gone.error
+        ? "Delete failed: " + gone.error
+        : `Deleted “${entry.name}” from the library.`);
+      refreshTimelineLibrary();
+    });
+    row.append(load, del);
+    host.appendChild(row);
+  }
+  for (const err of r.errors || []) {
+    const note = document.createElement("span");
+    note.className = "pill warn";
+    note.textContent = `${err.file}: ${err.error}`;
+    host.appendChild(note);
+  }
+}
+async function saveTimelineToLibrary() {
+  if (!relTimeline) {
+    timelineStatus("Load a job first — there is no timeline " +
+      "to save yet.");
+    return;
+  }
+  syncTimelineFromStudio();
+  const nameInput = $("rel-timeline-name");
+  const name = (nameInput && nameInput.value.trim()) ||
+    relTimeline.name;
+  const r = await api("POST", "/api/timelines/save",
+    { timeline: relTimeline, name })
+    .catch((e) => ({ error: e.message }));
+  if (!r || r.error) {
+    timelineStatus("Save failed: " +
+      ((r && r.error) || "no reply from the engine"));
+    return;
+  }
+  timelineStatus(`Saved “${r.saved.name}” to the timeline ` +
+    `library (${r.saved.layer_count} layer(s)).`);
+  refreshTimelineLibrary();
+}
+async function renderTimelineJob() {
+  if (!relTimeline) {
+    timelineStatus("Load a job first — there is no timeline " +
+      "to render yet.");
+    return;
+  }
+  if (relJobBusy) { relJobBusyNote(); return; }
+  syncTimelineFromStudio();
+  const job = $("rel-job").value.trim() ||
+    relTimeline.job_dir || "";
+  setRelJobBusy(true);
+  try {
+    timelineStatus("Rendering timeline…");
+    const started = await api("POST", "/api/timeline/render",
+      { timeline: relTimeline, job_dir: job })
+      .catch((e) => ({ error: e.message }));
+    if (!started || started.error || !started.job_id) {
+      // Older engine without the route: save + say so, never
+      // pretend a render happened.
+      await saveTimelineToLibrary();
+      timelineStatus("Timeline render route unavailable (" +
+        ((started && started.error) || "no job started") +
+        ") — timeline saved to the library instead; render it " +
+        "with: python -m amvfx timeline render <saved>.json " +
+        "-o <out folder>");
+      return;
+    }
+    const bar = $("rel-progress");
+    bar.hidden = false;
+    for (;;) {
+      const poll = await api("GET",
+        "/api/job?id=" + encodeURIComponent(started.job_id))
+        .catch((e) => ({ error: e.message }));
+      if (!poll || poll.error) {
+        timelineStatus("Timeline render poll failed: " +
+          ((poll && poll.error) || "no reply"));
+        return;
+      }
+      bar.querySelector(".progress-fill").style.width =
+        `${poll.percent || 0}%`;
+      bar.querySelector(".progress-pct").textContent =
+        `${poll.percent || 0}%`;
+      bar.querySelector(".progress-stage").textContent =
+        poll.stage || "Rendering timeline…";
+      bar.setAttribute("aria-valuenow",
+        String(poll.percent || 0));
+      if (poll.status === "done") {
+        const result = poll.result || {};
+        timelineStatus(`Timeline rendered: ${result.frames} ` +
+          `frame(s) in ${result.out_dir}` +
+          ((result.warnings || []).length
+            ? ` · ⚠ ${result.warnings.join("; ")}` : ""));
+        $("rel-status").textContent =
+          `Timeline rendered to ${result.out_dir}.`;
+        return;
+      }
+      if (poll.status === "error" ||
+          poll.status === "cancelled") {
+        timelineStatus("Timeline render failed: " +
+          (poll.error || poll.status));
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  } finally { setRelJobBusy(false); }
+}
+
+// Send to After Effects (WIP, v0.254.0; Blender/Resolve
+// file route v0.255.0): POST the current
+// timeline to /api/transfer/ae. The engine writes a mailbox
+// entry + generated transfer script and invokes the running
+// AE; "sent" is only claimed when AE's result file confirms
+// the comp was built -- otherwise the fallback script path and
+// hand-run instructions are shown verbatim.
+async function sendTimelineToAe() {
+  const statusEl = $("rel-send-ae-status");
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+    timelineStatus(msg);
+  };
+  if (!relTimeline) {
+    setStatus("Load a job first — there is no timeline to " +
+              "send to After Effects yet.");
+    return;
+  }
+  syncTimelineFromStudio();
+  const btn = $("rel-send-ae");
+  if (btn) btn.disabled = true;
+  setStatus("Sending timeline to After Effects (WIP)…");
+  try {
+    const r = await api("POST", "/api/transfer/ae",
+      { timeline: relTimeline })
+      .catch((e) => ({ error: e.message }));
+    if (!r || r.error) {
+      setStatus("Send to After Effects failed: " +
+        ((r && r.error) || "no reply from the engine") +
+        " — nothing was sent.");
+      return;
+    }
+    if (r.sent) {
+      setStatus(`Sent to After Effects: comp “${r.comp}” ` +
+        `built (${r.created} layer(s)` +
+        ((r.skipped || []).length
+          ? `, skipped ${r.skipped.join(", ")}` : "") + ")" +
+        ((r.notes || []).length
+          ? `. Notes: ${r.notes.join("; ")}` : "."));
+    } else {
+      setStatus(`Not sent: ${r.reason}. ${r.instructions} ` +
+        `Fallback script: ${r.fallback_path}`);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+
+// Send to Blender/Resolve (WIP, v0.255.0): file-route hand-off
+// via POST /api/transfer/file -- the engine writes
+// amvfx_timeline.json into the job folder and returns the
+// written paths + host instructions. It never claims sent:
+// Blender/Resolve build the stack when the user runs the
+// add-on/script there.
+async function sendTimelineToFileHost(host, label) {
+  const statusEl = $("rel-send-file-status");
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+    timelineStatus(msg);
+  };
+  const job = $("rel-job").value.trim();
+  if (!relTimeline || !job) {
+    setStatus(`Load a job first — there is no timeline to ` +
+              `write for ${label} yet.`);
+    return;
+  }
+  syncTimelineFromStudio();
+  const btn = $(`rel-send-${host}`);
+  if (btn) btn.disabled = true;
+  setStatus(`Writing timeline for ${label} (WIP)…`);
+  try {
+    const r = await api("POST", "/api/transfer/file",
+      { host, job_dir: job, timeline: relTimeline })
+      .catch((e) => ({ error: e.message }));
+    if (!r || r.error) {
+      setStatus(`Send to ${label} failed: ` +
+        ((r && r.error) || "no reply from the engine") +
+        " — nothing was written.");
+      return;
+    }
+    setStatus(`Timeline written for ${label} (not sent — ` +
+      `file hand-off): ${(r.paths || []).join(", ")}. ` +
+      `${r.instructions}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ---- Studio construction ------------------------------------------
 function buildMblLayout() {
   const panel = document.querySelector("#section-relight .panel");
   if (!panel || panel.querySelector(".mbl-grid")) return;
+  panel.classList.add("relight-studio");
   const grid = document.createElement("div");
   grid.className = "mbl-grid";
   const looks = document.createElement("div");
   looks.className = "mbl-looks";
-  looks.innerHTML = "<h3>Looks</h3>";
+  looks.id = "rel-looks-column";
   const centre = document.createElement("div");
   centre.className = "mbl-centre";
+  centre.id = "rel-centre-column";
   const tools = document.createElement("div");
   tools.className = "mbl-tools";
-  tools.innerHTML = "<h3>Tools</h3>";
+  tools.id = "rel-tools-column";
   const previews = $("rel-previews");
   const player = $("rel-player");
-  panel.insertBefore(grid, previews);
+  const jobRow = $("rel-job").closest(".row");
+  jobRow.after(grid);
   grid.append(looks, centre, tools);
-  looks.appendChild(previews);
+
+  // Looks: header (previews button moved here) + status + cards.
+  const looksHead = document.createElement("div");
+  looksHead.className = "studio-col-head";
+  looksHead.innerHTML = "<h3>Looks</h3>";
+  looksHead.appendChild($("rel-previews-btn"));
+  const looksStatus = document.createElement("p");
+  looksStatus.className = "hint";
+  looksStatus.id = "rel-looks-status";
+  looksStatus.setAttribute("role", "status");
+  looksStatus.setAttribute("aria-live", "polite");
+  looks.append(looksHead, looksStatus, previews);
+
+  // Centre: persistent toolbar (Live + Render always here),
+  // large preview, collapsible scopes, progress/status/result.
+  const toolbar = document.createElement("div");
+  toolbar.className = "studio-toolbar";
+  toolbar.id = "rel-centre-toolbar";
+  toolbar.appendChild($("rel-live").closest("label"));
+  toolbar.appendChild($("rel-render"));
+  const scopesToggle = document.createElement("button");
+  scopesToggle.type = "button";
+  scopesToggle.id = "rel-scopes-toggle";
+  scopesToggle.textContent = "Scopes";
+  scopesToggle.setAttribute("aria-pressed", "false");
+  toolbar.appendChild(scopesToggle);
+  centre.appendChild(toolbar);
   centre.appendChild(player);
-  const scopes = $("rel-scopes");
-  centre.appendChild(scopes);
-  // Tools: every slider/control block after the player moves right,
-  // except status/progress/result which stay full-width below.
-  [...panel.children].forEach((el) => {
-    if (el === grid || el.id === "rel-status" ||
-        el.id === "rel-progress" || el.id === "rel-result" ||
-        el.id === "rel-om-hint") return;
-    if (el.querySelector && el.querySelector("#rel-job")) return;
-    tools.appendChild(el);
+  const scopesWrap = document.createElement("details");
+  scopesWrap.id = "rel-scopes-wrap";
+  scopesWrap.innerHTML = "<summary>Scopes (RGB histogram)" +
+    "</summary>";
+  scopesWrap.appendChild($("rel-scopes"));
+  centre.appendChild(scopesWrap);
+  scopesToggle.addEventListener("click", () => {
+    scopesWrap.open = !scopesWrap.open;
+    scopesToggle.setAttribute("aria-pressed",
+      String(scopesWrap.open));
   });
-  // Bottom chain: stage buttons filter the tools grid.
-  const chain = document.createElement("div");
-  chain.className = "mbl-chain";
-  chain.setAttribute("role", "tablist");
-  chain.setAttribute("aria-label", "Relight tool chain");
-  RELIGHT_STAGES.forEach(([id, label], i) => {
-    if (i) {
-      const arrow = document.createElement("span");
-      arrow.className = "chain-arrow"; arrow.textContent = "›";
-      chain.appendChild(arrow);
+  centre.append($("rel-progress"), $("rel-status"),
+    $("rel-result"));
+
+  // Tools: tabs at the TOP, search, tab panels with groups.
+  const tabBar = document.createElement("div");
+  tabBar.className = "rel-tool-tabs";
+  tabBar.id = "rel-tool-tabs";
+  tabBar.setAttribute("role", "tablist");
+  tabBar.setAttribute("aria-label", "Relight tools");
+  const search = document.createElement("input");
+  search.id = "rel-tool-search";
+  search.type = "search";
+  search.placeholder = "Search tools…";
+  search.setAttribute("aria-label",
+    "Search relight tools across all tabs");
+  search.addEventListener("input", applyToolSearch);
+  tools.append(tabBar, search);
+  const staging = document.createElement("div");
+  staging.id = "rel-tool-staging";
+  staging.hidden = true;
+  tools.appendChild(staging);
+  for (const [stage, label] of RELIGHT_STAGES) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.id = "rel-tab-" + stage;
+    tab.dataset.stage = stage;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", "rel-tabpanel-" + stage);
+    tab.setAttribute("aria-selected",
+      String(stage === currentRelightStage));
+    tab.textContent = label;
+    tab.addEventListener("click", () =>
+      selectRelightStage(stage));
+    tabBar.appendChild(tab);
+    const panelEl = document.createElement("div");
+    panelEl.className = "rel-tabpanel";
+    panelEl.id = "rel-tabpanel-" + stage;
+    panelEl.dataset.stage = stage;
+    panelEl.setAttribute("role", "tabpanel");
+    panelEl.setAttribute("aria-labelledby", "rel-tab-" + stage);
+    for (const group of RELIGHT_GROUPS[stage]) {
+      const details = document.createElement("details");
+      details.className = "rel-tool-group";
+      details.dataset.relStagePanel = stage;
+      details.dataset.relGroup = group;
+      details.open = true;
+      details.innerHTML =
+        `<summary>${esc(group)} ` +
+        "<span class=\"dirty-badge\" hidden></span></summary>" +
+        "<div class=\"rel-group-body sliders\"></div>";
+      panelEl.appendChild(details);
     }
-    const b = document.createElement("button");
-    b.type = "button"; b.textContent = label;
-    b.dataset.stage = id; b.setAttribute("role", "tab");
-    b.addEventListener("click", () => selectRelightStage(id));
-    chain.appendChild(b);
-  });
-  const all = document.createElement("button");
-  all.type = "button"; all.textContent = "All tools";
-  all.dataset.stage = "all";
-  all.addEventListener("click", () => selectRelightStage("all"));
-  chain.appendChild(all);
-  grid.after(chain);
-  selectRelightStage("all");
-}
-function selectRelightStage(stage) {
-  document.querySelectorAll(".mbl-chain button").forEach((b) =>
-    b.classList.toggle("on", b.dataset.stage === stage));
-  if (stage === "all") {
-    document.querySelectorAll(".mbl-tools > *").forEach(
-      (el) => { el.hidden = false; });
-    return;
+    tools.appendChild(panelEl);
   }
-  const ids = (RELIGHT_STAGES.find(([id]) => id === stage) || [])[2] || [];
-  document.querySelectorAll(".mbl-tools > *").forEach((el) => {
-    const hit = ids.some((id) =>
-      el.id === id || (el.querySelector && el.querySelector("#" + id)));
-    el.hidden = !hit;
+  tabBar.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"]
+        .includes(e.key)) return;
+    const tabs = [...tabBar.querySelectorAll("[role='tab']")];
+    const index = tabs.findIndex(
+      (t) => t.dataset.stage === currentRelightStage);
+    const next = e.key === "Home" ? 0
+      : e.key === "End" ? tabs.length - 1
+      : (index + (e.key === "ArrowRight" ? 1 : -1) +
+         tabs.length) % tabs.length;
+    e.preventDefault();
+    selectRelightStage(tabs[next].dataset.stage);
+    tabs[next].focus();
   });
+
+  // Light list + editor at the top of the Lights tab.
+  const lightWrap = document.createElement("div");
+  lightWrap.id = "rel-light-list-wrap";
+  lightWrap.innerHTML =
+    "<div id=\"rel-light-list\"></div>" +
+    "<div class=\"row studio-btn-row\">" +
+    "<button type=\"button\" id=\"rel-light-add\">Add light</button>" +
+    "<button type=\"button\" id=\"rel-light-duplicate\">" +
+    "Duplicate</button>" +
+    "<button type=\"button\" id=\"rel-light-delete\">Delete</button>" +
+    "</div>" +
+    "<div class=\"row studio-btn-row\" id=\"rel-light-align\" " +
+    "aria-label=\"Align selected light\">" +
+    ["left", "centre", "right", "top", "middle", "bottom",
+     "mirror", "distribute", "snap45"].map((a) =>
+      `<button type="button" data-align="${a}">` +
+      `${a === "snap45" ? "Snap 45°" : a}</button>`).join("") +
+    "</div>" +
+    "<div id=\"rel-light-editor\">" +
+    "<h4 id=\"rel-le-title\">key light</h4>" +
+    "<div class=\"rel-light-tabs\" role=\"tablist\" " +
+    "aria-label=\"Light editor\">" +
+    [["position", "Position"], ["colour", "Colour"],
+     ["beam", "Beam"]].map(([id, label]) =>
+      `<button type="button" role="tab" data-light-tab="${id}"` +
+      ` aria-selected="${id === relLightEditorTab}">` +
+      `${label}</button>`).join("") +
+    "</div>" +
+    "<div data-light-panel=\"position\" class=\"sliders\">" +
+    "<label>Azimuth <input type=\"range\" id=\"rel-le-az\" " +
+    "min=\"0\" max=\"360\" step=\"1\"></label>" +
+    "<label>Elevation <input type=\"range\" id=\"rel-le-el\" " +
+    "min=\"-60\" max=\"90\" step=\"1\"></label>" +
+    "<label>Distance <input type=\"range\" id=\"rel-le-distance\" " +
+    "min=\"0.2\" max=\"6\" step=\"0.05\"></label>" +
+    "</div>" +
+    "<div data-light-panel=\"colour\" class=\"sliders\" hidden>" +
+    "<label>Intensity <input type=\"range\" " +
+    "id=\"rel-le-intensity\" min=\"0\" max=\"3\" step=\"0.05\">" +
+    "</label>" +
+    "<label>Colour <input type=\"color\" id=\"rel-le-color\">" +
+    "</label></div>" +
+    "<div data-light-panel=\"beam\" class=\"sliders\" hidden>" +
+    "<label>Kind <select id=\"rel-le-kind\">" +
+    "<option value=\"point\">Point</option>" +
+    "<option value=\"spot\">Spot</option>" +
+    "<option value=\"rim\">Rim</option></select></label>" +
+    "<label>Falloff radius <input type=\"range\" " +
+    "id=\"rel-le-radius\" min=\"0.2\" max=\"6\" step=\"0.05\">" +
+    "</label>" +
+    "<label>Wrap <input type=\"range\" id=\"rel-le-wrap\" " +
+    "min=\"0\" max=\"1\" step=\"0.01\"></label>" +
+    "<label>Cone angle <input type=\"range\" id=\"rel-le-cone\" " +
+    "min=\"1\" max=\"180\" step=\"1\"></label>" +
+    "<label>Cone softness <input type=\"range\" " +
+    "id=\"rel-le-cone-softness\" min=\"0\" max=\"1\" " +
+    "step=\"0.01\"></label></div></div>";
+  groupBody("lights", "Light list").appendChild(lightWrap);
+  $("rel-light-add").addEventListener("click", () => addLight());
+  $("rel-light-duplicate").addEventListener("click", () =>
+    addLight(selectedLight()));
+  $("rel-light-delete").addEventListener("click",
+    deleteSelectedLight);
+  lightWrap.querySelectorAll("[data-align]").forEach((b) =>
+    b.addEventListener("click", () =>
+      alignSelectedLight(b.dataset.align)));
+  lightWrap.querySelectorAll("[data-light-tab]").forEach((b) =>
+    b.addEventListener("click", () => {
+      relLightEditorTab = b.dataset.lightTab;
+      syncLightEditor();
+    }));
+  const leFields = { "rel-le-az": ["azimuth", Number],
+    "rel-le-el": ["elevation", Number],
+    "rel-le-distance": ["distance", Number],
+    "rel-le-intensity": ["intensity", Number],
+    "rel-le-color": ["color", String],
+    "rel-le-radius": ["radius", Number],
+    "rel-le-wrap": ["wrap", Number],
+    "rel-le-cone": ["cone_angle", Number],
+    "rel-le-cone-softness": ["cone_softness", Number],
+    "rel-le-kind": ["kind", String] };
+  for (const [id, [field, coerce]] of Object.entries(leFields))
+    $(id).addEventListener("input", (e) =>
+      lightEditorChanged(field, coerce(e.target.value)));
+
+  // Overlay layers in the Effects tab.
+  const overlayWrap = document.createElement("div");
+  overlayWrap.id = "rel-overlay-wrap";
+  overlayWrap.innerHTML =
+    "<div id=\"rel-overlay-list\"></div>" +
+    "<div class=\"row studio-btn-row\">" +
+    "<button type=\"button\" id=\"rel-overlay-add-gradient\">" +
+    "Add gradient</button>" +
+    "<button type=\"button\" id=\"rel-overlay-add-solid\">" +
+    "Add solid</button>" +
+    "<button type=\"button\" id=\"rel-overlay-add-image\">" +
+    "Add image</button></div>" +
+    "<div class=\"row studio-btn-row\">" +
+    "<button type=\"button\" id=\"rel-overlay-duplicate\">" +
+    "Duplicate</button>" +
+    "<button type=\"button\" id=\"rel-overlay-delete\">" +
+    "Delete</button>" +
+    "<button type=\"button\" id=\"rel-overlay-up\">Up</button>" +
+    "<button type=\"button\" id=\"rel-overlay-down\">Down</button>" +
+    "</div>" +
+    "<div id=\"rel-overlay-editor\" hidden>" +
+    "<h4 id=\"rel-ov-title\">overlay</h4><div class=\"sliders\">" +
+    "<label>Source <select id=\"rel-ov-source\">" +
+    "<option value=\"gradient\">Gradient</option>" +
+    "<option value=\"solid\">Solid</option>" +
+    "<option value=\"image\">Image</option></select></label>" +
+    "<label>Image path <input id=\"rel-ov-path\" " +
+    "placeholder=\"/path/to/overlay.png\"></label>" +
+    "<label>Colour <input type=\"color\" id=\"rel-ov-color\">" +
+    "</label>" +
+    "<label>Colour 2 <input type=\"color\" id=\"rel-ov-color2\">" +
+    "</label>" +
+    "<label>Gradient <select id=\"rel-ov-gradient\">" +
+    "<option value=\"linear\">Linear</option>" +
+    "<option value=\"radial\">Radial</option></select></label>" +
+    "<label>Gradient angle <input type=\"range\" " +
+    "id=\"rel-ov-angle\" min=\"-180\" max=\"180\" step=\"1\">" +
+    "</label>" +
+    "<label>Blend mode <select id=\"rel-ov-blend\">" +
+    RELIGHT_BLEND_MODES.map((m) =>
+      `<option value="${m}">${m}</option>`).join("") +
+    "</select></label>" +
+    "<label>Opacity % <input type=\"range\" id=\"rel-ov-opacity\" " +
+    "min=\"0\" max=\"100\" step=\"1\"></label>" +
+    "<label>Scale <input type=\"range\" id=\"rel-ov-scale\" " +
+    "min=\"0.05\" max=\"4\" step=\"0.01\"></label>" +
+    "<label>X <input type=\"range\" id=\"rel-ov-x\" min=\"-1\" " +
+    "max=\"2\" step=\"0.01\"></label>" +
+    "<label>Y <input type=\"range\" id=\"rel-ov-y\" min=\"-1\" " +
+    "max=\"2\" step=\"0.01\"></label>" +
+    "<label>Rotation <input type=\"range\" id=\"rel-ov-rotation\" " +
+    "min=\"-180\" max=\"180\" step=\"1\"></label>" +
+    "</div></div>";
+  groupBody("effects", "Overlay layers").appendChild(overlayWrap);
+  for (const source of ["gradient", "solid", "image"])
+    $("rel-overlay-add-" + source).addEventListener("click", () => {
+      const overlay = defaultOverlay(source);
+      relightOverlays.push(overlay);
+      relightSelectedOverlay = overlay.id;
+      overlayChanged();
+    });
+  $("rel-overlay-duplicate").addEventListener("click", () => {
+    const overlay = selectedOverlay();
+    if (!overlay) return;
+    const copy = { ...overlay,
+      id: defaultOverlay(overlay.source).id };
+    relightOverlays.splice(
+      relightOverlays.indexOf(overlay) + 1, 0, copy);
+    relightSelectedOverlay = copy.id;
+    overlayChanged();
+  });
+  $("rel-overlay-delete").addEventListener("click", () => {
+    const overlay = selectedOverlay();
+    if (!overlay) return;
+    relightOverlays = relightOverlays
+      .filter((o) => o.id !== overlay.id);
+    relightSelectedOverlay =
+      (relightOverlays[0] || {}).id || "";
+    overlayChanged();
+  });
+  const moveOverlay = (delta) => {
+    const overlay = selectedOverlay();
+    if (!overlay) return;
+    const index = relightOverlays.indexOf(overlay);
+    const next = index + delta;
+    if (next < 0 || next >= relightOverlays.length) return;
+    relightOverlays.splice(index, 1);
+    relightOverlays.splice(next, 0, overlay);
+    overlayChanged();
+  };
+  $("rel-overlay-up").addEventListener("click", () =>
+    moveOverlay(1));
+  $("rel-overlay-down").addEventListener("click", () =>
+    moveOverlay(-1));
+  const ovFields = { "rel-ov-source": ["source", String],
+    "rel-ov-path": ["path", String],
+    "rel-ov-color": ["color", String],
+    "rel-ov-color2": ["color2", String],
+    "rel-ov-gradient": ["gradient", String],
+    "rel-ov-angle": ["angle", Number],
+    "rel-ov-blend": ["blend", String],
+    "rel-ov-opacity": ["opacity", Number],
+    "rel-ov-scale": ["scale", Number],
+    "rel-ov-x": ["x", Number], "rel-ov-y": ["y", Number],
+    "rel-ov-rotation": ["rotation", Number] };
+  for (const [id, [field, coerce]] of Object.entries(ovFields))
+    $(id).addEventListener("input", (e) => {
+      const overlay = selectedOverlay();
+      if (!overlay) return;
+      overlay[field] = coerce(e.target.value);
+      renderOverlayList(); refreshDirtyBadges();
+      queueLiveRelight();
+    });
+
+  // Send to After Effects (WIP) in the Export tab.
+  const sendAeWrap = document.createElement("div");
+  sendAeWrap.id = "rel-send-ae-wrap";
+  sendAeWrap.dataset.relStage = "export";
+  sendAeWrap.dataset.relGroup = "Export";
+  sendAeWrap.innerHTML =
+    "<button type=\"button\" id=\"rel-send-ae\" " +
+    "class=\"primary\">Send to After Effects (WIP)</button>" +
+    "<p class=\"hint\" id=\"rel-send-ae-status\" " +
+    "role=\"status\" aria-live=\"polite\">Sends the current " +
+    "timeline to the running After Effects as a comp (passes, " +
+    "relight record, overlays, effects, lights, markers). " +
+    "WIP: if AE is not open, a transfer script is written " +
+    "for you to run by hand — it never claims sent without " +
+    "AE confirming.</p>";
+  groupBody("export", "Export").appendChild(sendAeWrap);
+  $("rel-send-ae").addEventListener("click", sendTimelineToAe);
+
+  // Send to Blender / Resolve (WIP) file-route buttons.
+  const sendFileWrap = document.createElement("div");
+  sendFileWrap.id = "rel-send-file-wrap";
+  sendFileWrap.dataset.relStage = "export";
+  sendFileWrap.dataset.relGroup = "Export";
+  sendFileWrap.innerHTML =
+    "<button type=\"button\" id=\"rel-send-blender\">" +
+    "Send to Blender (WIP)</button> " +
+    "<button type=\"button\" id=\"rel-send-resolve\">" +
+    "Send to Resolve (WIP)</button>" +
+    "<p class=\"hint\" id=\"rel-send-file-status\" " +
+    "role=\"status\" aria-live=\"polite\">Writes " +
+    "amvfx_timeline.json into the job folder for the Blender " +
+    "add-on Timeline Stacks (VSE/compositor) or the Resolve " +
+    "script (--timeline-json, --fusion). WIP file hand-off: " +
+    "nothing is sent to the host; instructions and written " +
+    "paths are shown here.</p>";
+  groupBody("export", "Export").appendChild(sendFileWrap);
+  $("rel-send-blender").addEventListener("click", () =>
+    sendTimelineToFileHost("blender", "Blender"));
+  $("rel-send-resolve").addEventListener("click", () =>
+    sendTimelineToFileHost("resolve", "Resolve"));
+
+  // Remaining panel children (slider blocks, extra-tools host)
+  // stage for distribution; job label/row stay above the grid.
+  [...panel.children].forEach((el) => {
+    if (el === grid || el.querySelector &&
+        el.querySelector("#rel-job")) return;
+    if (el.getAttribute && el.getAttribute("for") === "rel-job")
+      return;
+    staging.appendChild(el);
+  });
+  for (const [stage, , ids] of RELIGHT_STAGES)
+    ids.forEach((id) => tagRelightStage(id, stage));
+  distributeRelightTools();
+
+  // Timeline along the bottom (collapsible, ~200px).
+  const timeline = document.createElement("section");
+  timeline.id = "rel-timeline";
+  timeline.className = "rel-timeline";
+  timeline.setAttribute("aria-label", "Relight timeline");
+  timeline.innerHTML =
+    "<div class=\"tl-toolbar\">" +
+    "<button type=\"button\" id=\"rel-timeline-toggle\" " +
+    "aria-expanded=\"true\">Timeline</button>" +
+    "<span id=\"rel-timeline-frame\" class=\"hint\"></span>" +
+    "<button type=\"button\" id=\"rel-tl-split\" " +
+    "title=\"Split selected layer at playhead " +
+    "(Ctrl+Shift+D)\">Split</button>" +
+    "<button type=\"button\" id=\"rel-tl-duplicate\">" +
+    "Duplicate</button>" +
+    "<button type=\"button\" id=\"rel-tl-delete\">Delete</button>" +
+    "<button type=\"button\" id=\"rel-tl-up\" " +
+    "title=\"Move layer up the stack\">Up</button>" +
+    "<button type=\"button\" id=\"rel-tl-down\" " +
+    "title=\"Move layer down the stack\">Down</button>" +
+    "<input id=\"rel-timeline-name\" " +
+    "aria-label=\"Timeline name\" placeholder=\"Timeline name…\">" +
+    "<button type=\"button\" id=\"rel-tl-save-library\">" +
+    "Save to Library</button>" +
+    "<button type=\"button\" id=\"rel-tl-render\" " +
+    "class=\"primary\">Render timeline</button>" +
+    "</div>" +
+    "<div id=\"rel-timeline-body\">" +
+    "<div class=\"tl-scroll\">" +
+    "<div class=\"tl-ruler-row\"><div class=\"tl-head-spacer\">" +
+    "</div><div id=\"rel-timeline-ruler\" " +
+    "title=\"Click to seek\"></div></div>" +
+    "<div id=\"rel-timeline-tracks\"></div>" +
+    "<div id=\"rel-timeline-playhead\"></div></div>" +
+    "<div id=\"rel-timeline-inspector\" class=\"row\"></div>" +
+    "<div class=\"tl-library\"><b>Library</b> " +
+    "<span id=\"rel-timeline-library\"></span></div>" +
+    "<p class=\"hint\" id=\"rel-timeline-status\" role=\"status\" " +
+    "aria-live=\"polite\"></p></div>";
+  grid.after(timeline);
+  $("rel-timeline-toggle").addEventListener("click", (e) => {
+    const collapsed = timeline.classList.toggle("collapsed");
+    e.target.setAttribute("aria-expanded", String(!collapsed));
+  });
+  $("rel-tl-split").addEventListener("click",
+    splitTimelineLayer);
+  $("rel-tl-duplicate").addEventListener("click",
+    duplicateTimelineLayer);
+  $("rel-tl-delete").addEventListener("click",
+    deleteTimelineLayer);
+  $("rel-tl-up").addEventListener("click", () =>
+    moveTimelineLayer(1));
+  $("rel-tl-down").addEventListener("click", () =>
+    moveTimelineLayer(-1));
+  $("rel-tl-save-library").addEventListener("click",
+    saveTimelineToLibrary);
+  $("rel-tl-render").addEventListener("click", renderTimelineJob);
+  $("rel-timeline-ruler").addEventListener("pointerdown", (e) => {
+    if (!relTimeline) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0,
+      (e.clientX - rect.left) / (rect.width || 1)));
+    seekRelPlayer(Math.round(frac * (relTimeline.frames - 1)));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey && e.shiftKey &&
+          (e.key === "D" || e.key === "d"))) return;
+    if (/INPUT|TEXTAREA|SELECT/.test(
+        (e.target && e.target.tagName) || "")) return;
+    const active = document.querySelector(".section.active");
+    if (!active || active.id !== "section-relight") return;
+    e.preventDefault();
+    splitTimelineLayer();
+  });
+  // Playhead follows the player frame (sequence + video).
+  const playerOnFrame = relPlayer.onFrame;
+  relPlayer.onFrame = (frame) => {
+    playerOnFrame(frame);
+    syncTimelinePlayhead(frame);
+  };
+  // Key sliders keep the rig list/editor in sync.
+  for (const id of ["rel-az", "rel-el", "rel-int", "rel-color"])
+    $(id).addEventListener("input", () => {
+      const key = ensureRelightLights()
+        .find((l) => l.name === "key");
+      if (!key) return;
+      key.azimuth = Number($("rel-az").value);
+      key.elevation = Number($("rel-el").value);
+      key.intensity = Number($("rel-int").value);
+      key.color = $("rel-color").value;
+      renderLightList();
+    });
+  tools.addEventListener("input", refreshDirtyBadges);
+  tools.addEventListener("change", refreshDirtyBadges);
+
+  selectRelightStage("lights");
+  renderLookCards(true);
+  renderLightList();
+  renderOverlayList();
+  renderTimeline();
+  refreshTimelineLibrary();
+  applyPassBadges();
+  refreshDirtyBadges();
 }
+
 function drawRelightScopes(img) {
   const canvas = $("rel-scopes");
   if (!canvas || !img || !img.naturalWidth) return;
@@ -2950,60 +5197,133 @@ function drawRelightScopes(img) {
   });
 }
 buildMblLayout();
-(async () => {
+// Pass-tool picker: a failed startup load used to leave an empty
+// select forever (Apply then sent op:""). Repopulate on failure
+// retries and on every status refresh, keeping the selection.
+let passToolsLoading = false;
+async function loadPassTools() {
   const sel = $("gen-pass-tool");
-  if (!sel) return;
-  const r = await api("GET", "/api/pass-tools").catch(() => null);
-  if (r && r.tools) sel.innerHTML = r.tools.map((t) =>
-    `<option value="${t.id}">${t.label}</option>`).join("");
-})();
+  if (!sel || passToolsLoading) return;
+  passToolsLoading = true;
+  try {
+    const r = await api("GET", "/api/pass-tools").catch(() => null);
+    if (r && Array.isArray(r.tools) && r.tools.length) {
+      const keep = sel.value;
+      sel.innerHTML = r.tools.map((t) =>
+        `<option value="${esc(t.id)}">${esc(t.label)}</option>`)
+        .join("");
+      if ([...sel.options].some((o) => o.value === keep))
+        sel.value = keep;
+    } else if (!sel.options.length || !sel.value) {
+      sel.innerHTML = '<option value="">(pass tools unavailable' +
+        " — will retry)</option>";
+    }
+  } finally { passToolsLoading = false; }
+}
+loadPassTools();
 $("gen-pass-tool-run").addEventListener("click", async () => {
+  const btn = $("gen-pass-tool-run");
+  if (btn.disabled) return;
   const job = ($("rel-job").value || "").trim();
+  const op = $("gen-pass-tool").value;
+  const pass = $("gen-pass-tool-pass").value;
+  if (!op) {
+    $("gen-status").textContent =
+      "Pick a pass tool first — the tool list has not loaded yet " +
+      "(retrying now).";
+    loadPassTools();
+    return;
+  }
   if (!job) { $("gen-status").textContent =
     "Pick a job folder in Relight first — pass tools run on its passes.";
     return; }
-  const r = await api("POST", "/api/pass-tool",
-    { job_dir: job, pass: $("gen-pass-tool-pass").value,
-      op: $("gen-pass-tool").value }).catch((e) => ({ error: e.message }));
-  $("gen-status").textContent = r.error ? "Error: " + r.error
-    : `Pass tool ${r.op} on ${r.pass}: ${r.frames} frame(s) in ${r.out_dir}`;
+  btn.disabled = true;
+  $("gen-status").textContent =
+    `Applying pass tool ${op} to ${pass} in ${job}…`;
+  try {
+    const r = await api("POST", "/api/pass-tool",
+      { job_dir: job, pass, op })
+      .catch((e) => ({ error: e.message }));
+    $("gen-status").textContent = r.error
+      ? `Error applying ${op} to ${pass} in ${job}: ${r.error}`
+      : `Pass tool ${r.op} on ${r.pass} in ${job}: ` +
+        `${r.frames} frame(s) in ${r.out_dir}`;
+  } finally { btn.disabled = false; }
 });
 
 // Extra relight tools (post chain + engine controls that had no
 // desktop UI): registry-built sliders, all live-preview wired.
-const RELIGHT_EXTRA_TOOLS = [{"key": "saturation", "label": "saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "vibrance", "label": "vibrance", "def": 0.0, "min": -1, "max": 1}, {"key": "temperature", "label": "temperature", "def": 0.0, "min": -1, "max": 1}, {"key": "tint", "label": "tint", "def": 0.0, "min": -1, "max": 1}, {"key": "highlights", "label": "highlights", "def": 0.0, "min": -1, "max": 1}, {"key": "shadows_lift", "label": "shadows lift", "def": 0.0, "min": -1, "max": 1}, {"key": "whites", "label": "whites", "def": 0.0, "min": -1, "max": 1}, {"key": "blacks", "label": "blacks", "def": 0.0, "min": -1, "max": 1}, {"key": "gamma", "label": "gamma", "def": 1.0, "min": 0.2, "max": 3}, {"key": "lift", "label": "lift", "def": 0.0, "min": -0.5, "max": 0.5}, {"key": "gain", "label": "gain", "def": 1.0, "min": 0, "max": 3}, {"key": "hue_shift", "label": "hue shift", "def": 0.0, "min": -180, "max": 180}, {"key": "split_shadow_strength", "label": "split shadow strength", "def": 0.0, "min": 0, "max": 1}, {"key": "split_highlight_strength", "label": "split highlight strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_strength", "label": "vignette strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_size", "label": "vignette size", "def": 0.7, "min": 0.1, "max": 1.5}, {"key": "grain_amount", "label": "grain amount", "def": 0.0, "min": 0, "max": 1}, {"key": "sharpen", "label": "sharpen", "def": 0.0, "min": 0, "max": 2}, {"key": "blur_amount", "label": "blur amount", "def": 0.0, "min": 0, "max": 1}, {"key": "chromatic_aberration", "label": "chromatic aberration", "def": 0.0, "min": 0, "max": 1}, {"key": "halation", "label": "halation", "def": 0.0, "min": 0, "max": 1}, {"key": "diffusion", "label": "diffusion", "def": 0.0, "min": 0, "max": 1}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": 0, "max": 1}, {"key": "focal_depth", "label": "focal depth", "def": 0.7, "min": 0, "max": 1}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": 0, "max": 1}, {"key": "edge_glow", "label": "edge glow", "def": 0.0, "min": 0, "max": 2}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": 0, "max": 1}, {"key": "posterize_mix", "label": "posterize mix", "def": 0.0, "min": 0, "max": 1}, {"key": "duotone_strength", "label": "duotone strength", "def": 0.0, "min": 0, "max": 1}, {"key": "sepia", "label": "sepia", "def": 0.0, "min": 0, "max": 1}, {"key": "bleach_bypass", "label": "bleach bypass", "def": 0.0, "min": 0, "max": 1}, {"key": "clarity", "label": "clarity", "def": 0.0, "min": -1, "max": 1}, {"key": "dehaze", "label": "dehaze", "def": 0.0, "min": 0, "max": 1}, {"key": "teal_orange", "label": "teal orange", "def": 0.0, "min": 0, "max": 1}, {"key": "cross_process", "label": "cross process", "def": 0.0, "min": 0, "max": 1}, {"key": "exposure", "label": "Exposure", "def": 1, "min": 0, "max": 3}, {"key": "ambient_intensity", "label": "Ambient intensity", "def": 0.22, "min": 0, "max": 1}, {"key": "cel_softness", "label": "Cel softness", "def": 0.25, "min": 0, "max": 1}, {"key": "normal_strength", "label": "Normal strength", "def": 1, "min": 0, "max": 2}, {"key": "diffuse_mix", "label": "Diffuse mix (basecolor)", "def": 1, "min": 0, "max": 1}, {"key": "roughness_scale", "label": "Roughness scale", "def": 1, "min": 0, "max": 2}, {"key": "metallic_scale", "label": "Metallic scale", "def": 1, "min": 0, "max": 2}, {"key": "ao_strength", "label": "AO strength", "def": 0.85, "min": 0, "max": 1}, {"key": "rim_strength", "label": "Rim strength", "def": 0.35, "min": 0, "max": 2}, {"key": "rim_power", "label": "Rim power", "def": 3, "min": 0, "max": 8}, {"key": "depth_strength", "label": "Depth relief", "def": 1, "min": 0, "max": 2}, {"key": "depth_black", "label": "Depth black point", "def": 0, "min": 0, "max": 1}, {"key": "depth_white", "label": "Depth white point", "def": 1, "min": 0, "max": 1}, {"key": "depth_gamma", "label": "Depth gamma", "def": 1, "min": 0.2, "max": 3}, {"key": "fog_strength", "label": "Fog strength", "def": 0, "min": 0, "max": 1}, {"key": "lineart_preserve", "label": "Line-art preserve", "def": 0.8, "min": 0, "max": 1}, {"key": "glow_threshold", "label": "Glow threshold", "def": 0.6, "min": 0, "max": 1}, {"key": "fill_intensity", "label": "Fill intensity", "def": 0.55, "min": 0, "max": 3}, {"key": "rim_intensity", "label": "Rim light intensity", "def": 1.1, "min": 0, "max": 3}, {"key": "back_intensity", "label": "Back intensity", "def": 0.8, "min": 0, "max": 3}, {"key": "key_distance", "label": "Key distance", "def": 2.2, "min": 0.2, "max": 6}, {"key": "key_radius", "label": "Key falloff radius", "def": 2.5, "min": 0.2, "max": 6}, {"key": "key_wrap", "label": "Key wrap", "def": 0.35, "min": 0, "max": 1}, {"key": "ambient_color", "label": "Ambient colour", "def": "#8899bb", "color": true}, {"key": "fog_color", "label": "Fog colour", "def": "#1a2030", "color": true}, {"key": "fill_color", "label": "Fill colour", "def": "#a8c8ff", "color": true}, {"key": "rim_color", "label": "Rim colour", "def": "#ffffff", "color": true}, {"key": "back_color", "label": "Back colour", "def": "#ff88cc", "color": true}];
+const RELIGHT_EXTRA_TOOLS = [{"key": "saturation", "label": "saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "vibrance", "label": "vibrance", "def": 0.0, "min": -1, "max": 1}, {"key": "temperature", "label": "temperature", "def": 0.0, "min": -1, "max": 1}, {"key": "tint", "label": "tint", "def": 0.0, "min": -1, "max": 1}, {"key": "highlights", "label": "highlights", "def": 0.0, "min": -1, "max": 1}, {"key": "shadows_lift", "label": "shadows lift", "def": 0.0, "min": -1, "max": 1}, {"key": "whites", "label": "whites", "def": 0.0, "min": -1, "max": 1}, {"key": "blacks", "label": "blacks", "def": 0.0, "min": -1, "max": 1}, {"key": "gamma", "label": "gamma", "def": 1.0, "min": 0.2, "max": 3}, {"key": "lift", "label": "lift", "def": 0.0, "min": -0.5, "max": 0.5}, {"key": "gain", "label": "gain", "def": 1.0, "min": 0, "max": 3}, {"key": "hue_shift", "label": "hue shift", "def": 0.0, "min": -180, "max": 180}, {"key": "split_shadow_strength", "label": "split shadow strength", "def": 0.0, "min": 0, "max": 1}, {"key": "split_highlight_strength", "label": "split highlight strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_strength", "label": "vignette strength", "def": 0.0, "min": 0, "max": 1}, {"key": "vignette_size", "label": "vignette size", "def": 0.7, "min": 0.1, "max": 1.5}, {"key": "vignette_protect_subject", "label": "vignette protect subject", "def": 0.75, "min": 0, "max": 1}, {"key": "grain_amount", "label": "grain amount", "def": 0.0, "min": 0, "max": 1}, {"key": "sharpen", "label": "sharpen", "def": 0.0, "min": 0, "max": 2}, {"key": "blur_amount", "label": "blur amount", "def": 0.0, "min": 0, "max": 1}, {"key": "chromatic_aberration", "label": "chromatic aberration", "def": 0.0, "min": 0, "max": 1}, {"key": "halation", "label": "halation", "def": 0.0, "min": 0, "max": 1}, {"key": "diffusion", "label": "diffusion", "def": 0.0, "min": 0, "max": 1}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": 0, "max": 1}, {"key": "focal_depth", "label": "focal depth", "def": 0.7, "min": 0, "max": 1}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": 0, "max": 1}, {"key": "edge_glow", "label": "edge glow", "def": 0.0, "min": 0, "max": 2}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": 0, "max": 1}, {"key": "posterize_mix", "label": "posterize mix", "def": 0.0, "min": 0, "max": 1}, {"key": "duotone_strength", "label": "duotone strength", "def": 0.0, "min": 0, "max": 1}, {"key": "sepia", "label": "sepia", "def": 0.0, "min": 0, "max": 1}, {"key": "bleach_bypass", "label": "bleach bypass", "def": 0.0, "min": 0, "max": 1}, {"key": "clarity", "label": "clarity", "def": 0.0, "min": -1, "max": 1}, {"key": "dehaze", "label": "dehaze", "def": 0.0, "min": 0, "max": 1}, {"key": "teal_orange", "label": "teal orange", "def": 0.0, "min": 0, "max": 1}, {"key": "cross_process", "label": "cross process", "def": 0.0, "min": 0, "max": 1}, {"key": "exposure", "label": "Exposure", "def": 1, "min": 0, "max": 3}, {"key": "ambient_intensity", "label": "Ambient intensity", "def": 0.22, "min": 0, "max": 1}, {"key": "cel_softness", "label": "Cel softness", "def": 0.25, "min": 0, "max": 1}, {"key": "normal_strength", "label": "Normal strength", "def": 1, "min": 0, "max": 2}, {"key": "diffuse_mix", "label": "Diffuse mix (basecolor)", "def": 1, "min": 0, "max": 1}, {"key": "roughness_scale", "label": "Roughness scale", "def": 1, "min": 0, "max": 2}, {"key": "metallic_scale", "label": "Metallic scale", "def": 1, "min": 0, "max": 2}, {"key": "ao_strength", "label": "AO strength", "def": 0.85, "min": 0, "max": 1}, {"key": "rim_strength", "label": "Rim strength", "def": 0.35, "min": 0, "max": 2}, {"key": "rim_power", "label": "Rim power", "def": 3, "min": 0, "max": 8}, {"key": "depth_strength", "label": "Depth relief", "def": 1, "min": 0, "max": 2}, {"key": "depth_black", "label": "Depth black point", "def": 0, "min": 0, "max": 1}, {"key": "depth_white", "label": "Depth white point", "def": 1, "min": 0, "max": 1}, {"key": "depth_gamma", "label": "Depth gamma", "def": 1, "min": 0.2, "max": 3}, {"key": "fog_strength", "label": "Fog strength", "def": 0, "min": 0, "max": 1}, {"key": "lineart_preserve", "label": "Line-art preserve", "def": 0.8, "min": 0, "max": 1}, {"key": "glow_threshold", "label": "Glow threshold", "def": 0.6, "min": 0, "max": 1}, {"key": "fill_intensity", "label": "Fill intensity", "def": 0.55, "min": 0, "max": 3}, {"key": "rim_intensity", "label": "Rim light intensity", "def": 1.1, "min": 0, "max": 3}, {"key": "back_intensity", "label": "Back intensity", "def": 0.8, "min": 0, "max": 3}, {"key": "key_distance", "label": "Key distance", "def": 2.2, "min": 0.2, "max": 6}, {"key": "key_radius", "label": "Key falloff radius", "def": 2.5, "min": 0.2, "max": 6}, {"key": "key_wrap", "label": "Key wrap", "def": 0.35, "min": 0, "max": 1}, {"key": "ambient_color", "label": "Ambient colour", "def": "#8899bb", "color": true}, {"key": "fog_color", "label": "Fog colour", "def": "#1a2030", "color": true}, {"key": "fill_color", "label": "Fill colour", "def": "#a8c8ff", "color": true}, {"key": "rim_color", "label": "Rim colour", "def": "#ffffff", "color": true}, {"key": "back_color", "label": "Back colour", "def": "#ff88cc", "color": true}];
+function syncExtraToolValue(key) {
+  const el = $("rel-x-" + key), out = $("rel-x-" + key + "-value");
+  if (el && out) out.textContent = String(Number(el.value));
+}
 function buildRelightExtraTools() {
-  const host = document.querySelector(".mbl-tools");
-  if (!host || $("rel-extra-tools")) return;
-  const wrap = document.createElement("div");
-  wrap.id = "rel-extra-tools"; wrap.className = "sliders";
-  wrap.innerHTML = RELIGHT_EXTRA_TOOLS.map((t) => t.color
-    ? `<label>${t.label} <input type="color" id="rel-x-${t.key}" value="${t.def}"></label>`
-    : `<label>${t.label} <input type="range" id="rel-x-${t.key}" min="${t.min}" max="${t.max}" step="0.01" value="${t.def}"></label>`
-  ).join("");
-  host.appendChild(wrap);
-  wrap.querySelectorAll("input").forEach((el) =>
+  // Populate the host index.html already provides (guarded on
+  // children): the old guard saw #rel-extra-tools existed and
+  // returned, so no extra tool ever rendered.
+  const host = $("rel-extra-tools");
+  // dataset.built: studio distribution moves the labels out of
+  // the host into tab groups, so children.length alone would
+  // rebuild (and duplicate) every extra tool on preset apply.
+  if (!host || host.dataset.built || host.children.length) return;
+  host.dataset.built = "1";
+  host.innerHTML = RELIGHT_EXTRA_TOOLS.map((t) => {
+    const stage = RELIGHT_EXTRA_STAGES[t.key] || "post";
+    return t.color
+      ? `<label data-rel-stage="${stage}">${t.label} ` +
+        `<input type="color" id="rel-x-${t.key}" ` +
+        `value="${t.def}"></label>`
+      : `<label data-rel-stage="${stage}">${t.label} ` +
+        `<input type="range" id="rel-x-${t.key}" min="${t.min}" ` +
+        `max="${t.max}" step="0.01" value="${t.def}"> ` +
+        `<output class="slider-value" id="rel-x-${t.key}-value" ` +
+        `for="rel-x-${t.key}">${t.def}</output></label>`;
+  }).join("");
+  host.querySelectorAll("input").forEach((el) =>
     el.addEventListener("input", () => {
+      const key = el.id.slice("rel-x-".length);
+      relightExtraDirty.add(key);
+      syncCanonicalLightFromExtra(key, el);
+      // Manually raising a light's intensity enables it; dropping
+      // it to 0 disables it. Untouched defaults never do either.
+      if (key === "back_intensity")
+        relightBackEnabled = Number(el.value) > 0;
+      if (key === "fill_intensity")
+        relightFillEnabled = Number(el.value) > 0;
+      if (key === "rim_intensity")
+        relightRimEnabled = Number(el.value) > 0;
+      syncExtraToolValue(key);
+      refreshDirtyBadges();
       clearTimeout(liveTimer); liveTimer = setTimeout(liveRelight, 20);
     }));
+  distributeRelightTools();
+  applyPassBadges();
+  if (typeof selectRelightStage === "function")
+    selectRelightStage(currentRelightStage);
 }
 function extraRelightSettings(settings) {
+  // Dirty fields only: sending every default overrode presets
+  // (fill/rim/ambient/post) and back_intensity's 0.8 default
+  // switched the back light on for every render.
   for (const t of RELIGHT_EXTRA_TOOLS) {
+    if (!relightExtraDirty.has(t.key)) continue;
     const el = $("rel-x-" + t.key);
     if (!el) continue;
     const v = t.color ? el.value : Number(el.value);
-    if (t.key.startsWith("fill_") || t.key.startsWith("rim_") &&
-        t.key !== "rim_strength" && t.key !== "rim_power" ||
-        t.key.startsWith("back_")) {
-      const [name, field] = t.key.split(/_(.+)/);
+    const nested = /^(fill|rim|back)_(intensity|color)$/.exec(t.key);
+    if (nested) {
+      const [, name, field] = nested;
       settings[name] = settings[name] || {};
       settings[name][field] = v;
-      if (name === "back" && field === "intensity" && v > 0)
-        settings.back.enabled = true;
     } else if (t.key.startsWith("key_")) {
+      settings.key = settings.key || {};
       settings.key[t.key.slice(4)] = v;
     } else settings[t.key] = v;
   }
+  if (settings.fill) settings.fill.enabled = relightFillEnabled;
+  if (settings.rim) settings.rim.enabled = relightRimEnabled;
+  if (settings.back) settings.back.enabled = relightBackEnabled;
   return settings;
 }
 
@@ -3018,8 +5338,15 @@ async function loadRelightSequence() {
   $("rel-result").hidden = true;
   $("rel-result").removeAttribute("src");
   $("rel-previews").innerHTML = "";
+  renderLookCards(true); // name cards immediately, thumbs replace
   lastLiveRelightError = "";
-  if (!job) { relPlayer.clear(); return; }
+  if (!job) {
+    relPlayer.clear();
+    relightKnownPasses = null; applyPassBadges();
+    relTimeline = null; renderTimeline();
+    setLooksStatus("Pick a job folder — looks apply live here.");
+    return;
+  }
   let r;
   try {
     r = await api("GET",
@@ -3033,6 +5360,9 @@ async function loadRelightSequence() {
   }
   if (token !== relLoadToken || $("rel-job").value.trim() !== job)
     return; // a newer pick won; never paint the older job
+  relightKnownPasses = (r && Array.isArray(r.passes))
+    ? r.passes : null;
+  applyPassBadges();
   if (r && r.frames && r.frames.length) {
     await relPlayer.loadSequence(r.frames, r.fps);
     $("rel-status").textContent =
@@ -3040,6 +5370,7 @@ async function loadRelightSequence() {
       (r.format ? ` (${r.format.toUpperCase()} sequence)` : "") +
       " — live relight previews the frame on screen.";
     liveRelight();
+    onRelightJobLoaded(job, r);
   } else if (r && r.video) {
     // Video-mode job: no sequence on disk; play the per-pass movie.
     await relPlayer.loadVideo(r.video, r.fps);
@@ -3047,10 +5378,13 @@ async function loadRelightSequence() {
       `Loaded per-pass movie (${(r.format || "video").toUpperCase()}` +
       (r.count ? `, ${r.count} frame(s)` : "") + ` @ ${r.fps} fps).`;
     liveRelight();
+    onRelightJobLoaded(job, r);
   } else {
     // Empty/missing/EXR-only: clear the previous clip instead of
     // leaving it playing under the new path, and name the fix.
     relPlayer.clear();
+    relTimeline = localTimelineFallback(job, 1, 24);
+    renderTimeline();
     $("rel-status").textContent = (r && r.warning) ||
       (r && r.error) ||
       "No source frames or movie found in that folder — pick a " +
@@ -3137,7 +5471,10 @@ async function probeGenerateInput(path, note) {
   // request Generate itself refuses; CRF/Export FPS likewise.
   const range = readGenerateRange();
   const crfRaw = $("gen-crf").value, fpsRaw = $("gen-fps").value;
-  const invalid = range.error ||
+  let formatInvalid = "";
+  try { collectOutputOptions("gen"); }
+  catch (e) { formatInvalid = e.message; }
+  const invalid = range.error || formatInvalid ||
     (!isWholeCrf(crfRaw)
       ? "Quality (CRF) must be a whole number 0-51 — fix it " +
         "before generating."
@@ -3177,6 +5514,7 @@ async function probeGenerateInput(path, note) {
       settings_in_output_name:
         $("gen-settings-in-output-name").checked,
       output_mode: $("gen-output-mode").value,
+      output_options: collectOutputOptions("gen"),
       exr_companion: $("gen-exr-companion").checked,
       image_format: $("gen-imgfmt").value,
       video_container: $("gen-container").value,
@@ -3347,7 +5685,11 @@ genStage.addEventListener("drop", (e) => {
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
   const path = file && ((window.amvfx && window.amvfx.pathForFile &&
     window.amvfx.pathForFile(file)) || file.path || "");
-  if (path) { $("gen-input").value = path; previewChosenClip(path); }
+  if (path) {
+    $("gen-input").value = path;
+    enforceFormatForInput();  // dropped still forces sequence/EXR
+    previewChosenClip(path);
+  }
   else if (file) $("gen-status").textContent =
     "Drop could not read that file's path — use Browse… instead.";
 });
@@ -3800,13 +6142,31 @@ $("looks-pick").addEventListener("click", () => pickInto("looks-image"));
 // tells it apart from a genuinely empty Scale, which means auto).
 // Refuse by field name, with the default, before any request.
 
-const STAGE_TOOLS = [{"key": "opacity", "label": "opacity", "def": 1.0, "min": 0, "max": 3}, {"key": "scale_x", "label": "scale x", "def": 1.0, "min": 0, "max": 3}, {"key": "scale_y", "label": "scale y", "def": 1.0, "min": 0, "max": 3}, {"key": "rotation_deg", "label": "rotation deg", "def": 0.0, "min": -2, "max": 2}, {"key": "flip_horizontal", "label": "flip horizontal", "def": 0.0, "min": -2, "max": 2}, {"key": "feather", "label": "feather", "def": 0.0, "min": -2, "max": 2}, {"key": "erode_alpha", "label": "erode alpha", "def": 0.0, "min": -2, "max": 2}, {"key": "dilate_alpha", "label": "dilate alpha", "def": 0.0, "min": -2, "max": 2}, {"key": "outline_width", "label": "outline width", "def": 0.0, "min": -2, "max": 2}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": -2, "max": 2}, {"key": "glow_strength", "label": "glow strength", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_offset_x", "label": "shadow offset x", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_offset_y", "label": "shadow offset y", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_blur_extra", "label": "shadow blur extra", "def": 0.0, "min": -2, "max": 2}, {"key": "shadow_color_mix", "label": "shadow color mix", "def": 0.0, "min": -2, "max": 2}, {"key": "contact_radius", "label": "contact radius", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_opacity", "label": "reflection opacity", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_blur", "label": "reflection blur", "def": 0.0, "min": -2, "max": 2}, {"key": "reflection_offset", "label": "reflection offset", "def": 0.0, "min": -2, "max": 2}, {"key": "color_match", "label": "color match", "def": 0.0, "min": -2, "max": 2}, {"key": "temperature_match", "label": "temperature match", "def": 0.0, "min": -2, "max": 2}, {"key": "brightness_match", "label": "brightness match", "def": 0.0, "min": -2, "max": 2}, {"key": "contrast_match", "label": "contrast match", "def": 0.0, "min": -2, "max": 2}, {"key": "saturation_match", "label": "saturation match", "def": 0.0, "min": -2, "max": 2}, {"key": "fog_strength", "label": "fog strength", "def": 0.0, "min": -2, "max": 2}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": -2, "max": 2}, {"key": "rim_width", "label": "rim width", "def": 0.0, "min": -2, "max": 2}, {"key": "rim_color_mix", "label": "rim color mix", "def": 0.0, "min": -2, "max": 2}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": -2, "max": 2}, {"key": "ambient_occlusion", "label": "ambient occlusion", "def": 0.0, "min": -2, "max": 2}, {"key": "ground_darkening", "label": "ground darkening", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_blur", "label": "backdrop blur", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_dim", "label": "backdrop dim", "def": 0.0, "min": -2, "max": 2}, {"key": "backdrop_saturation", "label": "backdrop saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "character_saturation", "label": "character saturation", "def": 1.0, "min": 0, "max": 3}, {"key": "character_brightness", "label": "character brightness", "def": 0.0, "min": -2, "max": 2}, {"key": "character_contrast", "label": "character contrast", "def": 1.0, "min": 0, "max": 3}, {"key": "character_temperature", "label": "character temperature", "def": 0.0, "min": -2, "max": 2}, {"key": "character_sharpen", "label": "character sharpen", "def": 0.0, "min": -2, "max": 2}, {"key": "character_blur", "label": "character blur", "def": 0.0, "min": -2, "max": 2}, {"key": "grain_match", "label": "grain match", "def": 0.0, "min": -2, "max": 2}, {"key": "vignette", "label": "vignette", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_screen", "label": "blend screen", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_multiply", "label": "blend multiply", "def": 0.0, "min": -2, "max": 2}, {"key": "blend_overlay", "label": "blend overlay", "def": 0.0, "min": -2, "max": 2}];
+const STAGE_TOOLS = [{"key": "opacity", "label": "opacity", "def": 1.0, "min": 0, "max": 1, "step": 0.01}, {"key": "scale_x", "label": "scale x", "def": 1.0, "min": 0.1, "max": 4, "step": 0.01}, {"key": "scale_y", "label": "scale y", "def": 1.0, "min": 0.1, "max": 4, "step": 0.01}, {"key": "rotation_deg", "label": "rotation deg", "def": 0.0, "min": -180, "max": 180, "step": 1}, {"key": "flip_horizontal", "label": "flip horizontal", "def": 0.0, "min": 0, "max": 1, "step": 1}, {"key": "feather", "label": "feather", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "erode_alpha", "label": "erode alpha", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "dilate_alpha", "label": "dilate alpha", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "outline_width", "label": "outline width", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "outline_strength", "label": "outline strength", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "glow_strength", "label": "glow strength", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "shadow_offset_x", "label": "shadow offset x", "def": 0.0, "min": -128, "max": 128, "step": 1}, {"key": "shadow_offset_y", "label": "shadow offset y", "def": 0.0, "min": -128, "max": 128, "step": 1}, {"key": "shadow_blur_extra", "label": "shadow blur extra", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "shadow_color_mix", "label": "shadow color mix", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "contact_radius", "label": "contact radius", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "reflection_opacity", "label": "reflection opacity", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "reflection_blur", "label": "reflection blur", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "reflection_offset", "label": "reflection offset", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "color_match", "label": "color match", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "temperature_match", "label": "temperature match", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "brightness_match", "label": "brightness match", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "contrast_match", "label": "contrast match", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "saturation_match", "label": "saturation match", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "fog_strength", "label": "fog strength", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "depth_blur", "label": "depth blur", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "rim_width", "label": "rim width", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "rim_color_mix", "label": "rim color mix", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "light_wrap", "label": "light wrap", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "ambient_occlusion", "label": "ambient occlusion", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "ground_darkening", "label": "ground darkening", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "backdrop_blur", "label": "backdrop blur", "def": 0.0, "min": 0, "max": 64, "step": 1}, {"key": "backdrop_dim", "label": "backdrop dim", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "backdrop_saturation", "label": "backdrop saturation", "def": 1.0, "min": 0, "max": 2, "step": 0.01}, {"key": "character_saturation", "label": "character saturation", "def": 1.0, "min": 0, "max": 2, "step": 0.01}, {"key": "character_brightness", "label": "character brightness", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "character_contrast", "label": "character contrast", "def": 1.0, "min": 0, "max": 2, "step": 0.01}, {"key": "character_temperature", "label": "character temperature", "def": 0.0, "min": -1, "max": 1, "step": 0.01}, {"key": "character_sharpen", "label": "character sharpen", "def": 0.0, "min": 0, "max": 2, "step": 0.01}, {"key": "character_blur", "label": "character blur", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "grain_match", "label": "grain match", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "vignette", "label": "vignette", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "blend_screen", "label": "blend screen", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "blend_multiply", "label": "blend multiply", "def": 0.0, "min": 0, "max": 1, "step": 0.01}, {"key": "blend_overlay", "label": "blend overlay", "def": 0.0, "min": 0, "max": 1, "step": 0.01}];
+function syncStageToolValue(key) {
+  const el = $("stage-x-" + key), out = $("stage-x-" + key + "-value");
+  if (el && out) out.textContent = String(Number(el.value));
+}
 function buildStageTools() {
   const host = $("stage-tools");
   if (!host || host.children.length) return;
+  // Backend-true ranges/steps per tool (STAGE_TOOLS mirrors the
+  // stage engine): the old uniform -2..2 made e.g. feather 32px
+  // or rotation 90 unreachable and opacity >1 meaningless.
   host.innerHTML = STAGE_TOOLS.map((t) =>
-    `<label>${t.label} <input type="range" id="stage-x-${t.key}" min="${t.min}" max="${t.max}" step="0.01" value="${t.def}"></label>`
+    `<label>${t.label} <input type="range" id="stage-x-${t.key}" ` +
+    `min="${t.min}" max="${t.max}" step="${t.step}" ` +
+    `value="${t.def}"> <output class="slider-value" ` +
+    `id="stage-x-${t.key}-value" for="stage-x-${t.key}">` +
+    `${t.def}</output></label>`
   ).join("");
+  host.querySelectorAll("input").forEach((el) =>
+    el.addEventListener("input", () => {
+      syncStageToolValue(el.id.slice("stage-x-".length));
+      // A stage-tool change invalidates the composite on screen,
+      // like every other stage input.
+      invalidateStageResult(true);
+    }));
 }
 function collectStageOptions() {
   buildStageTools();
@@ -3857,10 +6217,18 @@ $("stage-reset").addEventListener("click", () => {
   $("stage-shadow-softness").value = "6";
   $("stage-rim").value = "0.8";
   $("stage-look").value = "";
+  // Reset means the stage tools too, not just placement.
+  buildStageTools();
+  for (const t of STAGE_TOOLS) {
+    const el = $("stage-x-" + t.key);
+    if (el) el.value = t.def;
+    syncStageToolValue(t.key);
+  }
   invalidateStageResult(false);
   $("stage-status").textContent =
     "Placement reset: centred, feet at plate bottom, auto scale, " +
-    "default shadow/rim, no finish look — composite again to preview.";
+    "default shadow/rim, stage tools at defaults, no finish " +
+    "look — composite again to preview.";
 });
 async function runStage(outPath) {
   if (stageBusy) return;
@@ -3883,6 +6251,11 @@ async function runStage(outPath) {
     shadow_softness: nums["stage-shadow-softness"],
     rim_strength: nums["stage-rim"],
     look: $("stage-look").value || undefined,
+    alpha_quality: Number($("stage-alpha-quality").value),
+    light_position: $("stage-light-align").value ||
+      [Number($("stage-light-x").value),
+       Number($("stage-light-y").value),
+       Number($("stage-light-z").value)],
     stage_options: collectStageOptions() };
   if (nums.scale !== undefined) body.scale = nums.scale;
   if (outPath) body.out = outPath;
@@ -4137,3 +6510,341 @@ async function loadChangelog() {
   ).join("");
 }
 loadChangelog();
+
+// ---- Effects & Colour section (John 2026-12-20) ----
+// One shared panel in Generate / Relight / Stage: categorised
+// registry (all 153 tools + wheels/curves/qualifier/bloom/
+// shadow/cleaning), AE-style stack, DaVinci scopes, presets.
+const FX_CONTEXTS = {
+  generate: { host: "fx-generate",
+    job: () => $("rel-job").value, frame: () => 0 },
+  relight: { host: "fx-relight",
+    job: () => $("rel-job").value, frame: () => 0 },
+  stage: { host: "fx-stage",
+    job: () => $("stage-char").value,
+    frame: () => Number($("stage-frame").value || 0) },
+};
+let fxRegistry = null;
+let fxPresets = {};
+const fxStacks = { generate: [], relight: [], stage: [] };
+let fxUid = 0;
+
+function fxDescriptor(id) {
+  return (fxRegistry || []).find((e) => e.id === id);
+}
+function fxDefaultParams(desc) {
+  const params = {};
+  for (const [name, spec] of Object.entries(desc.params || {})) {
+    if (spec.default !== undefined && spec.default !== null)
+      params[name] = spec.default;
+    else if (name === "value" && spec.min !== undefined)
+      params[name] = spec.min;
+  }
+  return params;
+}
+function drawScopes(canvas, scopes, mode) {
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = "#101018"; ctx.fillRect(0, 0, W, H);
+  if (!scopes) return;
+  const bins = scopes.bins || 64;
+  const density = (grid, x0, w, colour) => {
+    let max = 1;
+    grid.forEach((row) => row.forEach((v) => { max = Math.max(max, v); }));
+    ctx.fillStyle = colour;
+    grid.forEach((row, y) => row.forEach((v, x) => {
+      if (!v) return;
+      ctx.globalAlpha = Math.min(1, v / max * 2);
+      ctx.fillRect(x0 + x * w / row.length, y * H / bins,
+                   Math.ceil(w / row.length), Math.ceil(H / bins));
+    }));
+    ctx.globalAlpha = 1;
+  };
+  if (mode === "histogram") {
+    const colours = ["#ff5566", "#55ff88", "#5599ff"];
+    scopes.histogram.forEach((counts, ch) => {
+      const max = Math.max(...counts, 1);
+      ctx.fillStyle = colours[ch]; ctx.globalAlpha = 0.65;
+      counts.forEach((c, i) => {
+        const h = c / max * H;
+        ctx.fillRect(i * W / bins, H - h, Math.ceil(W / bins), h);
+      });
+    });
+    ctx.globalAlpha = 1;
+  } else if (mode === "waveform") {
+    density(scopes.waveform, 0, W, "#cfe8ff");
+  } else if (mode === "parade") {
+    const colours = ["#ff8899", "#88ffaa", "#88bbff"];
+    scopes.parade.forEach((grid, ch) =>
+      density(grid, ch * W / 3, W / 3, colours[ch]));
+  } else if (mode === "vectorscope") {
+    density(scopes.vectorscope, W / 2 - H / 2, H, "#ffe9a8");
+    ctx.strokeStyle = "#445"; ctx.beginPath();
+    ctx.arc(W / 2, H / 2, H * 0.42, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+function renderFxStack(context) {
+  const host = $(FX_CONTEXTS[context].host);
+  if (!host) return;
+  const list = host.querySelector(".fx-stack");
+  list.innerHTML = "";
+  fxStacks[context].forEach((entry, idx) => {
+    const desc = fxDescriptor(entry.effect_id) || {};
+    const row = document.createElement("div");
+    row.className = "fx-row";
+    row.style.cssText = "border:1px solid var(--border,#444);" +
+      "border-radius:8px;padding:6px;margin:4px 0";
+    const head = document.createElement("div");
+    head.className = "row";
+    head.innerHTML =
+      `<label class="check"><input type="checkbox" class="fx-on" ` +
+      `${entry.enabled ? "checked" : ""}> ${esc(desc.label || entry.effect_id)}</label>` +
+      `<span class="pill">${esc(desc.category || "")}</span>` +
+      ((desc.needs || []).length
+        ? `<span class="pill" title="Pass-aware">needs ${desc.needs.join("+")}</span>` : "") +
+      `<button type="button" class="fx-up">↑</button>` +
+      `<button type="button" class="fx-down">↓</button>` +
+      `<button type="button" class="fx-del">✕</button>`;
+    row.appendChild(head);
+    const mixRow = document.createElement("label");
+    mixRow.innerHTML = `Mix <input type="range" class="fx-mix" ` +
+      `min="0" max="1" step="0.01" value="${entry.mix}">`;
+    row.appendChild(mixRow);
+    for (const [name, spec] of Object.entries(desc.params || {})) {
+      if (spec.min === undefined || spec.default === null) continue;
+      const lab = document.createElement("label");
+      const val = entry.params[name] !== undefined
+        ? entry.params[name] : spec.default;
+      lab.innerHTML = `${esc(name)} <input type="range" ` +
+        `data-param="${esc(name)}" min="${spec.min}" max="${spec.max}" ` +
+        `step="${spec.integer ? 1 : 0.01}" value="${val}"> ` +
+        `<output>${val}</output>`;
+      lab.querySelector("input").addEventListener("input", (e) => {
+        entry.params[name] = Number(e.target.value);
+        lab.querySelector("output").textContent = e.target.value;
+        scheduleFxPreview(context);
+      });
+      row.appendChild(lab);
+    }
+    head.querySelector(".fx-on").addEventListener("change", (e) => {
+      entry.enabled = e.target.checked; scheduleFxPreview(context);
+    });
+    mixRow.querySelector(".fx-mix").addEventListener("input", (e) => {
+      entry.mix = Number(e.target.value);
+      scheduleFxPreview(context);
+    });
+    head.querySelector(".fx-del").addEventListener("click", () => {
+      fxStacks[context].splice(idx, 1);
+      renderFxStack(context); scheduleFxPreview(context);
+    });
+    head.querySelector(".fx-up").addEventListener("click", () => {
+      if (idx > 0) {
+        [fxStacks[context][idx - 1], fxStacks[context][idx]] =
+          [fxStacks[context][idx], fxStacks[context][idx - 1]];
+        renderFxStack(context); scheduleFxPreview(context);
+      }
+    });
+    head.querySelector(".fx-down").addEventListener("click", () => {
+      const st = fxStacks[context];
+      if (idx < st.length - 1) {
+        [st[idx + 1], st[idx]] = [st[idx], st[idx + 1]];
+        renderFxStack(context); scheduleFxPreview(context);
+      }
+    });
+    list.appendChild(row);
+  });
+  if (!fxStacks[context].length)
+    list.innerHTML = "<p class='hint'>Stack empty — add an effect above.</p>";
+}
+const fxPreviewTimers = {};
+function scheduleFxPreview(context) {
+  clearTimeout(fxPreviewTimers[context]);
+  fxPreviewTimers[context] = setTimeout(
+    () => runFxPreview(context), 250);
+}
+async function runFxPreview(context) {
+  const host = $(FX_CONTEXTS[context].host);
+  const status = host.querySelector(".fx-status");
+  const job = FX_CONTEXTS[context].job();
+  if (!job) {
+    status.textContent = "Pick a job folder first — preview " +
+      "renders the stack on its frame, pass-aware.";
+    return;
+  }
+  status.textContent = "Rendering stack preview…";
+  const r = await api("POST", "/api/effects/apply", {
+    job_dir: job, frame: FX_CONTEXTS[context].frame(),
+    stack: fxStacks[context] }).catch((e) => ({ error: e.message }));
+  if (!r || r.error) {
+    status.textContent = "Error: " + ((r && r.error) || "failed");
+    return;
+  }
+  const img = host.querySelector(".fx-img");
+  img.src = await fileUrl(r.path) + "&t=" + Date.now();
+  img.hidden = false;
+  drawScopes(host.querySelector(".fx-scopes"), r.scopes,
+             host.querySelector(".fx-scope-mode").value);
+  host._fxScopes = r.scopes;
+  status.textContent = (r.notes || []).join(" · ") ||
+    "Stack preview rendered (pass-aware).";
+}
+function buildFxPanel(context) {
+  const host = $(FX_CONTEXTS[context].host);
+  if (!host || host.dataset.built) return;
+  host.dataset.built = "1";
+  host.innerHTML =
+    `<div class="row"><input class="fx-search" placeholder="Search effects…">` +
+    `<select class="fx-category"></select>` +
+    `<select class="fx-add-select"></select>` +
+    `<button type="button" class="fx-add">Add effect</button></div>` +
+    `<div class="row"><select class="fx-preset"></select>` +
+    `<button type="button" class="fx-preset-load">Load stack preset</button>` +
+    `<input class="fx-preset-name" placeholder="Preset name">` +
+    `<button type="button" class="fx-preset-save">Save stack</button></div>` +
+    `<div class="fx-stack"></div>` +
+    `<div class="row"><button type="button" class="fx-preview primary">Preview stack</button>` +
+    `<select class="fx-scope-mode"><option>histogram</option>` +
+    `<option>waveform</option><option>parade</option>` +
+    `<option>vectorscope</option></select></div>` +
+    `<canvas class="fx-scopes" width="480" height="140" ` +
+    `style="width:100%;max-width:480px;background:#101018;border-radius:8px"></canvas>` +
+    `<img class="fx-img result-img" alt="" hidden>` +
+    `<p class="hint fx-status" role="status" aria-live="polite"></p>`;
+  const catSel = host.querySelector(".fx-category");
+  const addSel = host.querySelector(".fx-add-select");
+  const fillAdd = () => {
+    const q = host.querySelector(".fx-search").value.toLowerCase();
+    const cat = catSel.value;
+    addSel.innerHTML = "";
+    (fxRegistry || [])
+      .filter((e) => (!cat || e.category === cat) &&
+        (!q || (e.label + " " + e.id).toLowerCase().includes(q)))
+      .forEach((e) => {
+        const o = document.createElement("option");
+        o.value = e.id; o.textContent = `${e.label} (${e.source})`;
+        addSel.appendChild(o);
+      });
+  };
+  catSel.innerHTML = "<option value=''>All categories</option>" +
+    ["Colour", "Blur/Sharpen", "Glow/Bloom", "Shadow", "Cleaning",
+     "Distortion", "Stylize"]
+      .map((c) => `<option>${c}</option>`).join("");
+  catSel.addEventListener("change", fillAdd);
+  host.querySelector(".fx-search").addEventListener("input", fillAdd);
+  fillAdd();
+  const presetSel = host.querySelector(".fx-preset");
+  const fillPresets = () => {
+    presetSel.innerHTML = Object.keys(fxPresets)
+      .map((n) => `<option>${esc(n)}</option>`).join("");
+  };
+  fillPresets();
+  host.querySelector(".fx-add").addEventListener("click", () => {
+    const desc = fxDescriptor(addSel.value);
+    if (!desc) return;
+    fxStacks[context].push({
+      uid: "fx" + (++fxUid), effect_id: desc.id, enabled: true,
+      mix: 1, params: fxDefaultParams(desc) });
+    renderFxStack(context); scheduleFxPreview(context);
+  });
+  host.querySelector(".fx-preset-load").addEventListener("click", () => {
+    const stack = fxPresets[presetSel.value] || [];
+    fxStacks[context] = stack.map((e) => ({
+      uid: "fx" + (++fxUid), effect_id: e.effect_id,
+      enabled: e.enabled !== false, mix: e.mix ?? 1,
+      params: { ...(e.params || {}) } }));
+    renderFxStack(context); scheduleFxPreview(context);
+  });
+  host.querySelector(".fx-preset-save").addEventListener("click",
+    async () => {
+      const presetName = host.querySelector(".fx-preset-name").value.trim();
+      if (!presetName) return;
+      const r = await api("POST", "/api/effects/preset",
+        { name: presetName, stack: fxStacks[context] })
+        .catch((e) => ({ error: e.message }));
+      if (r && !r.error) {
+        fxPresets[presetName] = fxStacks[context]; fillPresets();
+        host.querySelector(".fx-status").textContent =
+          `Saved stack preset “${presetName}”.`;
+      }
+    });
+  host.querySelector(".fx-preview").addEventListener("click",
+    () => runFxPreview(context));
+  host.querySelector(".fx-scope-mode").addEventListener("change",
+    (e) => drawScopes(host.querySelector(".fx-scopes"),
+                      host._fxScopes, e.target.value));
+  renderFxStack(context);
+}
+async function loadFxRegistry() {
+  const r = await api("GET", "/api/effects").catch(() => null);
+  if (!r) return;
+  fxRegistry = r.effects || [];
+  fxPresets = r.presets || {};
+  Object.keys(FX_CONTEXTS).forEach(buildFxPanel);
+}
+loadFxRegistry();
+
+// ---- Stage light XYZ pad ----
+function syncStageLightPad() {
+  const pad = $("stage-light-pad"), dot = $("stage-light-dot");
+  if (!pad || !dot) return;
+  const x = Number($("stage-light-x").value);
+  const z = Number($("stage-light-z").value);
+  dot.style.left = ((x / 1.5) * 0.5 + 0.5) * 100 + "%";
+  dot.style.top = (0.5 - (z / 1.5) * 0.5) * 100 + "%";
+  for (const k of ["x", "y", "z"])
+    $("stage-light-" + k + "-value").textContent =
+      $("stage-light-" + k).value;
+  const hint = $("stage-light-hint");
+  if (hint) hint.textContent = z < -0.15
+    ? "Light behind character: shadow falls toward camera, " +
+      "blending into the character base and floor."
+    : z > 0.15
+      ? "Light in front: shadow falls away behind the character."
+      : "Side light: shadow falls to the opposite side; " +
+        "lower Y = longer, softer shadow.";
+}
+for (const k of ["x", "y", "z"]) {
+  const el = $("stage-light-" + k);
+  if (el) el.addEventListener("input", () => {
+    $("stage-light-align").value = "";
+    syncStageLightPad();
+  });
+}
+const stageLightPad = $("stage-light-pad");
+if (stageLightPad) {
+  const drag = (e) => {
+    const r = stageLightPad.getBoundingClientRect();
+    const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    $("stage-light-x").value = ((fx - 0.5) * 3).toFixed(2);
+    $("stage-light-z").value = ((0.5 - fy) * 3).toFixed(2);
+    $("stage-light-align").value = "";
+    syncStageLightPad();
+  };
+  stageLightPad.addEventListener("pointerdown", (e) => {
+    stageLightPad.setPointerCapture(e.pointerId); drag(e);
+    const move = (ev) => drag(ev);
+    const up = () => {
+      stageLightPad.removeEventListener("pointermove", move);
+      stageLightPad.removeEventListener("pointerup", up);
+    };
+    stageLightPad.addEventListener("pointermove", move);
+    stageLightPad.addEventListener("pointerup", up);
+  });
+}
+const stageLightAlign = $("stage-light-align");
+if (stageLightAlign) stageLightAlign.addEventListener("change", () => {
+  const presets = { three_quarter: [0.55, 1.35, 0.65],
+    front: [0, 1.3, 1], behind: [0, 1.3, -1],
+    left: [-1, 1.2, 0.15], right: [1, 1.2, 0.15],
+    top: [0, 2, 0.25], low_front: [0.35, 0.35, 1],
+    low_behind: [-0.35, 0.35, -1] };
+  const p = presets[stageLightAlign.value];
+  if (p) {
+    $("stage-light-x").value = p[0];
+    $("stage-light-y").value = p[1];
+    $("stage-light-z").value = p[2];
+    syncStageLightPad();
+  }
+});
+syncStageLightPad();

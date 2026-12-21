@@ -33,6 +33,12 @@ def test_animation_loop_select_is_the_one_read():
 
 def test_js_id_refs_exist_in_html():
     ids = set(re.findall(r'id="([^"]+)"', HTML))
+    # v0.253.0 Relight Studio builds its chrome (tabs, light list,
+    # overlays, timeline) in JS; ids it creates via innerHTML or
+    # .id assignment exist just as surely as static HTML ids.
+    ids |= set(re.findall(r'id=\\"([a-z0-9-]+)\\"', JS))
+    ids |= set(re.findall(r'id="([a-z0-9-]+)"', JS))
+    ids |= set(re.findall(r'\.id = "([a-z0-9-]+)"', JS))
     refs = set(re.findall(r'\$\("([a-z0-9-]+)"\)', JS))
     # slider readouts are addressed as id + "-value" dynamically
     assert sorted(r for r in refs if r not in ids) == []

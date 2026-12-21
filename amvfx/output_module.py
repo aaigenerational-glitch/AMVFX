@@ -18,6 +18,8 @@ rules as this app encodes them. AMVFX encodes passes as pictures, so
 no video codec here carries a real alpha channel: the alpha pass is
 a grayscale movie/sequence, not transparency -- say so, don't imply.
 """
+import math
+import numbers
 import os
 
 from . import naming
@@ -226,17 +228,31 @@ def resolve(input_path, output_mode=None, exr_companion=None,
             "warnings": warnings}
 
 
-def describe(resolved, passes):
-    """Exact files a job will produce, for UI/manifest honesty."""
+def describe(resolved, passes, starting_frame=None):
+    """Exact files a job will produce, for UI/manifest honesty.
+
+    ``starting_frame`` (or resolved["starting_frame"]) is reflected
+    in the frame pattern: a job numbered from frame 100 used to
+    describe itself as frame_%04d, implying a frame_0000 that will
+    never exist."""
     mode = resolved["mode"]
+    if starting_frame is None:
+        starting_frame = resolved.get("starting_frame", 0)
+    try:
+        starting_frame = int(starting_frame or 0)
+    except (TypeError, ValueError):
+        starting_frame = 0
+    suffix = (f" (from frame_{starting_frame:04d})"
+              if starting_frame else "")
     files = []
     if mode == "sequence":
         ext = IMAGE_SPECS[resolved["image_format"]]["ext"]
-        files += [f"{p}/frame_%04d{ext}" for p in passes]
+        files += [f"{p}/frame_%04d{ext}{suffix}" for p in passes]
     elif mode == "video":
         files += [f"{p}.{resolved['video_container']}" for p in passes]
     if mode == "exr" or resolved["exr_companion"]:
-        files.append("exr/frame_%04d.exr (multi-layer, all passes)")
+        files.append(
+            f"exr/frame_%04d.exr{suffix} (multi-layer, all passes)")
     files.append("manifest.json")
     return files
 
@@ -421,22 +437,96 @@ OPTION_DEFAULTS = {
 }
 _HARDWARE = ("software", "auto", "nvenc", "qsv", "videotoolbox",
              "vaapi", "amf")
+# Codec profile/level allowlists: a free-form token used to reach
+# ffmpeg verbatim and fail (or worse, be ignored) after generation.
+_CODEC_PROFILES = {
+    "h264": ("baseline", "main", "high", "high10", "high422",
+             "high444"),
+    "h265": ("main", "main10", "main12"),
+    "vp9": (),
+    "prores": (),
+}
+_CODEC_LEVELS = {
+    "h264": ("1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2",
+             "3", "3.1", "3.2", "4", "4.1", "4.2", "5", "5.1",
+             "5.2", "6", "6.1", "6.2"),
+    "h265": ("1", "2", "2.1", "3", "3.1", "4", "4.1", "5", "5.1",
+             "5.2", "6", "6.1", "6.2"),
+    "vp9": (),
+    "prores": (),
+}
 
 
-def validate_options(options):
-    opts = dict(OPTION_DEFAULTS)
-    if options is None:
-        return opts
-    if not isinstance(options, dict):
-        raise ValueError("output_options must be an object")
-    unknown = set(options) - set(OPTION_DEFAULTS)
-    if unknown:
+def _finite_number(key, value):
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{key} must be a number, got {value!r}")
+    # Finite-check BEFORE int(): int(inf)/int(nan) raise
+    # OverflowError/ValueError with messages that name neither the
+    # option nor the fix, and huge ints must not reach float().
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{key} must be finite, got {value!r}")
+    return value
+
+
+def _int_option(opts, key, lo, hi, truncate=False):
+    v = _finite_number(key, opts[key])
+    if not lo <= v <= hi or (int(v) != v and not truncate):
         raise ValueError(
-            f"unknown output option(s) {sorted(unknown)}; valid: "
-            f"{sorted(OPTION_DEFAULTS)}")
-    opts.update(options)
+            f"{key} must be an integer in [{lo}, {hi}], got {v!r}")
+    # truncate=True (jpeg_quality/png_compression): the writers
+    # int() these, so 95.1 and 95.9 write identical bytes and must
+    # validate/fingerprint identically instead of one being refused
+    # and the other a different job.
+    opts[key] = int(v)
+
+
+def _float_option(opts, key, lo, hi):
+    v = _finite_number(key, opts[key])
+    if not lo <= v <= hi:
+        raise ValueError(f"{key} must be in [{lo}, {hi}], got {v!r}")
+    opts[key] = float(v)
+
+
+def validate_options(options, mode=None, image_format=None,
+                     codec=None, passes=None, exr_companion=None):
+    """Validated options dict, or ValueError naming the fix.
+
+    Optional context (mode/image_format/codec/passes) enables the
+    cross-checks that need it -- JPEG+16-bit, channels without an
+    alpha pass, hardware encoding for VP9/ProRes, options that
+    cannot change the bytes in the chosen mode -- so callers that
+    know the job fail BEFORE generation instead of inside ffmpeg
+    or the image writer after it. Without context only the
+    context-free rules apply (back-compat for stored settings)."""
+    opts = dict(OPTION_DEFAULTS)
+    if options is not None:
+        if not isinstance(options, dict):
+            raise ValueError("output_options must be an object")
+        unknown = set(options) - set(OPTION_DEFAULTS)
+        if unknown:
+            raise ValueError(
+                f"unknown output option(s) {sorted(unknown)}; valid: "
+                f"{sorted(OPTION_DEFAULTS)}")
+        opts.update(options)
+    if mode is not None:
+        mode = str(mode).lower()
+        if mode not in OUTPUT_MODES:
+            raise ValueError(f"output mode must be one of "
+                             f"{OUTPUT_MODES}, got {mode!r}")
+    if image_format is not None:
+        image_format = str(image_format).lower()
+        if image_format not in IMAGE_SPECS:
+            raise ValueError(f"image_format must be one of "
+                             f"{tuple(IMAGE_SPECS)}, "
+                             f"got {image_format!r}")
+    if codec is not None:
+        codec = str(codec).lower()
+        if codec not in CODEC_SPECS:
+            raise ValueError(f"video codec must be one of "
+                             f"{tuple(CODEC_SPECS)}, got {codec!r}")
     if opts["channels"] not in ("rgb", "alpha", "rgb_alpha"):
         raise ValueError("channels must be rgb, alpha or rgb_alpha")
+    _int_option(opts, "depth", 8, 16)
     if opts["depth"] not in (8, 16):
         raise ValueError("depth must be 8 or 16")
     if opts["rate_control"] not in ("crf", "cbr", "vbr"):
@@ -447,39 +537,247 @@ def validate_options(options):
         raise ValueError("exr_depth must be half or float")
     if opts["exr_compression"] not in ("zip", "none", "rle", "piz"):
         raise ValueError("exr_compression must be zip/none/rle/piz")
-    for k in ("resize_width", "resize_height", "crop_top",
-              "crop_bottom", "crop_left", "crop_right",
-              "keyframe_distance", "starting_frame"):
-        v = opts[k]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) \
-                or int(v) != v or v < 0:
-            raise ValueError(f"{k} must be a non-negative integer")
-        opts[k] = int(v)
-    for k, lo, hi in (("resize_percent", 0, 400),
-                      ("jpeg_quality", 1, 100),
-                      ("png_compression", 0, 9),
-                      ("bitrate_mbps", 0.1, 1000),
-                      ("max_bitrate_mbps", 0, 1000),
-                      ("prores_profile", 0, 5)):
-        v = opts[k]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) \
-                or not lo <= v <= hi:
-            raise ValueError(f"{k} must be in [{lo}, {hi}]")
+    _int_option(opts, "resize_width", 0, 16384)
+    _int_option(opts, "resize_height", 0, 16384)
+    for k in ("crop_top", "crop_bottom", "crop_left", "crop_right"):
+        _int_option(opts, k, 0, 10 ** 9)
+    _int_option(opts, "keyframe_distance", 0, 10000)
+    _int_option(opts, "starting_frame", 0, 999999)
+    _int_option(opts, "jpeg_quality", 1, 100, truncate=True)
+    _int_option(opts, "png_compression", 0, 9, truncate=True)
+    _int_option(opts, "prores_profile", 0, 5)
+    _float_option(opts, "resize_percent", 0, 400)
+    _float_option(opts, "bitrate_mbps", 0.1, 1000)
+    _float_option(opts, "max_bitrate_mbps", 0, 1000)
     for k in ("premultiplied", "lock_aspect", "skip_existing"):
         if not isinstance(opts[k], bool):
             raise ValueError(f"{k} must be true or false")
+    if opts["resize_percent"] and (opts["resize_width"]
+                                   or opts["resize_height"]):
+        raise ValueError(
+            "resize_percent and resize_width/resize_height are "
+            "mutually exclusive -- set a percent OR explicit "
+            "dimensions, not both (one used to silently win)")
+    if opts["max_bitrate_mbps"] and opts["rate_control"] != "vbr":
+        raise ValueError(
+            "max_bitrate_mbps only applies with rate_control='vbr' "
+            f"(got rate_control={opts['rate_control']!r}); in crf/cbr "
+            "mode it changed nothing -- set rate_control='vbr' or "
+            "clear max_bitrate_mbps")
     for k in ("codec_profile", "codec_level"):
         if not isinstance(opts[k], str) or \
                 any(c in opts[k] for c in " \t;|&$`"):
             raise ValueError(f"{k} must be a simple token")
+        opts[k] = opts[k].strip().lower()
+    if codec is not None:
+        profiles = _CODEC_PROFILES[codec]
+        levels = _CODEC_LEVELS[codec]
+        if opts["codec_profile"] and \
+                opts["codec_profile"] not in profiles:
+            raise ValueError(
+                f"codec_profile {opts['codec_profile']!r} is not "
+                f"valid for {codec}"
+                + (f" (valid: {', '.join(profiles)})" if profiles
+                   else " -- this codec takes no profile; clear "
+                        "codec_profile (ProRes quality is "
+                        "prores_profile)"))
+        if opts["codec_level"] and opts["codec_level"] not in levels:
+            raise ValueError(
+                f"codec_level {opts['codec_level']!r} is not valid "
+                f"for {codec}"
+                + (f" (valid: {', '.join(levels)})" if levels
+                   else " -- this codec takes no level; clear "
+                        "codec_level"))
+    else:
+        all_profiles = sorted({p for ps in _CODEC_PROFILES.values()
+                               for p in ps})
+        all_levels = sorted({lv for ls in _CODEC_LEVELS.values()
+                             for lv in ls})
+        if opts["codec_profile"] and \
+                opts["codec_profile"] not in all_profiles:
+            raise ValueError(
+                f"codec_profile must be one of {all_profiles}, "
+                f"got {opts['codec_profile']!r}")
+        if opts["codec_level"] and \
+                opts["codec_level"] not in all_levels:
+            raise ValueError(
+                f"codec_level must be one of {all_levels}, "
+                f"got {opts['codec_level']!r}")
+    # --- context cross-checks (only when the caller knows) ---
+    if passes is not None and opts["channels"] in ("alpha",
+                                                   "rgb_alpha") \
+            and "alpha" not in passes:
+        raise ValueError(
+            f"channels={opts['channels']} needs an alpha pass in "
+            f"the job, but passes are {sorted(passes)} -- add the "
+            "alpha pass or set channels='rgb'")
+    if codec in ("vp9", "prores") and \
+            opts["hardware_encoding"] not in ("software", "auto"):
+        raise ValueError(
+            f"hardware_encoding={opts['hardware_encoding']!r} has "
+            f"no {codec} encoder here -- {codec} encodes in "
+            "software; set hardware_encoding='software' (or 'auto' "
+            "to fall back with a note)")
+    if codec == "prores" and opts["rate_control"] != "crf":
+        raise ValueError(
+            "ProRes quality is fixed by prores_profile; "
+            f"rate_control={opts['rate_control']!r} cannot apply -- "
+            "set rate_control='crf' (the default) and choose a "
+            "prores_profile")
+    if mode == "sequence" and image_format == "jpeg":
+        if opts["depth"] == 16:
+            raise ValueError(
+                "JPEG is 8-bit only: depth=16 cannot apply -- set "
+                "depth=8, or choose PNG/TIFF for 16-bit")
+        if opts["channels"] == "rgb_alpha":
+            raise ValueError(
+                "JPEG cannot carry an alpha channel: "
+                "channels='rgb_alpha' needs PNG or TIFF")
+    if mode == "video":
+        if opts["channels"] != "rgb":
+            raise ValueError(
+                f"channels={opts['channels']!r} cannot apply to "
+                "video output: pass movies carry no alpha channel "
+                "(the alpha pass exports as a grayscale movie) -- "
+                "set channels='rgb', or use an image sequence / "
+                "EXR for alpha channels")
+        if opts["depth"] != 8:
+            raise ValueError(
+                "depth=16 cannot apply to video output (codec bit "
+                "depth is fixed by the codec/profile) -- set "
+                "depth=8, or use a 16-bit image sequence / EXR")
+        if opts["skip_existing"]:
+            raise ValueError(
+                "skip_existing applies to image-sequence/EXR "
+                "frames; video output always re-encodes -- turn "
+                "skip_existing off for video")
+    if mode == "exr":
+        if opts["channels"] != "rgb":
+            raise ValueError(
+                f"channels={opts['channels']!r} cannot apply to "
+                "multi-layer EXR (every pass is its own layer, "
+                "alpha included) -- set channels='rgb'")
+        if opts["depth"] != 8:
+            raise ValueError(
+                "depth cannot apply to multi-layer EXR -- EXR "
+                "precision is exr_depth ('half'/'float'); set "
+                "depth=8")
     return opts
+
+
+def scoped_options(opts, mode=None, image_format=None, codec=None,
+                   exr_companion=False):
+    """Only the options that can change this job's bytes.
+
+    Fingerprints used to record every non-default option, so a
+    JPEG-quality tweak busted resume for a PNG job (and a ProRes
+    profile for an H.264 job) while int-valued floats (95.1 vs
+    95.9, both written as 95) read as different jobs. validate_
+    options already normalises int fields to int; this drops the
+    mode/codec/format-irrelevant rest."""
+    keep = {"resize_width", "resize_height", "resize_percent",
+            "crop_top", "crop_bottom", "crop_left", "crop_right",
+            "starting_frame", "skip_existing"}
+    if opts.get("resize_width") or opts.get("resize_height") \
+            or opts.get("resize_percent"):
+        keep.add("lock_aspect")
+    if mode == "sequence":
+        keep.add("channels")
+        if opts.get("channels") == "rgb_alpha":
+            keep.add("premultiplied")
+        if image_format == "jpeg":
+            keep.add("jpeg_quality")
+        elif image_format == "png":
+            keep.add("png_compression")
+            keep.add("depth")
+        elif image_format == "tiff":
+            keep.add("depth")
+        else:
+            keep.update(("depth", "jpeg_quality", "png_compression"))
+    elif mode == "video":
+        keep.update(("hardware_encoding", "keyframe_distance"))
+        if codec == "prores":
+            keep.add("prores_profile")
+        else:
+            keep.update(("rate_control", "codec_profile",
+                         "codec_level"))
+            if opts.get("rate_control") in ("cbr", "vbr"):
+                keep.add("bitrate_mbps")
+            if opts.get("rate_control") == "vbr":
+                keep.add("max_bitrate_mbps")
+    elif mode is None:
+        keep = set(OPTION_DEFAULTS)
+    if mode == "exr" or exr_companion:
+        keep.update(("exr_depth", "exr_compression"))
+    return {k: opts[k] for k in sorted(keep) if k in opts}
+
+
+def output_dimensions(width, height, opts):
+    """(w, h) transform_frame produces for a width x height frame
+    (crop -> resize; channels do not change dimensions)."""
+    w, h = int(width), int(height)
+    w -= opts.get("crop_left", 0) + opts.get("crop_right", 0)
+    h -= opts.get("crop_top", 0) + opts.get("crop_bottom", 0)
+    if w < 1 or h < 1:
+        raise ValueError(
+            f"crop leaves nothing of {width}x{height}")
+    tw = opts.get("resize_width", 0)
+    th = opts.get("resize_height", 0)
+    if opts.get("resize_percent"):
+        tw = max(1, round(w * opts["resize_percent"] / 100))
+        th = max(1, round(h * opts["resize_percent"] / 100))
+    elif tw or th:
+        if opts.get("lock_aspect", True):
+            if tw and not th:
+                th = max(1, round(h * tw / w))
+            elif th and not tw:
+                tw = max(1, round(w * th / h))
+            elif tw and th:
+                scale = min(tw / w, th / h)
+                tw = max(1, round(w * scale))
+                th = max(1, round(h * scale))
+        else:
+            tw, th = tw or w, th or h
+    return (tw or w), (th or h)
 
 
 def transform_frame(arr, alpha, opts):
     """Crop -> resize -> channels/premultiply, AE order."""
     import numpy as np
     a = np.asarray(arr, dtype=np.float32)
+    if a.ndim not in (2, 3) or 0 in a.shape:
+        raise ValueError(
+            f"transform_frame needs a (H, W) or (H, W, C) frame, "
+            f"got shape {a.shape}")
     h, w = a.shape[:2]
+    if alpha is not None:
+        alpha = np.asarray(alpha, dtype=np.float32)
+        if alpha.ndim == 3 and alpha.shape[:2] == (h, w) \
+                and alpha.shape[2] in (1, 3):
+            # Relight reads pass frames as RGB, so its alpha
+            # arrives grey-replicated (H, W, 3); accept that (and
+            # H, W, 1) by reducing to the single matte channel.
+            # Channels that disagree are not a matte at all.
+            if alpha.shape[2] == 3 and not (
+                    np.allclose(alpha[..., 0], alpha[..., 1])
+                    and np.allclose(alpha[..., 0], alpha[..., 2])):
+                raise ValueError(
+                    f"alpha shape {alpha.shape} has differing "
+                    "channels; a matte must be single-channel or "
+                    "grey-replicated")
+            alpha = alpha[..., 0]
+        if alpha.shape != (h, w):
+            # A mismatched matte used to broadcast/crop/resize into
+            # a silently wrong composite (or crash inside cv2).
+            raise ValueError(
+                f"alpha shape {alpha.shape} does not match frame "
+                f"shape {(h, w)}")
+    if opts.get("resize_percent") and (opts.get("resize_width")
+                                       or opts.get("resize_height")):
+        raise ValueError(
+            "resize_percent and resize_width/resize_height are "
+            "mutually exclusive -- set a percent OR explicit "
+            "dimensions, not both")
     t, b = opts["crop_top"], opts["crop_bottom"]
     l, r = opts["crop_left"], opts["crop_right"]
     if t or b or l or r:

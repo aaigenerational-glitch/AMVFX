@@ -859,6 +859,855 @@
         if (addControls) addControls(comp, settings);
         return {names: names, replaced: replaced};
     }
+/* AMVFX_TIMELINE_CORE_BEGIN */
+/* ---------- timeline -> AE comp builder (v0.254.0) ----------
+ * Consumes an amvfx-timeline document (kind "amvfx-timeline",
+ * schema 1, amvfx/timeline.py): imports media (deduped by file
+ * path), builds ONE comp at the timeline fps/size/duration and
+ * stacks layers bottom-to-top with startTime/in/out derived
+ * from start_frame/in_frame/duration_frames, so splits, cuts
+ * and duplicates survive as separate trimmed AE layers.
+ * Blend modes map to the BlendingMode enum (named fallback to
+ * Normal when the enum member is unavailable), opacity (incl.
+ * opacity keyframes), guide/enabled, adjustment/effect layers
+ * (adjustmentLayer=true + probed built-in effects at defaults,
+ * parameter translation named as not done), overlay solids /
+ * gradients approximated (solid + Ramp effect when probed,
+ * else a named solid), light layers via the existing relight
+ * rig builder (opts.buildRig), relight layers as record-only
+ * controls nulls (opts.addControls) or plain nulls, markers at
+ * scene_cuts, ONE undo group. Every clamp/skip is named in the
+ * returned notes -- nothing is silently dropped or retimed.
+ * Media must resolve inside tl.job_dir; escaping layers are
+ * skipped by name. This block is mirrored verbatim into the
+ * CEP host, the ScriptUI panel and the generated desktop
+ * transfer script (amvfx/host_detect.py extracts it between
+ * the CORE markers), so keep it ES3 and dependency-light:
+ * opts = {buildRig(comp, settings, addControls),
+ *         addControls(comp, settings)} -- both optional. */
+var AMVFX_TL_BLEND_MODES = {
+    normal: "NORMAL", multiply: "MULTIPLY", screen: "SCREEN",
+    overlay: "OVERLAY", add: "ADD", subtract: "SUBTRACT",
+    divide: "DIVIDE", soft_light: "SOFT_LIGHT",
+    hard_light: "HARD_LIGHT", color_dodge: "COLOR_DODGE",
+    color_burn: "COLOR_BURN", linear_dodge: "LINEAR_DODGE",
+    darken: "DARKEN", lighten: "LIGHTEN",
+    difference: "DIFFERENCE"};
+/* AMVFX post-effect type -> built-in AE effect candidates
+ * (matchName, displayName). Probed against app.effects before
+ * use; added at AE defaults with a note (the AMVFX value is
+ * named, not translated -- the scales differ per effect). */
+var AMVFX_TL_EFFECT_MAP = {
+    blur_amount: [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    depth_blur: [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    diffusion: [["ADBE Gaussian Blur 2", "Gaussian Blur"]],
+    saturation: [["ADBE HUE SATURATION", "Hue/Saturation"]],
+    vibrance: [["ADBE HUE SATURATION", "Hue/Saturation"]],
+    hue_shift: [["ADBE HUE SATURATION", "Hue/Saturation"]],
+    grayscale: [["ADBE HUE SATURATION", "Hue/Saturation"],
+                ["ADBE Black&White", "Black & White"]],
+    temperature: [["ADBE CurvesCustom", "Curves"],
+                  ["ADBE Tint", "Tint"]],
+    tint: [["ADBE Tint", "Tint"],
+           ["ADBE CurvesCustom", "Curves"]],
+    highlights: [["ADBE CurvesCustom", "Curves"]],
+    shadows_lift: [["ADBE CurvesCustom", "Curves"]],
+    whites: [["ADBE CurvesCustom", "Curves"]],
+    blacks: [["ADBE CurvesCustom", "Curves"]],
+    lift: [["ADBE CurvesCustom", "Curves"]],
+    gain: [["ADBE CurvesCustom", "Curves"],
+           ["ADBE Exposure2", "Exposure"]],
+    gamma: [["ADBE CurvesCustom", "Curves"],
+            ["ADBE Exposure2", "Exposure"]],
+    exposure: [["ADBE Exposure2", "Exposure"],
+               ["ADBE CurvesCustom", "Curves"]],
+    glow_strength: [["ADBE Glo2", "Glow"]],
+    halation: [["ADBE Glo2", "Glow"]],
+    sharpen: [["ADBE Sharpen", "Sharpen"]],
+    clarity: [["ADBE Sharpen", "Sharpen"],
+              ["ADBE CurvesCustom", "Curves"]],
+    invert: [["ADBE Invert", "Invert"]]};
+var AMVFX_TL_SEQ_EXTS = ["png", "jpg", "jpeg", "tif", "tiff",
+                         "exr"];
+var AMVFX_TL_VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+function amvfxTlNum(v, fallback) {
+    var n = (typeof v === "number") ? v : parseFloat(v);
+    return isFinite(n) ? n : fallback;
+}
+function amvfxTlInt(v, fallback) {
+    var n = amvfxTlNum(v, NaN);
+    return isFinite(n) ? Math.floor(n) : fallback;
+}
+function amvfxTlClamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+function amvfxTlHexRgb(hex, fallback) {
+    var h = String(hex || "").replace("#", "");
+    if (h.length === 3)
+        h = h.charAt(0) + h.charAt(0) + h.charAt(1) +
+            h.charAt(1) + h.charAt(2) + h.charAt(2);
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) return fallback;
+    return [parseInt(h.substring(0, 2), 16) / 255,
+            parseInt(h.substring(2, 4), 16) / 255,
+            parseInt(h.substring(4, 6), 16) / 255];
+}
+function amvfxTlStringify(value) {
+    if (value === null || value === undefined) return "null";
+    if (typeof value === "number")
+        return isFinite(value) ? String(value) : "null";
+    if (typeof value === "boolean")
+        return value ? "true" : "false";
+    if (typeof value === "string")
+        return '"' + String(value).replace(/\\/g, "\\\\")
+            .replace(/"/g, '\\"').replace(/\r/g, "\\r")
+            .replace(/\n/g, "\\n")
+            .replace(/[\u0000-\u001f]/g, " ") + '"';
+    var parts = [], i;
+    if (value instanceof Array) {
+        for (i = 0; i < value.length; i++)
+            parts.push(amvfxTlStringify(value[i]));
+        return "[" + parts.join(",") + "]";
+    }
+    for (var key in value)
+        if (value.hasOwnProperty(key))
+            parts.push(amvfxTlStringify(key) + ":" +
+                       amvfxTlStringify(value[key]));
+    return "{" + parts.join(",") + "}";
+}
+function amvfxTlNormPath(p) {
+    return String(p || "").replace(/\\/g, "/")
+        .replace(/\/+$/, "");
+}
+/* Resolve media inside jobDir. Returns {path} or {error} --
+ * absolute media outside the job and ".." escapes are refused
+ * (a crafted timeline must not import arbitrary files). */
+function amvfxTlResolveMedia(jobDir, media) {
+    var root = amvfxTlNormPath(jobDir);
+    if (!root) return {error: "timeline has no job_dir, so " +
+        "media '" + media + "' cannot be resolved"};
+    var raw = String(media || "").replace(/\\/g, "/");
+    var isAbs = raw.charAt(0) === "/" ||
+        /^[A-Za-z]:\//.test(raw);
+    var joined = isAbs ? raw : root + "/" + raw;
+    var parts = joined.split("/"), out = [], i, part;
+    for (i = 0; i < parts.length; i++) {
+        part = parts[i];
+        if (part === "" || part === ".") {
+            if (i === 0 && joined.charAt(0) === "/")
+                out.push("");
+            continue;
+        }
+        if (part === "..") {
+            if (out.length > 1 ||
+                    (out.length === 1 && out[0] !== "" &&
+                     !/^[A-Za-z]:$/.test(out[0])))
+                out.pop();
+            else return {error: "media '" + media +
+                "' escapes the job folder " + root};
+            continue;
+        }
+        out.push(part);
+    }
+    var resolved = out.join("/");
+    var rootLow = root.toLowerCase(), resLow =
+        resolved.toLowerCase();
+    if (resLow !== rootLow &&
+            resLow.indexOf(rootLow + "/") !== 0)
+        return {error: "media '" + media +
+            "' escapes the job folder " + root};
+    return {path: resolved};
+}
+function amvfxTlNaturalCompare(a, b) {
+    var an = String(a), bn = String(b), ai = 0, bi = 0;
+    while (ai < an.length && bi < bn.length) {
+        var ac = an.charAt(ai), bc = bn.charAt(bi);
+        if (ac >= "0" && ac <= "9" && bc >= "0" && bc <= "9") {
+            var as = ai, bs = bi;
+            while (ai < an.length && an.charAt(ai) >= "0" &&
+                   an.charAt(ai) <= "9") ai++;
+            while (bi < bn.length && bn.charAt(bi) >= "0" &&
+                   bn.charAt(bi) <= "9") bi++;
+            var anum = an.slice(as, ai).replace(/^0+/, "");
+            var bnum = bn.slice(bs, bi).replace(/^0+/, "");
+            if (anum.length !== bnum.length)
+                return anum.length < bnum.length ? -1 : 1;
+            if (anum !== bnum) return anum < bnum ? -1 : 1;
+        } else {
+            if (ac !== bc) return ac < bc ? -1 : 1;
+            ai++; bi++;
+        }
+    }
+    if (ai < an.length) return 1;
+    if (bi < bn.length) return -1;
+    return an < bn ? -1 : (an > bn ? 1 : 0);
+}
+function amvfxTlSeqFiles(dir) {
+    var out = [], i, j, files;
+    for (i = 0; i < AMVFX_TL_SEQ_EXTS.length; i++) {
+        try { files = dir.getFiles("*." +
+                  AMVFX_TL_SEQ_EXTS[i]) || []; }
+        catch (e) { files = []; }
+        for (j = 0; j < files.length; j++)
+            if (files[j] instanceof File &&
+                    /^frame_\d+\.[^.]+$/i.test(files[j].name))
+                out.push(files[j]);
+    }
+    out.sort(function (a, b) {
+        return amvfxTlNaturalCompare(a.name, b.name); });
+    return out;
+}
+/* Import one media ref, deduped by resolved file path in
+ * cache: a folder is an image sequence (frame_* files), a
+ * frame_* file imports as its sequence, an extensionless ref
+ * falls back to per-pass movies. Returns {item} or {error}. */
+function amvfxTlImportMedia(jobDir, media, fps, cache, label) {
+    var resolved = amvfxTlResolveMedia(jobDir, media);
+    if (resolved.error) return resolved;
+    var path = resolved.path;
+    var key = path.toLowerCase();
+    if (cache[key]) return {item: cache[key], deduped: true};
+    var file = new File(path), dir = new Folder(path);
+    var item = null, i, cand;
+    try {
+        if (dir.exists) {
+            var seq = amvfxTlSeqFiles(dir);
+            if (!seq.length)
+                return {error: "media folder " + path +
+                    " holds no frame_* sequence files"};
+            var io = new ImportOptions(seq[0]);
+            if (seq.length > 1) io.sequence = true;
+            item = app.project.importFile(io);
+            try {
+                if (item.mainSource)
+                    item.mainSource.conformFrameRate = fps;
+            } catch (e1) {}
+        } else if (file.exists) {
+            var io2 = new ImportOptions(file);
+            if (/^frame_\d+\.[^.]+$/i.test(file.name))
+                io2.sequence = true;
+            item = app.project.importFile(io2);
+            if (io2.sequence) {
+                try {
+                    if (item.mainSource)
+                        item.mainSource.conformFrameRate = fps;
+                } catch (e2) {}
+            }
+        } else {
+            for (i = 0; i < AMVFX_TL_VID_EXTS.length && !item;
+                 i++) {
+                cand = new File(path + "." +
+                                AMVFX_TL_VID_EXTS[i]);
+                if (cand.exists)
+                    item = app.project.importFile(
+                        new ImportOptions(cand));
+            }
+            if (!item)
+                return {error: "media '" + media +
+                    "' not found in the job folder (" + path +
+                    " and per-pass movie variants)"};
+        }
+    } catch (e3) {
+        return {error: "importing '" + media + "' failed: " +
+                e3.toString()};
+    }
+    item.name = "AMVFX_" + String(label || media)
+        .replace(/[\\\/]/g, "_");
+    cache[key] = item;
+    return {item: item};
+}
+function amvfxTlProbeEffects() {
+    /* {matchName: effect, "display:<lower>": effect} from
+     * app.effects (the official installed-effects list). */
+    var map = {}, i, e;
+    try {
+        for (i = 0; i < app.effects.length; i++) {
+            e = app.effects[i];
+            if (e.matchName) map[e.matchName] = e;
+            if (e.displayName)
+                map["display:" +
+                    String(e.displayName).toLowerCase()] = e;
+        }
+    } catch (err) {}
+    return map;
+}
+function amvfxTlAddEffect(layer, type, value, probe, notes,
+                          layerName) {
+    var candidates = AMVFX_TL_EFFECT_MAP[type];
+    if (!candidates) {
+        notes.push(layerName + ": effect '" + type +
+            "' has no built-in AE equivalent mapped; skipped " +
+            "(re-render in AMVFX for this look)");
+        return false;
+    }
+    var hit = null, i;
+    for (i = 0; i < candidates.length && !hit; i++)
+        hit = probe[candidates[i][0]] ||
+            probe["display:" + candidates[i][1].toLowerCase()];
+    if (!hit) {
+        notes.push(layerName + ": effect '" + type +
+            "' maps to " + candidates[0][1] + " (" +
+            candidates[0][0] + ") but that effect was not " +
+            "found in app.effects; skipped");
+        return false;
+    }
+    try {
+        var fx = layer.property("ADBE Effect Parade")
+                      .addProperty(hit.matchName);
+        fx.name = "AMVFX " + type + " (" + hit.displayName +
+                  ", defaults)";
+        notes.push(layerName + ": effect '" + type + "' added " +
+            "as " + hit.displayName + " at AE defaults" +
+            (value !== undefined && value !== null
+                ? " (AMVFX value " + value + " not translated; " +
+                  "tune in Effect Controls)" : ""));
+        return true;
+    } catch (e) {
+        notes.push(layerName + ": adding " + hit.displayName +
+            " for effect '" + type + "' failed: " +
+            e.toString() + "; skipped");
+        return false;
+    }
+}
+function amvfxTlApplyLayerFx(layer, spec, probe, notes) {
+    var effects = spec.effects || [], i, effect, params, value;
+    if (!(effects instanceof Array)) {
+        notes.push(spec.name + ": effects is not a list; " +
+                   "ignored");
+        return;
+    }
+    for (i = 0; i < effects.length; i++) {
+        effect = effects[i] || {};
+        params = effect.params || {};
+        value = params.value !== undefined ? params.value
+            : params[effect.type];
+        amvfxTlAddEffect(layer, String(effect.type || ""),
+                         value, probe, notes, spec.name);
+    }
+}
+function amvfxTlSetTiming(layer, spec, fps, notes) {
+    var start = spec._start, dur = spec._duration;
+    var inFrame = Math.max(0, spec._in);
+    try {
+        layer.startTime = (start - inFrame) / fps;
+        layer.outPoint = (start + dur) / fps;
+        layer.inPoint = start / fps;
+        layer.outPoint = (start + dur) / fps;
+    } catch (e) {
+        notes.push(spec.name + ": timing frames " + start +
+            ".." + (start + dur) + " (in " + inFrame +
+            ") could not be set exactly (" + e.toString() +
+            "); check the layer trim");
+    }
+}
+function amvfxTlSetCommon(layer, spec, fps, notes) {
+    amvfxTlSetTiming(layer, spec, fps, notes);
+    var blend = String(spec.blend || "normal");
+    var member = AMVFX_TL_BLEND_MODES[blend];
+    if (!member) {
+        notes.push(spec.name + ": blend '" + blend +
+            "' is not an AMVFX blend mode; using Normal");
+    } else if (member !== "NORMAL") {
+        var applied = false;
+        try {
+            if (typeof BlendingMode !== "undefined" &&
+                    BlendingMode[member] !== undefined) {
+                layer.blendingMode = BlendingMode[member];
+                applied = true;
+            }
+        } catch (e) { applied = false; }
+        if (!applied)
+            notes.push(spec.name + ": blend '" + blend +
+                "' (BlendingMode." + member + ") unavailable " +
+                "in this AE; layer left on Normal");
+    }
+    var opacity = amvfxTlNum(spec.opacity, 100);
+    var clamped = amvfxTlClamp(opacity, 0, 100);
+    if (clamped !== opacity)
+        notes.push(spec.name + ": opacity " + opacity +
+            " clamped to " + clamped);
+    var keyframes = spec.keyframes || [], opacityKeys = [],
+        otherKeys = {}, i, kf;
+    if (keyframes instanceof Array)
+        for (i = 0; i < keyframes.length; i++) {
+            kf = keyframes[i] || {};
+            if (kf.property === "opacity" &&
+                    isFinite(amvfxTlNum(kf.frame, NaN)) &&
+                    isFinite(amvfxTlNum(kf.value, NaN)))
+                opacityKeys.push(kf);
+            else if (kf.property)
+                otherKeys[String(kf.property)] = true;
+        }
+    try {
+        var opacityProp = layer.property("ADBE Transform Group")
+                               .property("ADBE Opacity");
+        if (opacityKeys.length) {
+            opacityKeys.sort(function (a, b) {
+                return a.frame - b.frame; });
+            for (i = 0; i < opacityKeys.length; i++) {
+                kf = opacityKeys[i];
+                var at = amvfxTlClamp(
+                    amvfxTlInt(kf.frame, 0), 0,
+                    Math.max(0, spec._frames - 1));
+                if (at !== kf.frame)
+                    notes.push(spec.name + ": opacity keyframe " +
+                        "at frame " + kf.frame + " clamped to " +
+                        at);
+                opacityProp.setValueAtTime(at / fps,
+                    amvfxTlClamp(amvfxTlNum(kf.value, 100),
+                                 0, 100));
+                if (kf.easing === "hold") {
+                    try {
+                        opacityProp.setInterpolationTypeAtKey(
+                            i + 1,
+                            KeyframeInterpolationType.HOLD,
+                            KeyframeInterpolationType.HOLD);
+                    } catch (e2) {}
+                } else if (kf.easing &&
+                        kf.easing !== "linear") {
+                    notes.push(spec.name + ": opacity keyframe " +
+                        "easing '" + kf.easing + "' approximated " +
+                        "as linear in AE");
+                }
+            }
+        } else {
+            opacityProp.setValue(clamped);
+        }
+    } catch (e3) {
+        notes.push(spec.name + ": opacity could not be set (" +
+            e3.toString() + ")");
+    }
+    for (var prop in otherKeys)
+        if (otherKeys.hasOwnProperty(prop))
+            notes.push(spec.name + ": '" + prop +
+                "' keyframes are not transferred to AE; " +
+                "skipped");
+    try { layer.enabled = spec.enabled !== false; }
+    catch (e4) {}
+    try { layer.guideLayer = spec.guide === true; }
+    catch (e5) {
+        if (spec.guide === true)
+            notes.push(spec.name + ": guide flag could not " +
+                       "be set in this AE");
+    }
+}
+/* Validate + normalise defensively. Throws (nothing created)
+ * on a document that is not an amvfx-timeline; per-layer junk
+ * is clamped/skipped with a named note instead. */
+function amvfxTlPrepare(tl, notes) {
+    if (!tl || typeof tl !== "object")
+        throw new Error("timeline is not an object");
+    if (tl.kind !== "amvfx-timeline")
+        throw new Error("kind '" + tl.kind +
+            "' is not 'amvfx-timeline' -- nothing was created");
+    if (tl.schema !== 1)
+        throw new Error("schema " + tl.schema +
+            " is not 1 (this build reads schema 1) -- " +
+            "nothing was created");
+    if (!(tl.layers instanceof Array))
+        throw new Error("timeline layers is not a list -- " +
+                        "nothing was created");
+    var fps = amvfxTlNum(tl.fps, NaN);
+    if (!isFinite(fps) || fps <= 0) {
+        notes.push("fps " + tl.fps + " invalid; using 24");
+        fps = 24;
+    } else if (fps > 240) {
+        notes.push("fps " + fps + " clamped to 240");
+        fps = 240;
+    }
+    var frames = amvfxTlInt(tl.frames, 0);
+    if (frames < 1) {
+        notes.push("frames " + tl.frames + " invalid; using 1");
+        frames = 1;
+    }
+    var width = amvfxTlInt(tl.width, 0);
+    var height = amvfxTlInt(tl.height, 0);
+    if (width < 4 || height < 4) {
+        notes.push("size " + tl.width + "x" + tl.height +
+            " missing/invalid; comp built at 1920x1080");
+        width = 1920; height = 1080;
+    }
+    if (width > 30000 || height > 30000) {
+        notes.push("size " + width + "x" + height +
+            " clamped to AE's 30000px limit");
+        width = Math.min(width, 30000);
+        height = Math.min(height, 30000);
+    }
+    var kinds = {source: 1, pass: 1, relight: 1, effect: 1,
+                 overlay: 1, light: 1, adjustment: 1};
+    var layers = [], i, raw, spec;
+    for (i = 0; i < tl.layers.length; i++) {
+        raw = tl.layers[i];
+        if (!raw || typeof raw !== "object") {
+            notes.push("layer " + (i + 1) +
+                " is not an object; skipped");
+            continue;
+        }
+        spec = {};
+        for (var key in raw)
+            if (raw.hasOwnProperty(key)) spec[key] = raw[key];
+        spec.name = String(raw.name || raw.id ||
+                           ("layer " + (i + 1)));
+        if (!kinds[raw.kind]) {
+            notes.push(spec.name + ": kind '" + raw.kind +
+                "' unknown; skipped");
+            continue;
+        }
+        spec._frames = frames;
+        spec._start = amvfxTlInt(raw.start_frame, 0);
+        spec._in = amvfxTlInt(raw.in_frame, 0);
+        spec._duration = amvfxTlInt(raw.duration_frames, 0);
+        if (spec._start < 0) {
+            notes.push(spec.name + ": start_frame " +
+                spec._start + " clamped to 0");
+            spec._start = 0;
+        }
+        if (spec._in < 0) {
+            notes.push(spec.name + ": in_frame " + spec._in +
+                " clamped to 0");
+            spec._in = 0;
+        }
+        if (spec._start >= frames) {
+            notes.push(spec.name + ": starts at frame " +
+                spec._start + ", at/past the " + frames +
+                "-frame timeline end; skipped");
+            continue;
+        }
+        if (spec._duration < 1) {
+            notes.push(spec.name + ": duration_frames " +
+                raw.duration_frames + " invalid; using 1");
+            spec._duration = 1;
+        }
+        if (spec._start + spec._duration > frames) {
+            notes.push(spec.name + ": runs to frame " +
+                (spec._start + spec._duration) +
+                ", past the " + frames + "-frame end; " +
+                "trimmed to the timeline end");
+            spec._duration = frames - spec._start;
+        }
+        layers.push(spec);
+    }
+    var cuts = [], seenCut = {};
+    if (tl.scene_cuts instanceof Array)
+        for (i = 0; i < tl.scene_cuts.length; i++) {
+            var cut = amvfxTlInt(tl.scene_cuts[i], -1);
+            if (cut > 0 && cut < frames && !seenCut[cut]) {
+                seenCut[cut] = true;
+                cuts.push(cut);
+            } else if (tl.scene_cuts[i] !== 0) {
+                notes.push("scene cut " + tl.scene_cuts[i] +
+                    " outside 1.." + (frames - 1) +
+                    " or duplicate; no marker for it");
+            }
+        }
+    cuts.sort(function (a, b) { return a - b; });
+    return {fps: fps, frames: frames, width: width,
+            height: height, layers: layers, cuts: cuts};
+}
+function amvfxTlOverlayLayer(comp, spec, prep, probe, notes,
+                             cache, jobDir) {
+    var overlay = (spec.overlay &&
+                   typeof spec.overlay === "object")
+        ? spec.overlay : {};
+    var source = String(overlay.source || "solid");
+    var layer = null;
+    if (source === "image") {
+        var media = overlay.path || spec.media;
+        if (!media) {
+            notes.push(spec.name + ": image overlay has no " +
+                       "path; skipped");
+            return null;
+        }
+        var imported = amvfxTlImportMedia(
+            jobDir, media, prep.fps, cache, spec.name);
+        if (imported.error) {
+            notes.push(spec.name + ": " + imported.error +
+                       "; skipped");
+            return null;
+        }
+        layer = comp.layers.add(imported.item);
+    } else {
+        var color = amvfxTlHexRgb(overlay.color, [1, 1, 1]);
+        layer = comp.layers.addSolid(
+            color, spec.name, prep.width, prep.height, 1,
+            prep.frames / prep.fps);
+        if (source === "gradient") {
+            var ramp = probe["ADBE Ramp"] ||
+                probe["display:gradient ramp"] ||
+                probe["display:ramp"];
+            var ramped = false;
+            if (ramp) {
+                try {
+                    var fx = layer.property("ADBE Effect Parade")
+                                  .addProperty(ramp.matchName);
+                    fx.name = "AMVFX gradient (Ramp, " +
+                              "approximated)";
+                    var color2 = amvfxTlHexRgb(
+                        overlay.color2, [0, 0, 0]);
+                    try {
+                        fx.property("Start Color").setValue(
+                            [color[0], color[1], color[2], 1]);
+                    } catch (e1) {}
+                    try {
+                        fx.property("End Color").setValue(
+                            [color2[0], color2[1], color2[2],
+                             1]);
+                    } catch (e2) {}
+                    ramped = true;
+                    notes.push(spec.name + ": gradient " +
+                        "approximated with the Ramp effect " +
+                        "(angle " + (overlay.angle || 90) +
+                        " / " + (overlay.gradient ||
+                        "linear") + " not translated; tune " +
+                        "in Effect Controls)");
+                } catch (e3) { ramped = false; }
+            }
+            if (!ramped) {
+                layer.name = spec.name +
+                    " (gradient approximated as solid)";
+                notes.push(spec.name + ": gradient Ramp " +
+                    "effect not probed in app.effects; " +
+                    "approximated as a solid layer");
+            }
+        } else if (source !== "solid") {
+            notes.push(spec.name + ": overlay source '" +
+                source + "' unknown; approximated as solid");
+        }
+    }
+    /* Overlay transform (scale/x/y/rotation) where it differs
+     * from the identity the timeline composite uses. */
+    try {
+        var transform = layer.property("ADBE Transform Group");
+        var scale = amvfxTlNum(overlay.scale, 1);
+        if (scale !== 1)
+            transform.property("ADBE Scale").setValue(
+                [scale * 100, scale * 100]);
+        var ox = amvfxTlNum(overlay.x, 0.5);
+        var oy = amvfxTlNum(overlay.y, 0.5);
+        if (ox !== 0.5 || oy !== 0.5)
+            transform.property("ADBE Position").setValue(
+                [ox * prep.width, oy * prep.height]);
+        var rotation = amvfxTlNum(overlay.rotation, 0);
+        if (rotation)
+            transform.property("ADBE Rotate Z")
+                     .setValue(rotation);
+    } catch (e4) {
+        notes.push(spec.name + ": overlay transform could " +
+            "not be set (" + e4.toString() + ")");
+    }
+    return layer;
+}
+/* Build the comp. Returns {comp, compName, created, skipped,
+ * notes}. One undo group wraps the whole build. */
+function amvfxBuildTimeline(tl, opts) {
+    opts = opts || {};
+    var notes = [], skipped = [];
+    var prep = amvfxTlPrepare(tl, notes);
+    var jobDir = String(tl.job_dir || "");
+    var baseName = String(tl.name || "timeline")
+        .replace(/[^\w\- ]+/g, "_")
+        .replace(/^\s+|\s+$/g, "") || "timeline";
+    var compName = (baseName.indexOf("AMVFX_") === 0
+        ? baseName : "AMVFX_" + baseName) + "_Timeline";
+    var probe = amvfxTlProbeEffects();
+    var cache = {}, created = 0, lightSpecs = [];
+    app.beginUndoGroup("AMVFX: build timeline comp");
+    try {
+        var comp = app.project.items.addComp(
+            compName, prep.width, prep.height, 1,
+            Math.max(prep.frames / prep.fps, 1 / prep.fps),
+            prep.fps);
+        var i, spec, layer, imported;
+        /* Bottom-to-top: each layers.add lands on top, so the
+         * AE stack matches the timeline order. Light layers
+         * are collected and built by the rig builder after
+         * (it replaces the rig as a unit); they land on top
+         * and that is named in the notes. */
+        for (i = 0; i < prep.layers.length; i++) {
+            spec = prep.layers[i];
+            layer = null;
+            if (spec.kind === "light") {
+                lightSpecs.push(spec);
+                continue;
+            } else if (spec.kind === "overlay") {
+                layer = amvfxTlOverlayLayer(
+                    comp, spec, prep, probe, notes, cache,
+                    jobDir);
+            } else if (spec.kind === "adjustment" ||
+                       spec.kind === "effect") {
+                layer = comp.layers.addSolid(
+                    [1, 1, 1], spec.name, prep.width,
+                    prep.height, 1, prep.frames / prep.fps);
+                try { layer.adjustmentLayer = true; }
+                catch (e1) {
+                    notes.push(spec.name + ": adjustmentLayer " +
+                        "could not be set (" + e1.toString() +
+                        "); layer is a plain solid");
+                }
+                if (!(spec.effects instanceof Array) ||
+                        !spec.effects.length)
+                    notes.push(spec.name + ": adjustment " +
+                        "layer carries no effects; added empty " +
+                        "for you to build on");
+            } else if (spec.kind === "relight" && !spec.media) {
+                var settings = spec.relight_settings ||
+                    tl.relight_settings || {};
+                if (opts.addControls) {
+                    layer = opts.addControls(comp, settings);
+                    layer.name = spec.name +
+                        " (relight record only — re-render " +
+                        "to change)";
+                } else {
+                    layer = comp.layers.addNull(
+                        prep.frames / prep.fps);
+                    layer.name = spec.name +
+                        " (relight record only — re-render " +
+                        "to change)";
+                    notes.push(spec.name + ": relight record " +
+                        "null without control sliders (no " +
+                        "controls builder in this host)");
+                }
+                try {
+                    layer.comment = "AMVFX relight record: " +
+                        "settings live in the timeline " +
+                        "document; re-render in Relight " +
+                        "Studio to change the look.";
+                } catch (e2) {}
+            } else {
+                if (!spec.media) {
+                    notes.push(spec.name + ": " + spec.kind +
+                        " layer has no media; skipped");
+                    skipped.push(spec.name);
+                    continue;
+                }
+                imported = amvfxTlImportMedia(
+                    jobDir, spec.media, prep.fps, cache,
+                    spec.pass || spec.name);
+                if (imported.error) {
+                    notes.push(spec.name + ": " +
+                        imported.error + "; skipped");
+                    skipped.push(spec.name);
+                    continue;
+                }
+                layer = comp.layers.add(imported.item);
+                if (spec.kind === "relight")
+                    notes.push(spec.name + ": relight media " +
+                        "imported as rendered frames; the " +
+                        "record of its settings stays in the " +
+                        "timeline document");
+            }
+            if (!layer) { skipped.push(spec.name); continue; }
+            if (spec.kind !== "relight" || spec.media)
+                layer.name = spec.name;
+            amvfxTlSetCommon(layer, spec, prep.fps, notes);
+            amvfxTlApplyLayerFx(layer, spec, probe, notes);
+            created++;
+        }
+        if (lightSpecs.length) {
+            var lights = [], timedSpecs = [], li;
+            for (li = 0; li < lightSpecs.length; li++) {
+                var payload = lightSpecs[li].light;
+                if (payload && typeof payload === "object") {
+                    lights.push(payload);
+                    timedSpecs.push(lightSpecs[li]);
+                }
+                else {
+                    notes.push(lightSpecs[li].name +
+                        ": light layer has no light payload; " +
+                        "skipped");
+                    skipped.push(lightSpecs[li].name);
+                }
+            }
+            if (lights.length && opts.buildRig) {
+                var rigSettings = {lights: lights};
+                var ambient = tl.ambient || {};
+                if (amvfxTlNum(ambient.intensity, 0) > 0) {
+                    rigSettings.ambient_intensity =
+                        ambient.intensity;
+                    rigSettings.ambient_color = ambient.color;
+                }
+                var before = [], bi;
+                for (bi = 1; bi <= comp.numLayers; bi++)
+                    before.push(comp.layer(bi));
+                var built = opts.buildRig(
+                    comp, rigSettings, null);
+                /* Rig adds last-to-first, so scanning
+                 * top-down yields settings order; apply each
+                 * light layer's timing/enabled/guide. */
+                var rigLayers = [];
+                for (bi = 1; bi <= comp.numLayers; bi++) {
+                    var cand = comp.layer(bi), seen = false, bj;
+                    for (bj = 0; bj < before.length; bj++)
+                        if (before[bj] === cand) seen = true;
+                    if (!seen) rigLayers.push(cand);
+                }
+                for (li = 0; li < timedSpecs.length &&
+                        li < rigLayers.length; li++) {
+                    amvfxTlSetTiming(rigLayers[li],
+                        timedSpecs[li], prep.fps, notes);
+                    try {
+                        rigLayers[li].enabled =
+                            timedSpecs[li].enabled !== false;
+                        rigLayers[li].guideLayer =
+                            timedSpecs[li].guide === true;
+                    } catch (e3) {}
+                    created++;
+                }
+                notes.push("light layer(s) built by the " +
+                    "relight rig builder (" +
+                    (built && built.names
+                        ? built.names.join(", ") : lights.length) +
+                    ") and stacked on top; AE lights mirror " +
+                    "the timeline for 3D work, re-rendering " +
+                    "changes the AMVFX look");
+            } else if (lights.length) {
+                notes.push(lightSpecs.length + " light " +
+                    "layer(s) skipped: no rig builder in " +
+                    "this host");
+                for (li = 0; li < lightSpecs.length; li++)
+                    skipped.push(lightSpecs[li].name);
+            }
+        }
+        if (prep.cuts.length) {
+            var marked = 0;
+            for (i = 0; i < prep.cuts.length; i++) {
+                try {
+                    comp.markerProperty.setValueAtTime(
+                        prep.cuts[i] / prep.fps,
+                        new MarkerValue("Scene cut frame " +
+                                        prep.cuts[i]));
+                    marked++;
+                } catch (e4) {
+                    notes.push("marker at scene cut frame " +
+                        prep.cuts[i] + " failed: " +
+                        e4.toString());
+                }
+            }
+            if (marked)
+                notes.push(marked + " scene-cut marker(s) " +
+                           "placed");
+        }
+        if (tl.missing instanceof Array && tl.missing.length) {
+            var missingNames = [];
+            for (i = 0; i < tl.missing.length; i++)
+                if (tl.missing[i] && tl.missing[i].pass)
+                    missingNames.push(tl.missing[i].pass);
+            if (missingNames.length)
+                notes.push("timeline records missing pass(es): " +
+                    missingNames.join(", ") +
+                    " (guide layers for them have no media)");
+        }
+        comp.openInViewer();
+        app.endUndoGroup();
+        return {comp: comp, compName: compName,
+                created: created, skipped: skipped,
+                notes: notes};
+    } catch (e) {
+        try { app.endUndoGroup(); } catch (e5) {}
+        throw e;
+    }
+}
+/* AMVFX_TIMELINE_CORE_END */
+
     function buildUI(thisObj) {
         var pal = (thisObj instanceof Panel)
             ? thisObj
@@ -961,6 +1810,113 @@
             "Rejoin Scenes (master comp)");
         var btnZStack = pal.add("button", undefined,
             "Z-Stack (depth-sliced 3D layers + camera)");
+
+        /* Timeline library (Library-lite, v0.254.0): saved
+         * timelines from <user dir>/timelines (AMVFX_USER_DIR
+         * respected, else ~/.amvfx/timelines), imported with
+         * the same mirrored builder core as the CEP panel. */
+        var tlPanel = pal.add("panel", undefined,
+            "Timeline Library");
+        tlPanel.orientation = "column";
+        tlPanel.alignChildren = ["fill", "top"];
+        var tlList = tlPanel.add("dropdownlist", undefined, []);
+        var tlRow = tlPanel.add("group");
+        var btnTlRefresh = tlRow.add("button", undefined,
+            "Refresh library");
+        var btnTlImport = tlRow.add("button", undefined,
+            "Import selected timeline to AE");
+        var tlEntries = [];
+        function tlLibraryDir() {
+            var userDir = $.getenv("AMVFX_USER_DIR");
+            if (!userDir)
+                userDir = Folder("~").fsName + "/.amvfx";
+            return new Folder(userDir + "/timelines");
+        }
+        function tlRefreshLibrary() {
+            tlEntries = [];
+            while (tlList.items.length)
+                tlList.remove(tlList.items[0]);
+            var dir = tlLibraryDir();
+            var files = dir.exists
+                ? (dir.getFiles("*.json") || []) : [];
+            var corrupt = [];
+            for (var i = 0; i < files.length; i++) {
+                if (!(files[i] instanceof File)) continue;
+                try {
+                    files[i].encoding = "UTF-8";
+                    if (!files[i].open("r")) throw new Error(
+                        "unreadable");
+                    var text = files[i].read();
+                    files[i].close();
+                    var data = (typeof JSON !== "undefined" &&
+                                JSON.parse)
+                        ? JSON.parse(text)
+                        : eval("(" + text + ")");
+                    var tl = (data && data.timeline &&
+                              data.kind !== "amvfx-timeline")
+                        ? data.timeline : data;
+                    if (!tl || tl.kind !== "amvfx-timeline")
+                        throw new Error("not a timeline");
+                    var meta = (data && data.metadata) || {};
+                    var label = String(meta.name || tl.name ||
+                        files[i].name) + " (" +
+                        (tl.frames || "?") + "f, " +
+                        ((tl.layers || []).length) +
+                        " layer(s))";
+                    tlEntries.push({label: label, timeline: tl,
+                                    file: files[i].fsName});
+                    tlList.add("item", label);
+                } catch (e) {
+                    corrupt.push(files[i].name + ": " +
+                                 e.toString());
+                }
+            }
+            if (tlEntries.length) tlList.selection = 0;
+            status.text = tlEntries.length
+                ? "Timeline library: " + tlEntries.length +
+                  " saved timeline(s) in " + dir.fsName +
+                  (corrupt.length
+                      ? " (corrupt, skipped: " +
+                        corrupt.join("; ") + ")" : "")
+                : "Timeline library is empty (" + dir.fsName +
+                  ") - save a timeline from the desktop " +
+                  "studio or the CEP panel first." +
+                  (corrupt.length
+                      ? " Corrupt: " + corrupt.join("; ") : "");
+        }
+        btnTlRefresh.onClick = function () {
+            tlRefreshLibrary(); };
+        btnTlImport.onClick = function () {
+            var index = tlList.selection
+                ? tlList.selection.index : -1;
+            if (index < 0 || !tlEntries[index]) {
+                alert("Pick a saved timeline first (Refresh " +
+                      "library lists " +
+                      tlLibraryDir().fsName + ").");
+                return;
+            }
+            try {
+                var built = amvfxBuildTimeline(
+                    tlEntries[index].timeline, {
+                        buildRig: amvfxBuildRelightRig,
+                        addControls: null});
+                status.text = "Built timeline comp " +
+                    built.compName + ": " + built.created +
+                    " layer(s) created" +
+                    (built.skipped.length
+                        ? ", skipped " +
+                          built.skipped.join(", ") : "") +
+                    (built.notes.length
+                        ? ". Notes: " +
+                          built.notes.join("; ") : ".");
+            } catch (e) {
+                alert("AMVFX build timeline comp failed: " +
+                      e.toString());
+                status.text = "Build timeline comp failed - " +
+                    "see alert.";
+            }
+        };
+        tlRefreshLibrary();
 
 
 /* Windows-safe default job-folder name, mirroring amvfx/naming.py:

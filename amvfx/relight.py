@@ -35,6 +35,10 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 
 from . import geometry
+# Timeline blend/overlay primitives (v0.252.0). timeline.py
+# never imports relight at module level, so this is not circular.
+from .timeline import apply_overlays, clean_overlays, \
+    overlays_are_clean
 
 PASS_NAMES = ("source", "alpha", "depth", "normal", "basecolor",
               "roughness", "metallic", "specular", "ao")
@@ -197,6 +201,9 @@ class RelightSettings:
     split_highlight_strength: float = 0.0  # post chain (MBL-style tools)
     vignette_strength: float = 0.0  # post chain (MBL-style tools)
     vignette_size: float = 0.7  # post chain (MBL-style tools)
+    # 0..1: how much the vignette spares the alpha/depth subject
+    # (pass-aware post, v0.251.0); 0 = classic full-frame vignette.
+    vignette_protect_subject: float = 0.75
     grain_amount: float = 0.0  # post chain (MBL-style tools)
     sharpen: float = 0.0  # post chain (MBL-style tools)
     blur_amount: float = 0.0  # post chain (MBL-style tools)
@@ -216,6 +223,12 @@ class RelightSettings:
     dehaze: float = 0.0  # post chain (MBL-style tools)
     teal_orange: float = 0.0  # post chain (MBL-style tools)
     cross_process: float = 0.0  # post chain (MBL-style tools)
+    # Overlays (v0.252.0): image/gradient/solid layers composited
+    # AFTER the post chain, each {id, source, path, color, color2,
+    # gradient, angle, blend, opacity 0..100, scale, x, y,
+    # rotation, enabled} -- see amvfx.timeline.clean_overlay.
+    # Empty (default) renders byte-identical to before.
+    overlays: list = field(default_factory=list)
     animation: dict = field(default_factory=dict)
     # Human-readable notes for values from_dict/apply_overrides had to
     # clamp into the renderable range (imported preset / API / CLI
@@ -288,6 +301,10 @@ class RelightSettings:
         if "alpha_bypass" in data:
             bypass = data.pop("alpha_bypass")
             if isinstance(bypass, bool):
+                if "composite_alpha" in data:
+                    adjustments.append(
+                        "alpha_bypass ignored; explicit "
+                        "composite_alpha wins")
                 data.setdefault("composite_alpha", not bypass)
             else:
                 adjustments.append(
@@ -302,7 +319,7 @@ class RelightSettings:
                 adjustments.append(f"unknown setting {k!r} ignored")
         out = cls()
         for k, v in known.items():
-            if k == "animation":
+            if k in ("animation", "overlays"):
                 continue
             setattr(out, k, _clean_setting(k, v, getattr(defaults, k),
                                            adjustments))
@@ -322,6 +339,8 @@ class RelightSettings:
                         f"unknown light setting {lname}.{k} ignored")
         out.animation = clean_animation(known.get("animation"),
                                         adjustments)
+        out.overlays = clean_overlays(known.get("overlays"),
+                                      adjustments)
         out.adjustments = adjustments
         return out
 
@@ -345,7 +364,7 @@ _SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
                     "gobo_strength", "gobo_angle", "gobo_scale",
                     "gobo_softness", "god_rays_strength",
                     "god_rays_falloff", "shadow_tint_strength",
-                    "saturation", "vibrance", "temperature", "tint", "highlights", "shadows_lift", "whites", "blacks", "gamma", "lift", "gain", "hue_shift", "split_shadow_strength", "split_highlight_strength", "vignette_strength", "vignette_size", "grain_amount", "sharpen", "blur_amount", "chromatic_aberration", "halation", "diffusion", "depth_blur", "focal_depth", "light_wrap", "edge_glow", "outline_strength", "posterize_mix", "duotone_strength", "sepia", "bleach_bypass", "clarity", "dehaze", "teal_orange", "cross_process")
+                    "saturation", "vibrance", "temperature", "tint", "highlights", "shadows_lift", "whites", "blacks", "gamma", "lift", "gain", "hue_shift", "split_shadow_strength", "split_highlight_strength", "vignette_strength", "vignette_size", "vignette_protect_subject", "grain_amount", "sharpen", "blur_amount", "chromatic_aberration", "halation", "diffusion", "depth_blur", "focal_depth", "light_wrap", "edge_glow", "outline_strength", "posterize_mix", "duotone_strength", "sepia", "bleach_bypass", "clarity", "dehaze", "teal_orange", "cross_process")
 
 # Renderable ranges for imported/API/CLI settings. Finite is not
 # enough: intensity=1e308 overflowed float32 shading into NaN
@@ -378,7 +397,7 @@ _SETTING_RANGES = {
     "gobo_scale": (0.05, 20.0), "gobo_softness": (0.0, 1.0),
     "god_rays_strength": (0.0, 4.0), "god_rays_falloff": (0.05, 10.0),
     "shadow_tint_strength": (0.0, 1.0),
-    "saturation": (0, 3), "vibrance": (-1, 1), "temperature": (-1, 1), "tint": (-1, 1), "highlights": (-1, 1), "shadows_lift": (-1, 1), "whites": (-1, 1), "blacks": (-1, 1), "gamma": (0.2, 3), "lift": (-0.5, 0.5), "gain": (0, 3), "hue_shift": (-180, 180), "split_shadow_strength": (0, 1), "split_highlight_strength": (0, 1), "vignette_strength": (0, 1), "vignette_size": (0.1, 1.5), "grain_amount": (0, 1), "sharpen": (0, 2), "blur_amount": (0, 1), "chromatic_aberration": (0, 1), "halation": (0, 1), "diffusion": (0, 1), "depth_blur": (0, 1), "focal_depth": (0, 1), "light_wrap": (0, 1), "edge_glow": (0, 2), "outline_strength": (0, 1), "posterize_mix": (0, 1), "duotone_strength": (0, 1), "sepia": (0, 1), "bleach_bypass": (0, 1), "clarity": (-1, 1), "dehaze": (0, 1), "teal_orange": (0, 1), "cross_process": (0, 1),
+    "saturation": (0, 3), "vibrance": (-1, 1), "temperature": (-1, 1), "tint": (-1, 1), "highlights": (-1, 1), "shadows_lift": (-1, 1), "whites": (-1, 1), "blacks": (-1, 1), "gamma": (0.2, 3), "lift": (-0.5, 0.5), "gain": (0, 3), "hue_shift": (-180, 180), "split_shadow_strength": (0, 1), "split_highlight_strength": (0, 1), "vignette_strength": (0, 1), "vignette_size": (0.1, 1.5), "vignette_protect_subject": (0, 1), "grain_amount": (0, 1), "sharpen": (0, 2), "blur_amount": (0, 1), "chromatic_aberration": (0, 1), "halation": (0, 1), "diffusion": (0, 1), "depth_blur": (0, 1), "focal_depth": (0, 1), "light_wrap": (0, 1), "edge_glow": (0, 2), "outline_strength": (0, 1), "posterize_mix": (0, 1), "duotone_strength": (0, 1), "sepia": (0, 1), "bleach_bypass": (0, 1), "clarity": (-1, 1), "dehaze": (0, 1), "teal_orange": (0, 1), "cross_process": (0, 1),
 }
 GOBO_PATTERNS = ("none", "blinds", "foliage", "caustics", "custom")
 
@@ -1413,14 +1432,18 @@ def _value_noise(u, v, cells):
             + (h(iu, iv + 1) * (1 - su) + h(iu + 1, iv + 1) * su) * sv)
 
 
-def gobo_pattern_map(settings, light, shape, derived=None):
+def gobo_pattern_map(settings, light, shape, derived=None,
+                     depth=None):
     """Projected gobo openness map in [0,1] (1 = light passes).
 
     Coordinates rotate by gobo_angle, scale by gobo_scale, and are
     offset/sheared by the key light direction so dragging or
     keyframing the light moves the pattern like a real gobo in
-    front of a lamp. Custom pattern: image luminance, tiled.
-    Returns None when no gobo is active."""
+    front of a lamp. With ``depth``, the pattern parallaxes by
+    surface depth along the light direction (near surfaces shift
+    against far ones, as a projected pattern does); flat 0.5
+    depth is exactly the old map. Custom pattern: image
+    luminance, tiled. Returns None when no gobo is active."""
     pattern = getattr(settings, "gobo_pattern", "none")
     strength = float(np.clip(settings.gobo_strength, 0, 1))
     if pattern == "none" or strength <= 0:
@@ -1435,6 +1458,13 @@ def gobo_pattern_map(settings, light, shape, derived=None):
     # elevation so a high window throws long slanted stripes.
     x = x + math.sin(az) * 0.6 + light.x * 0.5
     y = y + math.sin(el) * 0.4 + light.y * 0.5 + x * math.sin(el) * 0.25
+    if depth is not None:
+        # Depth parallax: the projected pattern lands displaced
+        # by surface depth along the light's screen direction.
+        parallax = (np.clip(np.asarray(depth, np.float32), 0, 1)
+                    - 0.5) * 0.35
+        x = x - parallax * math.sin(az)
+        y = y - parallax * math.sin(el)
     ang = math.radians(float(settings.gobo_angle))
     scale = max(float(settings.gobo_scale), 0.05)
     u = (x * math.cos(ang) - y * math.sin(ang)) * scale
@@ -1490,13 +1520,16 @@ def gobo_pattern_map(settings, light, shape, derived=None):
     return np.clip(open_map, 0, 1).astype(np.float32)
 
 
-def god_rays_map(settings, light, depth, gobo_map=None):
+def god_rays_map(settings, light, depth, gobo_map=None,
+                 alpha=None):
     """Volumetric shaft intensity in [0,~1] from the key light.
 
     Angular streaks radiating from the light's screen position,
     radial falloff, depth-aware (near subject occludes, far
-    background shows the shaft), and modulated by the gobo so
-    rays come through the blinds/foliage gaps."""
+    background shows the shaft), alpha-occluded (the matte cuts
+    the shaft where the subject actually is, not just where
+    depth is near), and modulated by the gobo so rays come
+    through the blinds/foliage gaps."""
     strength = float(settings.god_rays_strength)
     if strength <= 0:
         return None
@@ -1517,6 +1550,9 @@ def god_rays_map(settings, light, depth, gobo_map=None):
     radial = 1.0 / (1.0 + (dist * 2.2 * falloff) ** 2)
     depth_term = 0.30 + 0.70 * (1.0 - depth)  # near occludes
     rays = streaks * radial * depth_term
+    if alpha is not None:
+        rays = rays * (1.0 - 0.85 * np.clip(
+            np.asarray(alpha, np.float32), 0, 1))
     if gobo_map is not None:
         rays = rays * (0.25 + 0.75 * gobo_map)
     return (rays * strength).astype(np.float32)
@@ -1528,11 +1564,291 @@ def _blur_rgb(a, radius):
     return cv2.GaussianBlur(a, (k, k), 0)
 
 
-def apply_post_chain(out, settings, depth=None, alpha=None):
-    """MBL-style post tools, each neutral at its default so an
-    untouched look renders byte-identical to before."""
-    s = settings
-    out = np.clip(out, 0, 1).astype(np.float32)
+def _scaled_radius(base, shape):
+    """Blur radius scaled by resolution: ``base`` px at a 256px
+    short side, proportionally larger/smaller elsewhere, so a
+    4K frame and a 256px preview get the same *look* instead of
+    the same pixel count (fixed radii made every spatial tool
+    vanish at production resolution)."""
+    return max(1, int(round(float(base) * min(shape[:2]) / 256.0)))
+
+
+# ------------------------------------------------------------------
+# Pass-aware post chain (v0.251.0). Audit: docs/PASS_AWARE_EFFECTS.md
+#
+# The chain runs in three stages so background/lens effects are
+# not discarded by the alpha composite (the old single chain ran
+# entirely before compositing, so depth blur / grain / vignette /
+# CA on the background plate were replaced by the raw plate):
+#
+#   subject   grade + detail on the relit subject, pre-composite
+#   boundary  light wrap / edge glow, on the composited frame
+#   lens      camera effects on the whole composited frame
+#
+# relight_frame runs subject -> lineart -> alpha composite ->
+# boundary -> lens. apply_post_chain(stage="all") (the default,
+# back-compatible single call) runs subject -> boundary -> lens
+# on one image with no composite in between.
+#
+# Every spatial/material tool reads the components bundle (the
+# passes + shading terms relight_frame already computed) instead
+# of image luminance alone. Pure colour tools (temperature, tint,
+# saturation, vibrance, hue, whites, blacks, lift, gain, gamma,
+# teal/orange, sepia, bleach bypass, cross process, duotone)
+# stay global by design: they are a grade, not a material or
+# lens response, and pass-gating them would make the same look
+# render differently per pass set. See the audit table in
+# docs/PASS_AWARE_EFFECTS.md for the per-effect wiring/fallback.
+_POST_STAGE_FIELDS = {
+    "subject": ("temperature", "tint", "saturation", "vibrance",
+                "hue_shift", "highlights", "shadows_lift", "whites",
+                "blacks", "lift", "gain", "gamma",
+                "split_shadow_strength", "split_highlight_strength",
+                "teal_orange", "sepia", "bleach_bypass",
+                "cross_process", "duotone_strength", "posterize_mix",
+                "dehaze", "clarity", "sharpen", "outline_strength"),
+    "boundary": ("light_wrap", "edge_glow"),
+    "lens": ("depth_blur", "blur_amount", "diffusion", "halation",
+             "glow_strength", "chromatic_aberration",
+             "vignette_strength", "grain_amount"),
+}
+_POST_NEUTRAL = {
+    "temperature": 0.0, "tint": 0.0, "saturation": 1.0,
+    "vibrance": 0.0, "hue_shift": 0.0, "highlights": 0.0,
+    "shadows_lift": 0.0, "whites": 0.0, "blacks": 0.0,
+    "lift": 0.0, "gain": 1.0, "gamma": 1.0,
+    "split_shadow_strength": 0.0, "split_highlight_strength": 0.0,
+    "teal_orange": 0.0, "sepia": 0.0, "bleach_bypass": 0.0,
+    "cross_process": 0.0, "duotone_strength": 0.0,
+    "posterize_mix": 0.0, "dehaze": 0.0, "clarity": 0.0,
+    "sharpen": 0.0, "outline_strength": 0.0,
+    "light_wrap": 0.0, "edge_glow": 0.0,
+    "depth_blur": 0.0, "blur_amount": 0.0, "diffusion": 0.0,
+    "halation": 0.0, "glow_strength": 0.0,
+    "chromatic_aberration": 0.0, "vignette_strength": 0.0,
+    "grain_amount": 0.0,
+}
+# Components bundle keys. Gray maps are (H,W) in [0,1]; RGB maps
+# are (H,W,3): normal signed [-1,1] (shading space, not the
+# encoded pass), albedo sRGB, f0/specular/diffuse/rim linear,
+# background the sRGB plate. ``used`` is pass provenance (names
+# actually supplied, vs derived) so fallbacks can be noted.
+_COMPONENT_GRAY = ("depth", "alpha", "ndv", "roughness",
+                   "metallic", "ao", "shadow_amount")
+_COMPONENT_RGB = ("normal", "albedo", "f0", "specular", "diffuse",
+                  "rim", "background")
+_COMPONENT_ALIASES = {"basecolor": "albedo",
+                      "specular_light": "specular",
+                      "diffuse_light": "diffuse",
+                      "used_passes": "used",
+                      "key_color": "key_colour",
+                      "rim_color": "rim_colour"}
+
+
+def _normalise_components(shape, components, explicit, notes):
+    """Merge the components dict + explicit kwargs (kwargs win)
+    into validated float32 maps. Unknown keys are noted, not
+    silently swallowed (a typo'd "specualr" used to be the whole
+    bug class this bundle fixes)."""
+    raw = {}
+    if components is not None:
+        if not isinstance(components, dict):
+            raise ValueError(
+                f"components must be a dict, "
+                f"got {type(components).__name__}")
+        for key, value in components.items():
+            canon = _COMPONENT_ALIASES.get(key, key)
+            if canon in _COMPONENT_GRAY or canon in _COMPONENT_RGB \
+                    or canon in ("used", "key_colour", "rim_colour"):
+                raw[canon] = value
+            elif notes is not None:
+                notes.append(
+                    f"post components: unknown key {key!r} ignored")
+    for key, value in explicit.items():
+        if value is not None:
+            raw[key] = value
+    comp = {}
+    for name in _COMPONENT_GRAY:
+        value = raw.get(name)
+        comp[name] = None if value is None else _as_gray(
+            value, shape, name)
+    for name in _COMPONENT_RGB:
+        value = raw.get(name)
+        if value is None:
+            comp[name] = None
+        elif name == "normal":
+            a = _as_float_pixels(value, name)
+            _check_pass_shape(a, shape, name)
+            if a.ndim == 2 or a.shape[2] < 3:
+                raise ValueError(
+                    f"normal component needs 3 channels, "
+                    f"got shape {a.shape}")
+            comp[name] = np.clip(a[..., :3], -1.0, 1.0)
+        else:
+            # _as_rgb clips to [0,1]: specular/diffuse/rim are
+            # used as source magnitudes, where >1 saturating is
+            # the intended response.
+            comp[name] = _as_rgb(value, shape, name)
+    used = raw.get("used")
+    if used is None:
+        comp["used"] = None
+    elif isinstance(used, (list, tuple, set)):
+        comp["used"] = {str(u) for u in used}
+    else:
+        raise ValueError(
+            f"components 'used' must be a list of pass names, "
+            f"got {type(used).__name__}")
+    for name in ("key_colour", "rim_colour"):
+        value = raw.get(name)
+        comp[name] = None if value is None else np.array(
+            hex_to_rgb(value), np.float32)
+    return comp
+
+
+# Components backed by a supplied pass (vs computed shading
+# terms like ndv/specular/shadow_amount, which are always real).
+_COMPONENT_PASS = {"depth": "depth", "alpha": "alpha",
+                   "normal": "normal", "albedo": "basecolor",
+                   "roughness": "roughness", "metallic": "metallic",
+                   "f0": "specular", "ao": "ao"}
+
+
+def _pass_state(comp, name, pass_name=None):
+    """'present' | 'derived' | 'missing' for a component, using
+    provenance when supplied: relight_frame always passes a depth
+    array, but a derived flat depth is not a depth pass."""
+    if comp.get(name) is None:
+        return "missing"
+    used = comp.get("used")
+    backing = pass_name or _COMPONENT_PASS.get(name)
+    if used is not None and backing is not None \
+            and backing not in used:
+        return "derived"
+    return "present"
+
+
+def _note_fallback(notes, effect, comp, name, fallback,
+                   pass_name=None):
+    if notes is None:
+        return
+    state = _pass_state(comp, name, pass_name)
+    if state == "missing":
+        notes.append(f"{effect}: no {pass_name or name} pass; "
+                     f"{fallback}")
+    elif state == "derived":
+        notes.append(f"{effect}: {pass_name or name} pass derived, "
+                     f"not supplied; {fallback}")
+
+
+def _grad_mag(a):
+    """Forward-difference gradient magnitude, (H,W) for a gray or
+    RGB map. Safe on 1px axes (np.gradient is not)."""
+    a = np.asarray(a, np.float32)
+    gx = np.zeros_like(a)
+    gy = np.zeros_like(a)
+    if a.shape[1] > 1:
+        gx[:, :-1] = a[:, 1:] - a[:, :-1]
+    if a.shape[0] > 1:
+        gy[:-1] = a[1:] - a[:-1]
+    mag2 = gx * gx + gy * gy
+    if a.ndim == 3:
+        mag2 = mag2.sum(axis=2)
+    return np.sqrt(mag2).astype(np.float32)
+
+
+def _discontinuity(comp):
+    """Alpha/depth/normal discontinuity map in [0,1]: where
+    detail tools must not ring across a silhouette or crease."""
+    disc = None
+    for name, scale in (("alpha", 3.0), ("depth", 3.0),
+                        ("normal", 2.0)):
+        if comp.get(name) is not None:
+            term = np.clip(_grad_mag(comp[name]) * scale, 0, 1)
+            disc = term if disc is None else np.maximum(disc, term)
+    return disc
+
+
+def _normal_variation(comp):
+    if comp.get("normal") is None:
+        return None
+    return np.clip(_grad_mag(comp["normal"]) * 2.0, 0, 1)
+
+
+def _spec_source(comp):
+    """Where specular energy lives, in [0,1], from the specular
+    term / F0 / metallic (metal tints and strengthens specular).
+    None when no material component was supplied at all."""
+    terms = []
+    if comp.get("specular") is not None:
+        terms.append(np.clip(
+            comp["specular"].mean(axis=2) * 1.5, 0, 1))
+    if comp.get("f0") is not None:
+        # Dielectric F0 ~0.04 -> 0.16 floor; metal F0 ~ albedo.
+        terms.append(np.clip(comp["f0"].mean(axis=2) * 4.0, 0, 1))
+    if comp.get("metallic") is not None:
+        terms.append(comp["metallic"] * 0.8)
+    if not terms:
+        return None
+    out = terms[0]
+    for term in terms[1:]:
+        out = np.maximum(out, term)
+    return out.astype(np.float32)
+
+
+def _fresnel_gate(comp):
+    """Grazing-angle gate in [0.3,1] from NdotV, or None."""
+    if comp.get("ndv") is None:
+        return None
+    return (0.3 + 0.7 * (1.0 - comp["ndv"])).astype(np.float32)
+
+
+def _pass_aware_blur(out, radius, comp):
+    """Alpha-premultiplied, depth-weighted blur.
+
+    Subject and background are blurred as separate premultiplied
+    layers and recomposited by the original alpha, so neither
+    bleeds its colour across the silhouette (the old plain blur
+    dragged background into hair edges and subject into the
+    plate; recompositing by *blurred* alpha would be exactly
+    the plain blur again). Depth weighting lets nearer surfaces
+    dominate their layer. With no alpha/depth this is exactly
+    the old plain blur."""
+    alpha, depth = comp.get("alpha"), comp.get("depth")
+    if alpha is None and depth is None:
+        return _blur_rgb(out, radius)
+    depth_w = (0.2 + 0.8 * depth) if depth is not None \
+        else np.ones(out.shape[:2], np.float32)
+    if alpha is None:
+        w = depth_w
+        return _blur_rgb(out * w[..., None], radius) / np.maximum(
+            _blur_rgb(w, radius), 1e-6)[..., None]
+    w_subj = alpha * depth_w
+    w_bg = (1.0 - alpha) * depth_w
+    blur_subj_w = _blur_rgb(w_subj, radius)
+    blur_bg_w = _blur_rgb(w_bg, radius)
+    subj = _blur_rgb(out * w_subj[..., None], radius) / np.maximum(
+        blur_subj_w, 1e-4)[..., None]
+    bg = _blur_rgb(out * w_bg[..., None], radius) / np.maximum(
+        blur_bg_w, 1e-4)[..., None]
+    return subj * alpha[..., None] + bg * (1.0 - alpha)[..., None]
+
+
+def _roughness_blur(source, comp, tight_base, wide_base):
+    """Blur whose radius follows roughness: smooth surfaces keep
+    a tight halo, rough surfaces spread it. Plain mid blur when
+    no roughness component was supplied."""
+    shape = source.shape
+    if comp.get("roughness") is None:
+        return _blur_rgb(source, _scaled_radius(
+            (tight_base + wide_base) / 2.0, shape))
+    tight = _blur_rgb(source, _scaled_radius(tight_base, shape))
+    wide = _blur_rgb(source, _scaled_radius(wide_base, shape))
+    rough = comp["roughness"][..., None]
+    return tight * (1.0 - rough) + wide * rough
+
+
+def _post_subject(out, s, comp, notes):
+    """Subject grade + detail (pre-composite stage)."""
     lum = out.mean(axis=2, keepdims=True)
     if s.temperature or s.tint:
         out = out * np.array([1 + 0.25 * s.temperature,
@@ -1542,17 +1858,51 @@ def apply_post_chain(out, settings, depth=None, alpha=None):
         sat = float(s.saturation) + float(s.vibrance) * (1 - lum)
         out = lum + (out - lum) * sat
     if s.hue_shift:
-        import cv2
-        hsv = cv2.cvtColor((np.clip(out, 0, 1) * 255).astype(np.uint8),
-                           cv2.COLOR_RGB2HSV).astype(np.float32)
-        hsv[..., 0] = (hsv[..., 0] + s.hue_shift / 2) % 180
-        out = cv2.cvtColor(hsv.astype(np.uint8),
-                           cv2.COLOR_HSV2RGB).astype(np.float32) / 255
+        # Float hue-rotation matrix: the old path quantised the
+        # frame to uint8 HSV and back, banding smooth gradients
+        # and making small shifts (<~1.4 degrees) vanish entirely.
+        # Exact rotation about the grey axis (1,1,1): grey is
+        # preserved exactly and 360 degrees is the identity.
+        ang = math.radians(float(s.hue_shift))
+        c, sn = math.cos(ang), math.sin(ang)
+        u = 1.0 / math.sqrt(3.0)
+        m = np.array([
+            [c + (1 - c) / 3, (1 - c) / 3 - u * sn,
+             (1 - c) / 3 + u * sn],
+            [(1 - c) / 3 + u * sn, c + (1 - c) / 3,
+             (1 - c) / 3 - u * sn],
+            [(1 - c) / 3 - u * sn, (1 - c) / 3 + u * sn,
+             c + (1 - c) / 3]], np.float32)
+        out = out @ m.T
     lum = out.mean(axis=2, keepdims=True)
+    spec = _spec_source(comp)
     if s.highlights:
-        out = out + s.highlights * 0.3 * np.clip(lum - 0.6, 0, None) / 0.4
+        # Highlight recovery/boost follows specular energy (F0 /
+        # metallic included), not just bright diffuse paint.
+        if spec is None:
+            _note_fallback(notes, "highlights", comp, "specular",
+                           "luminance-only highlight mask")
+            factor = 1.0
+        else:
+            factor = (0.35 + 0.65 * spec)[..., None]
+        out = out + s.highlights * 0.3 * np.clip(
+            lum - 0.6, 0, None) / 0.4 * factor
     if s.shadows_lift:
-        out = out + s.shadows_lift * 0.3 * np.clip(0.4 - lum, 0, None) / 0.4
+        # Lift cast shadow, not AO: creases (low AO) stay grounded
+        # while a cast shadow across a lit surface opens up.
+        if comp.get("shadow_amount") is None \
+                and comp.get("ao") is None:
+            _note_fallback(notes, "shadows_lift", comp,
+                           "shadow_amount",
+                           "luminance-only shadow mask")
+            factor = 1.0
+        else:
+            cast = comp["shadow_amount"] \
+                if comp.get("shadow_amount") is not None else 0.0
+            ao = comp["ao"] if comp.get("ao") is not None else 1.0
+            factor = ((0.15 + 0.85 * cast) * ao)[..., None]
+        out = out + s.shadows_lift * 0.3 * np.clip(
+            0.4 - lum, 0, None) / 0.4 * factor
     if s.whites:
         out = out + s.whites * 0.2 * lum ** 3
     if s.blacks:
@@ -1563,10 +1913,26 @@ def apply_post_chain(out, settings, depth=None, alpha=None):
         out = np.clip(out, 0, 1) ** (1.0 / float(s.gamma))
     if s.split_shadow_strength or s.split_highlight_strength:
         lum = out.mean(axis=2, keepdims=True)
+        shadow_w = (1 - lum)
+        if comp.get("shadow_amount") is not None \
+                or comp.get("ao") is not None:
+            occ = np.zeros(out.shape[:2], np.float32)
+            if comp.get("shadow_amount") is not None:
+                occ = np.maximum(occ, comp["shadow_amount"])
+            if comp.get("ao") is not None:
+                occ = np.maximum(occ, 1.0 - comp["ao"])
+            shadow_w = shadow_w * (0.35 + 0.65 * occ)[..., None]
+        else:
+            _note_fallback(notes, "split_toning", comp,
+                           "shadow_amount",
+                           "luminance-only shadow/highlight masks")
+        highlight_w = lum
+        if spec is not None:
+            highlight_w = lum * (0.35 + 0.65 * spec)[..., None]
         out = out + (np.array([0.05, 0.1, 0.25], np.float32)
-                     * s.split_shadow_strength * (1 - lum)
+                     * s.split_shadow_strength * shadow_w
                      + np.array([0.25, 0.15, 0.02], np.float32)
-                     * s.split_highlight_strength * lum)
+                     * s.split_highlight_strength * highlight_w)
     if s.teal_orange:
         lum = out.mean(axis=2, keepdims=True)
         grade = out.copy()
@@ -1593,50 +1959,261 @@ def apply_post_chain(out, settings, depth=None, alpha=None):
                + np.array([1.0, 0.85, 0.6], np.float32) * lum)
         out = out * (1 - s.duotone_strength) + duo * s.duotone_strength
     if s.posterize_mix:
-        post = np.round(np.clip(out, 0, 1) * 5) / 5
-        out = out * (1 - s.posterize_mix) + post * s.posterize_mix
+        # Band on albedo luminance (the paint), preserving chroma
+        # by scaling, and back off where specular lives so glossy
+        # highlights do not band with the diffuse.
+        if comp.get("albedo") is not None:
+            _note_fallback(notes, "posterize", comp, "albedo",
+                           "banding on derived albedo (source "
+                           "plate)", pass_name="basecolor")
+            band_lum = comp["albedo"].mean(axis=2)
+        elif comp.get("diffuse") is not None:
+            band_lum = np.clip(comp["diffuse"].mean(axis=2), 0, 1)
+            _note_fallback(notes, "posterize", comp, "albedo",
+                           "banding on diffuse luminance",
+                           pass_name="basecolor")
+        else:
+            band_lum = out.mean(axis=2)
+            _note_fallback(notes, "posterize", comp, "albedo",
+                           "banding on image luminance",
+                           pass_name="basecolor")
+        band = np.round(np.clip(band_lum, 0, 1) * 5) / 5
+        ratio = np.clip(band / np.maximum(band_lum, 1e-4), 0, 2)
+        posterized = np.clip(out * ratio[..., None], 0, 1)
+        mix = float(s.posterize_mix)
+        if spec is not None:
+            mix = (mix * (1.0 - 0.85 * spec))[..., None]
+        out = out * (1 - mix) + posterized * mix
     if s.dehaze:
-        out = np.clip((out - 0.08 * s.dehaze)
-                      / (1 - 0.16 * s.dehaze), 0, 1)
-    if s.clarity:
-        blur = _blur_rgb(out, 6)
-        out = out + (out - blur) * float(s.clarity)
-    if s.sharpen:
-        blur = _blur_rgb(out, 1)
-        out = out + (out - blur) * float(s.sharpen)
+        # Haze accumulates with distance: dehaze far (low depth)
+        # most, near subject least.
+        if comp.get("depth") is not None:
+            _note_fallback(notes, "dehaze", comp, "depth",
+                           "uniform dehaze (derived depth is flat)")
+            amount = float(s.dehaze) * (
+                0.2 + 0.8 * (1.0 - comp["depth"]))
+            amount = amount[..., None]
+        else:
+            _note_fallback(notes, "dehaze", comp, "depth",
+                           "uniform dehaze")
+            amount = float(s.dehaze)
+        out = np.clip((out - 0.08 * amount)
+                      / (1 - 0.16 * amount), 0, 1)
+    if s.clarity or s.sharpen:
+        disc = _discontinuity(comp)
+        nvar = _normal_variation(comp)
+        if disc is None:
+            _note_fallback(notes, "clarity/sharpen", comp, "alpha",
+                           "no discontinuity suppression")
+        # Suppress ringing at alpha/depth/normal discontinuities,
+        # boost real surface detail where normals vary.
+        suppress = 1.0 if disc is None else (1.0 - 0.85 * disc)
+        boost = 1.0 if nvar is None else (1.0 + 1.5 * nvar)
+        if s.clarity:
+            blur = _pass_aware_blur(
+                out, _scaled_radius(6, out.shape), comp)
+            gain = (float(s.clarity) * suppress * boost)[..., None] \
+                if not np.isscalar(suppress) or not np.isscalar(boost) \
+                else float(s.clarity)
+            out = out + (out - blur) * gain
+        if s.sharpen:
+            blur = _pass_aware_blur(
+                out, _scaled_radius(1, out.shape), comp)
+            gain = (float(s.sharpen) * suppress
+                    * (1.0 if nvar is None
+                       else (1.0 + nvar)))[..., None] \
+                if not np.isscalar(suppress) or nvar is not None \
+                else float(s.sharpen)
+            out = out + (out - blur) * gain
+    if s.outline_strength:
+        # Geometry outline: alpha silhouette + depth/normal
+        # discontinuities, with luminance edges as the fallback
+        # (a flat-coloured subject still gets its silhouette).
+        lum2 = out.mean(axis=2)
+        edge = np.clip(_grad_mag(lum2) * 4, 0, 1)
+        geometry = False
+        for name, scale in (("alpha", 2.5), ("depth", 2.5),
+                            ("normal", 1.8)):
+            if comp.get(name) is not None:
+                geometry = True
+                edge = np.maximum(
+                    edge, np.clip(_grad_mag(comp[name]) * scale, 0, 1))
+        if not geometry:
+            _note_fallback(notes, "outline", comp, "alpha",
+                           "luminance edges only")
+        out = out * (1 - edge[..., None] * s.outline_strength)
+    return out
+
+
+def _extend_outward(values, alpha, radius):
+    """Extend subject values (fresnel, F0) past the silhouette by
+    alpha-premultiplied blur, for boundary effects that live
+    just outside the matte where the passes describe background."""
+    denom = np.maximum(_blur_rgb(alpha, radius), 1e-4)
+    return _blur_rgb(values * alpha, radius) / denom
+
+
+def _post_boundary(out, s, comp, notes):
+    """Alpha-boundary effects on the composited frame."""
+    alpha = comp.get("alpha")
+    if s.light_wrap:
+        if alpha is None:
+            _note_fallback(notes, "light_wrap", comp, "alpha",
+                           "skipped")
+        else:
+            radius = _scaled_radius(8, out.shape)
+            edge = np.clip(
+                alpha - _blur_rgb(alpha, _scaled_radius(4, out.shape)),
+                0, 1)
+            # Background-only sample: premultiplied by (1-alpha)
+            # so subject colour never wraps onto itself.
+            plate = comp["background"] \
+                if comp.get("background") is not None else out
+            bg_w = 1.0 - alpha
+            sample = _blur_rgb(plate * bg_w[..., None], radius) \
+                / np.maximum(_blur_rgb(bg_w, radius), 1e-4)[..., None]
+            if comp.get("key_colour") is not None:
+                key = comp["key_colour"]
+                key = np.clip(key / max(float(key.mean()), 1e-4), 0, 2)
+                sample = sample * (0.5 + 0.5 * key)
+            gate = _fresnel_gate(comp)
+            if gate is None:
+                _note_fallback(notes, "light_wrap", comp, "ndv",
+                               "no fresnel gate")
+                gate = 1.0
+            mix = (edge * float(s.light_wrap) * gate)[..., None]
+            out = out * (1 - mix) + np.clip(sample, 0, 1) * mix
+    if s.edge_glow:
+        if alpha is None:
+            _note_fallback(notes, "edge_glow", comp, "alpha",
+                           "skipped")
+        else:
+            radius = _scaled_radius(2, out.shape)
+            edge = np.clip(_blur_rgb(alpha, radius) - alpha, 0, 1)
+            colour = comp.get("rim_colour")
+            if colour is None:
+                colour = comp.get("key_colour")
+            if colour is None:
+                colour = np.ones(3, np.float32)
+            gate = 1.0
+            if comp.get("ndv") is not None:
+                grazing = _extend_outward(
+                    1.0 - comp["ndv"], alpha, radius)
+                gate = 0.3 + 0.7 * np.clip(grazing, 0, 1)
+            else:
+                _note_fallback(notes, "edge_glow", comp, "ndv",
+                               "no fresnel gate")
+            f0_factor = 1.0
+            if comp.get("f0") is not None:
+                f0_ext = _extend_outward(
+                    comp["f0"].mean(axis=2), alpha, radius)
+                f0_factor = 0.5 + np.clip(f0_ext * 3.0, 0, 1)
+                if comp.get("metallic") is not None:
+                    metal_ext = _extend_outward(
+                        comp["metallic"], alpha, radius)
+                    f0_factor = f0_factor + 0.5 * np.clip(
+                        metal_ext, 0, 1)
+            else:
+                _note_fallback(notes, "edge_glow", comp, "f0",
+                               "no F0 weighting", pass_name="specular")
+            strength = edge * float(s.edge_glow) * 0.5 \
+                * gate * f0_factor
+            out = out + strength[..., None] * colour
+    return out
+
+
+def _chromatic_aberration(out, s, comp, notes):
+    """Radial CA, scaled by defocus and depth edges: in-focus
+    subject stays clean, defocused/edge regions fringe. The old
+    uniform horizontal shift fringed the focal subject equally."""
+    import cv2
+    h, w = out.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    rx = (xx - (w - 1) / 2.0) / max(w / 2.0, 1.0)
+    ry = (yy - (h - 1) / 2.0) / max(h / 2.0, 1.0)
+    radial = np.hypot(rx, ry)
+    if comp.get("depth") is not None:
+        _note_fallback(notes, "chromatic_aberration", comp, "depth",
+                       "radial-only aberration (derived depth "
+                       "is flat)")
+        defocus = np.clip(
+            np.abs(comp["depth"] - float(s.focal_depth)) * 2, 0, 1)
+        depth_edge = np.clip(_grad_mag(comp["depth"]) * 3, 0, 1)
+        focus_factor = 0.3 + 0.7 * np.maximum(defocus, depth_edge)
+    else:
+        _note_fallback(notes, "chromatic_aberration", comp, "depth",
+                       "radial-only aberration")
+        focus_factor = 1.0
+    amount = float(s.chromatic_aberration) \
+        * _scaled_radius(6, out.shape) * radial * focus_factor
+    unit_x = np.where(radial > 1e-6, rx / np.maximum(radial, 1e-6), 0)
+    unit_y = np.where(radial > 1e-6, ry / np.maximum(radial, 1e-6), 0)
+    off_x, off_y = unit_x * amount, unit_y * amount
+    red = cv2.remap(out[..., 0], xx + off_x, yy + off_y,
+                    cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    blue = cv2.remap(out[..., 2], xx - off_x, yy - off_y,
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return np.dstack([red, out[..., 1], blue]).astype(np.float32)
+
+
+def _post_lens(out, s, comp, frame_index, notes):
+    """Camera/lens effects on the whole composited frame, so
+    background blur/grain/vignette survive the alpha composite."""
+    if s.depth_blur:
+        if comp.get("depth") is None:
+            _note_fallback(notes, "depth_blur", comp, "depth",
+                           "skipped")
+        else:
+            _note_fallback(notes, "depth_blur", comp, "depth",
+                           "uniform blur (derived depth is flat)")
+            # Multi-radius circle of confusion by |depth - focal|,
+            # edge-aware via the premultiplied layer blur.
+            coc = np.clip(
+                np.abs(comp["depth"] - float(s.focal_depth)) * 2,
+                0, 1) * float(s.depth_blur)
+            tiers = [_pass_aware_blur(
+                out, _scaled_radius(base, out.shape), comp)
+                for base in (2, 5, 10)]
+            result = out
+            for i, tier in enumerate(tiers):
+                mix = np.clip(coc * 3 - i, 0, 1)[..., None]
+                result = result * (1 - mix) + tier * mix
+            out = result
     if s.blur_amount:
-        out = out * (1 - s.blur_amount) + \
-            _blur_rgb(out, 4) * s.blur_amount
+        blur = _pass_aware_blur(
+            out, _scaled_radius(4, out.shape), comp)
+        out = out * (1 - s.blur_amount) + blur * s.blur_amount
     if s.diffusion:
-        out = out * (1 - 0.6 * s.diffusion) + \
-            _blur_rgb(out, 8) * 0.6 * s.diffusion
+        blur = _pass_aware_blur(
+            out, _scaled_radius(8, out.shape), comp)
+        out = out * (1 - 0.6 * s.diffusion) \
+            + blur * 0.6 * s.diffusion
+    spec = _spec_source(comp)
+    if s.halation or s.glow_strength:
+        if spec is None:
+            _note_fallback(notes, "halation/glow", comp, "specular",
+                           "luminance-only bright source")
+        elif comp.get("f0") is not None:
+            _note_fallback(notes, "halation/glow", comp, "f0",
+                           "specular source from derived F0",
+                           pass_name="specular")
+        _note_fallback(notes, "halation/glow", comp, "roughness",
+                       "fixed halo radius")
     if s.halation:
         bright = np.clip(out - 0.65, 0, None)
-        halo = _blur_rgb(bright, 6) * np.array([1.0, 0.45, 0.2],
-                                                np.float32)
+        if spec is not None:
+            bright = bright * (0.35 + 0.65 * spec)[..., None]
+        halo = _roughness_blur(bright, comp, 3, 10) \
+            * np.array([1.0, 0.45, 0.2], np.float32)
         out = out + halo * float(s.halation)
+    if s.glow_strength:
+        bright = np.clip(out - float(s.glow_threshold), 0, None)
+        if spec is not None:
+            bright = bright * (0.35 + 0.65 * spec)[..., None]
+        glow = _roughness_blur(bright, comp, 2, 8)
+        out = out + glow * float(s.glow_strength)
     if s.chromatic_aberration:
-        shift = max(1, int(round(s.chromatic_aberration * 6)))
-        out = np.dstack([_shift(out[..., 0], 0, shift), out[..., 1],
-                         _shift(out[..., 2], 0, -shift)])
-    if s.depth_blur and depth is not None:
-        blur = _blur_rgb(out, 6)
-        mask = np.clip(np.abs(depth - s.focal_depth) * 2, 0, 1)
-        mix = (mask * s.depth_blur)[..., None]
-        out = out * (1 - mix) + blur * mix
-    if s.light_wrap and alpha is not None:
-        blur = _blur_rgb(out, 8)
-        edge = np.clip(alpha - _blur_rgb(alpha, 4), 0, 1)
-        mix = (edge * s.light_wrap)[..., None]
-        out = out * (1 - mix) + blur * mix
-    if s.edge_glow and alpha is not None:
-        edge = np.clip(_blur_rgb(alpha, 2) - alpha, 0, 1)
-        out = out + edge[..., None] * float(s.edge_glow) * 0.5
-    if s.outline_strength:
-        lum2 = out.mean(axis=2)
-        gy, gx = np.gradient(lum2)
-        edge = np.clip(np.sqrt(gx * gx + gy * gy) * 4, 0, 1)
-        out = out * (1 - edge[..., None] * s.outline_strength)
+        out = _chromatic_aberration(out, s, comp, notes)
     if s.vignette_strength:
         h, w = out.shape[:2]
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -1644,17 +2221,121 @@ def apply_post_chain(out, settings, depth=None, alpha=None):
                        + ((yy / max(h - 1, 1) - 0.5) * 2) ** 2)
         vig = np.clip((dist - s.vignette_size) /
                       max(1.4 - s.vignette_size, 0.1), 0, 1)
+        protect = float(np.clip(
+            getattr(s, "vignette_protect_subject", 0.75), 0, 1))
+        if protect > 0:
+            # Alpha-protect the subject, gated by depth so a far
+            # background subject still vignettes with the plate.
+            subject = None
+            if comp.get("alpha") is not None:
+                subject = comp["alpha"]
+                if comp.get("depth") is not None:
+                    subject = subject * _smoothstep(
+                        0.35, 0.75, comp["depth"])
+            elif comp.get("depth") is not None:
+                subject = _smoothstep(0.35, 0.75, comp["depth"])
+            if subject is None:
+                _note_fallback(notes, "vignette", comp, "alpha",
+                               "no subject protection")
+            else:
+                vig = vig * (1.0 - protect * subject)
         out = out * (1 - vig[..., None] * s.vignette_strength)
     if s.grain_amount:
-        rng = np.random.default_rng(12345)
+        rng = np.random.default_rng(12345 + int(frame_index))
         noise = rng.normal(0, 0.08 * s.grain_amount,
                            out.shape[:2]).astype(np.float32)
-        out = out + noise[..., None]
+        # Film grain lives in shadows/mids and thickens in AO /
+        # cast shadow; highlights stay cleaner.
+        lum = out.mean(axis=2)
+        weight = 0.35 + 0.65 * (1.0 - np.clip(lum, 0, 1))
+        if comp.get("ao") is not None:
+            weight = weight * (0.6 + 0.8 * (1.0 - comp["ao"]))
+        if comp.get("shadow_amount") is not None:
+            weight = weight * (1.0 + 0.6 * comp["shadow_amount"])
+        if comp.get("ao") is None \
+                and comp.get("shadow_amount") is None:
+            _note_fallback(notes, "grain", comp, "ao",
+                           "luminance-weighted grain only")
+        elif comp.get("ao") is not None:
+            _note_fallback(notes, "grain", comp, "ao",
+                           "grain weighted by derived AO")
+        out = out + (noise * weight * 1.3)[..., None]
+    return out
+
+
+def apply_post_chain(out, settings, depth=None, alpha=None,
+                     frame_index=0, notes=None, components=None,
+                     stage="all", normal=None, ndv=None, albedo=None,
+                     roughness=None, metallic=None, f0=None, ao=None,
+                     specular=None, diffuse=None, shadow_amount=None,
+                     background=None, used=None, key_colour=None,
+                     rim_colour=None):
+    """Pass-aware post tools, each neutral at its default so an
+    untouched look renders byte-identical to before.
+
+    ``components`` is the bundle relight_frame computed (depth,
+    alpha, normal, ndv, albedo, roughness, metallic, f0, ao,
+    specular, diffuse, shadow_amount, background, used
+    provenance, key/rim colour); the same names are accepted as
+    explicit kwargs, which win over the dict. ``depth``/``alpha``
+    keep their original positional meaning. ``stage`` is
+    "subject" | "boundary" | "lens" | "all" (default: subject ->
+    boundary -> lens on one image; relight_frame splits the
+    stages around lineart + alpha composite so lens/background
+    effects survive compositing).
+
+    ``frame_index`` seeds grain per frame (deterministic for a
+    given frame, different across frames -- a fixed seed froze
+    the same noise pattern on every frame of a clip). ``notes``,
+    when a list, receives warnings for tools whose pass is
+    missing/derived instead of them silently degrading.
+    Per-effect wiring: docs/PASS_AWARE_EFFECTS.md."""
+    s = settings
+    if isinstance(frame_index, bool) or \
+            not isinstance(frame_index, (int, np.integer)) or \
+            frame_index < 0:
+        raise ValueError(
+            f"frame_index must be a non-negative integer, "
+            f"got {frame_index!r}")
+    if stage not in ("all", "subject", "boundary", "lens"):
+        raise ValueError(
+            f"stage must be all/subject/boundary/lens, "
+            f"got {stage!r}")
+    fields = [f for name, group in _POST_STAGE_FIELDS.items()
+              if stage in ("all", name) for f in group]
+    if all(getattr(s, k, _POST_NEUTRAL[k]) == _POST_NEUTRAL[k]
+           for k in fields):
+        # Neutral stage: return untouched, WITHOUT the clip the
+        # active chain applies -- exposure>1 highlights used to be
+        # clipped here even when no post tool was on. Per-stage
+        # neutrality matters: grain-only must not clip the subject
+        # before the composite.
+        return np.asarray(out, dtype=np.float32)
+    out = np.asarray(out, dtype=np.float32)
+    if out.ndim != 3 or out.shape[2] != 3 or out.size == 0:
+        raise ValueError(
+            f"post chain input must be a non-empty (H,W,3) image, "
+            f"got shape {out.shape}")
+    comp = _normalise_components(out.shape[:2], components, {
+        "depth": depth, "alpha": alpha, "normal": normal,
+        "ndv": ndv, "albedo": albedo, "roughness": roughness,
+        "metallic": metallic, "f0": f0, "ao": ao,
+        "specular": specular, "diffuse": diffuse,
+        "shadow_amount": shadow_amount, "background": background,
+        "used": used, "key_colour": key_colour,
+        "rim_colour": rim_colour}, notes)
+    out = np.clip(out, 0, 1).astype(np.float32)
+    if stage in ("all", "subject"):
+        out = np.clip(_post_subject(out, s, comp, notes), 0, 1)
+    if stage in ("all", "boundary"):
+        out = np.clip(_post_boundary(out, s, comp, notes), 0, 1)
+    if stage in ("all", "lens"):
+        out = _post_lens(out, s, comp, frame_index, notes)
     return np.clip(out, 0, 1).astype(np.float32)
 
 
 def relight_frame(source, passes=None, settings=None,
-                  return_components=False):
+                  return_components=False, frame_index=0):
     """Relight one frame.
 
     source: (H,W,3) float [0,1] plate. passes: dict of pass arrays
@@ -1699,6 +2380,9 @@ def relight_frame(source, passes=None, settings=None,
                 hex_to_rgb(colour)
             except (TypeError, ValueError):
                 return True
+        if not overlays_are_clean(
+                getattr(settings, "overlays", [])):
+            return True
         if not isinstance(settings.lights, (list, tuple)):
             return True
         names = []
@@ -1773,11 +2457,13 @@ def relight_frame(source, passes=None, settings=None,
     n = flat + (n - flat) * float(settings.normal_strength)
     n = n / (np.sqrt((n * n).sum(axis=2, keepdims=True)) + 1e-8)
 
+    basecolor_raw = None
     if "basecolor" in passes:
-        albedo_srgb = _as_rgb(passes["basecolor"], (h, w), "basecolor")
+        basecolor_raw = _as_rgb(passes["basecolor"], (h, w),
+                                "basecolor")
         used.append("basecolor")
         mix = float(np.clip(settings.diffuse_mix, 0, 1))
-        albedo_srgb = albedo_srgb * mix + src * (1.0 - mix)
+        albedo_srgb = basecolor_raw * mix + src * (1.0 - mix)
     else:
         albedo_srgb = src
         derived.append("basecolor=source plate (baked light remains)")
@@ -1846,7 +2532,7 @@ def relight_frame(source, passes=None, settings=None,
         (l for l in settings.lights if l.enabled), None)
     if key_light is not None:
         gobo_map = gobo_pattern_map(settings, key_light, (h, w),
-                                    derived)
+                                    derived, depth=depth)
 
     for light in settings.lights:
         if not light.enabled or light.intensity <= 0:
@@ -1922,53 +2608,131 @@ def relight_frame(source, passes=None, settings=None,
     diffuse = albedo * (1.0 - metallic[..., None]) * diffuse_light
     out_linear = (diffuse + specular_light + rim_term) * ao_term[..., None]
     tint_strength = float(np.clip(settings.shadow_tint_strength, 0, 1))
-    if tint_strength > 0 and shadow_amount.max() > 0:
+    # Shadow tint covers cast/gobo shadow AND AO occlusion: cool
+    # shade belongs in creases too, not only where a cast shadow
+    # happened to land (v0.251.0 pass-aware audit).
+    tint_occlusion = 1.0 - (1.0 - shadow_amount) \
+        * (1.0 - (1.0 - ao) * 0.75)
+    if tint_strength > 0 and tint_occlusion.max() > 0:
         tint = _srgb_to_linear(np.array(
             hex_to_rgb(settings.shadow_tint), np.float32))
         lum = out_linear.mean(axis=2, keepdims=True)
         tinted = tint * (0.25 + lum)
-        mix = (shadow_amount * tint_strength)[..., None]
+        mix = (tint_occlusion * tint_strength)[..., None]
         out_linear = out_linear * (1.0 - mix) + tinted * mix
     rays_map = None
+    ray_colour = None
     if key_light is not None:
-        rays_map = god_rays_map(settings, key_light, depth, gobo_map)
+        rays_map = god_rays_map(settings, key_light, depth, gobo_map,
+                                alpha=alpha)
     if rays_map is not None:
         ray_colour = _srgb_to_linear(np.array(
             hex_to_rgb(key_light.color), np.float32))
-        out_linear = out_linear + ray_colour * rays_map[..., None] * 0.35
+        # Subject share in linear, pre-composite; the background
+        # share is added after the alpha composite below so the
+        # shaft over the plate is not discarded with the relit
+        # background (the old order threw it away).
+        if alpha is not None and settings.composite_alpha:
+            out_linear = out_linear + ray_colour \
+                * rays_map[..., None] * 0.35 * alpha[..., None]
+        else:
+            out_linear = out_linear + ray_colour \
+                * rays_map[..., None] * 0.35
     out_linear *= float(settings.exposure)
 
     if settings.fog_strength > 0:
         fog = _srgb_to_linear(np.array(hex_to_rgb(settings.fog_color),
                                         np.float32))
-        fog_f = (1.0 - depth) * float(np.clip(settings.fog_strength, 0, 1))
+        # Exponential depth fog (Beer-Lambert), normalised so the
+        # endpoints match the old linear ramp: depth 1 -> no fog,
+        # depth 0 -> fog_strength; mid distances fog faster.
+        density = 3.0
+        fog_f = float(np.clip(settings.fog_strength, 0, 1)) \
+            * (1.0 - np.exp(-density * (1.0 - depth))) \
+            / (1.0 - math.exp(-density))
         out_linear = out_linear * (1 - fog_f[..., None]) + fog * fog_f[..., None]
 
     out = _linear_to_srgb(out_linear)
 
     if settings.contrast != 1.0:
         out = np.clip((out - 0.5) * float(settings.contrast) + 0.5, 0, 1)
-    if settings.glow_strength > 0:
-        bright = np.clip(out - float(settings.glow_threshold), 0, None)
-        glow = bright
-        for _ in range(3):  # cheap bloom: repeated neighbour averaging
-            glow = (glow + np.stack(
-                [_shift(glow[..., c], 0, 4) + _shift(glow[..., c], 0, -4)
-                 + _shift(glow[..., c], 4, 0) + _shift(glow[..., c], -4, 0)
-                 for c in range(3)], axis=2)) / 5.0
-        out = np.clip(out + glow * float(settings.glow_strength), 0, 1)
 
-    out = apply_post_chain(out, settings, depth=depth, alpha=alpha)
+    # Pass-aware post chain, split around lineart + composite
+    # (v0.251.0): subject grade -> lineart -> alpha composite ->
+    # boundary (wrap/edge glow) -> lens (depth blur, blur,
+    # diffusion, halation, glow, CA, vignette, grain). The old
+    # single pre-composite chain discarded every background/lens
+    # effect when composite_alpha replaced the plate. Glow moved
+    # from here into the lens stage (specular-sourced, roughness
+    # radius). Every shading term is handed over in the bundle;
+    # ``used`` provenance lets the chain note derived fallbacks.
+    post_components = {
+        "depth": depth, "alpha": alpha, "normal": n, "ndv": ndv,
+        "albedo": albedo_srgb, "roughness": roughness,
+        "metallic": metallic, "f0": f0, "ao": ao,
+        "specular": specular_light, "diffuse": diffuse,
+        "rim": rim_term, "shadow_amount": shadow_amount,
+        "background": src, "used": list(used),
+        "key_colour": hex_to_rgb(key_light.color)
+        if key_light is not None else None,
+        "rim_colour": hex_to_rgb(rim_light.color)
+        if rim_light is not None else None,
+    }
+    post_notes = []
+    out = apply_post_chain(out, settings, components=post_components,
+                           stage="subject",
+                           frame_index=frame_index,
+                           notes=post_notes)
 
     if settings.lineart_preserve > 0:
-        lum = src.mean(axis=2)
-        line = _smoothstep(0.38, 0.06, lum) * float(
-            np.clip(settings.lineart_preserve, 0, 1))
+        # Line mask from basecolor when supplied: dark albedo is
+        # ink, while merely-dark source pixels may be baked
+        # shading the relight is supposed to replace. Near-black
+        # plate ink still counts (basecolor passes often clean
+        # line art out of the albedo), but baked shadow above
+        # the ink threshold no longer masquerades as line.
+        # Source-only fallback is exactly the old behaviour.
+        if basecolor_raw is not None:
+            line = np.maximum(
+                _smoothstep(0.38, 0.06,
+                            basecolor_raw.mean(axis=2)),
+                _smoothstep(0.14, 0.03, src.mean(axis=2)))
+            line_colour = np.minimum(basecolor_raw, src)
+        else:
+            line = _smoothstep(0.38, 0.06, src.mean(axis=2))
+            line_colour = src
+        line = line * float(np.clip(settings.lineart_preserve, 0, 1))
         out = out * (1.0 - 0.88 * line[..., None]) \
-            + src * (0.35 * line[..., None])
+            + line_colour * (0.35 * line[..., None])
 
     if alpha is not None and settings.composite_alpha:
         out = out * alpha[..., None] + src * (1.0 - alpha[..., None])
+        if rays_map is not None:
+            # Background share of the god rays, screen-blended
+            # over the plate (subject share went in linear above).
+            bg_rays = _linear_to_srgb(
+                ray_colour[None, None, :] * rays_map[..., None]
+                * 0.35 * float(settings.exposure)) \
+                * (1.0 - alpha)[..., None]
+            out = 1.0 - (1.0 - np.clip(out, 0, 1)) \
+                * (1.0 - np.clip(bg_rays, 0, 1))
+
+    out = apply_post_chain(out, settings, components=post_components,
+                           stage="boundary",
+                           frame_index=frame_index,
+                           notes=post_notes)
+    out = apply_post_chain(out, settings, components=post_components,
+                           stage="lens",
+                           frame_index=frame_index,
+                           notes=post_notes)
+    # Overlays composite AFTER the whole post chain (v0.252.0):
+    # a watermark/gradient wash is a finishing layer, not graded
+    # by the look below it. Unreadable overlay images are named
+    # in derived, never silently dropped or black.
+    if settings.overlays:
+        out = apply_overlays(out, settings.overlays,
+                             notes=post_notes)
+    derived.extend(post_notes)
 
     # Last line of defence: np.clip passes NaN through, and a NaN
     # pixel saved to PNG/video is silent corruption. Settings from
@@ -2656,6 +3420,18 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         mode = "sequence"
         warnings.append("single-frame job: video output forced to "
                         "image sequence")
+    # Context validation with the FINAL mode (a single-frame job
+    # forced to sequence is judged as a sequence) and the passes
+    # the job actually has: JPEG+16-bit, channels without an alpha
+    # pass, hardware+VP9/ProRes and mode-irrelevant options fail
+    # before any frame renders, not at export.
+    available_passes = [name for name in PASS_NAMES
+                        if pass_frame_count(job_dir, name)]
+    out_opts = output_module.validate_options(
+        output_options, mode=mode,
+        image_format=image_format if mode == "sequence" else None,
+        codec=video_codec if mode == "video" else None,
+        passes=available_passes, exr_companion=also_exr)
     fps = float(export_fps) if export_fps else job_fps(job_dir)
     if not 0 < fps <= 240:
         raise ValueError("export_fps must be in (0, 240]")
@@ -2702,6 +3478,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
     corrupt = []
     used = derived = None
     done = 0
+    skipped_frames = 0
+    skipped_rejected = 0
     try:
         last_src = None
         for i, src, src_path in iter_pass_frames_indexed(
@@ -2741,7 +3519,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
             frame_settings = interpolated_settings(
                 settings, i / (total - 1) if total > 1 else 0.0)
             img, comp = relight_frame(src, frame_passes, frame_settings,
-                                      return_components=True)
+                                      return_components=True,
+                                      frame_index=i)
             used, derived = comp["used_passes"], comp["derived"]
             frame_no = i + out_opts["starting_frame"]
             alpha_arr = frame_passes.get("alpha")
@@ -2750,6 +3529,17 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 for _n in PASS_NAMES:
                     if _n in frame_passes:
                         exr_passes[_n] = frame_passes[_n]
+                # Crop/resize apply to the EXR companion too;
+                # channels do not (every pass is its own layer).
+                if any(out_opts[k] for k in (
+                        "crop_top", "crop_bottom", "crop_left",
+                        "crop_right", "resize_width",
+                        "resize_height", "resize_percent")):
+                    exr_passes = {
+                        k: output_module.transform_frame(
+                            v, alpha_arr,
+                            {**out_opts, "channels": "rgb"})
+                        for k, v in exr_passes.items()}
                 io_utils.write_multilayer_exr(
                     os.path.join(work_dir, "exr",
                                  f"frame_{frame_no:04d}.exr"),
@@ -2766,11 +3556,27 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                     work_dir, f"frame_{frame_no:04d}{seq_ext}")
                 existing = os.path.join(
                     relit_dir, f"frame_{frame_no:04d}{seq_ext}")
+                copied = False
                 if out_opts["skip_existing"] and \
                         os.path.isfile(existing) and \
                         os.path.getsize(existing) > 0:
-                    shutil.copy2(existing, dest)
-                else:
+                    # Reuse only a frame whose dimensions match
+                    # the current transform; corrupt/wrong-size
+                    # frames regenerate instead of being copied
+                    # into the new render.
+                    import cv2
+                    prev = cv2.imread(existing,
+                                      cv2.IMREAD_UNCHANGED)
+                    want = output_module.output_dimensions(
+                        img.shape[1], img.shape[0], out_opts)
+                    if prev is not None and \
+                            (prev.shape[1], prev.shape[0]) == want:
+                        shutil.copy2(existing, dest)
+                        copied = True
+                        skipped_frames += 1
+                    else:
+                        skipped_rejected += 1
+                if not copied:
                     io_utils.save_image(
                         dest,
                         output_module.transform_frame(
@@ -2868,6 +3674,20 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
         elif also_exr:
             warnings.append("OpenEXR not available; also-EXR "
                             "companion was not written")
+        if mode == "video":
+            note = io_utils.last_encode_note()
+            if note and note not in warnings:
+                warnings.append(note)
+        if skipped_frames:
+            warnings.append(
+                f"skip_existing reused {skipped_frames} existing "
+                "relit frame(s); they may predate the current "
+                "settings (only dimensions were verified)")
+        if skipped_rejected:
+            warnings.append(
+                f"skip_existing found {skipped_rejected} existing "
+                "relit frame(s) with wrong dimensions or corrupt "
+                "data; those frames were re-rendered")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     record = {"preset": preset, "settings": settings.to_dict(),
@@ -2879,6 +3699,8 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
               "video_container": video_container,
               "video_codec": video_codec, "video_crf": video_crf,
               "output_options": out_opts, "also_exr": also_exr,
+              "skipped_frames": skipped_frames,
+              "skipped_rejected": skipped_rejected,
               "output_published": True,
               "previous_output_replaced": previous_output,
               "previous_snapshot": previous_snapshot[0],
@@ -2927,6 +3749,13 @@ def apply_overrides(settings, overrides):
         raise ValueError(
             f"overrides must be a list of name=value strings, "
             f"got {overrides!r:.60}")
+    # alpha_bypass is an alias for composite_alpha=False (same as
+    # from_dict); an explicit composite_alpha override anywhere in
+    # the list wins over it, with the adjustment noted.
+    explicit_composite = any(
+        isinstance(item, str)
+        and item.split("=", 1)[0].strip() == "composite_alpha"
+        for item in overrides or [])
     for item in overrides or []:
         if not isinstance(item, str) or "=" not in item:
             raise ValueError(f"override needs name=value, got {item!r}")
@@ -2936,6 +3765,18 @@ def apply_overrides(settings, overrides):
             value = json.loads(raw)
         except Exception:
             value = raw
+        if parts == ["alpha_bypass"]:
+            if not isinstance(value, bool):
+                settings.adjustments.append(
+                    f"alpha_bypass {value!r:.60} is not true/false; "
+                    "ignored")
+            elif explicit_composite:
+                settings.adjustments.append(
+                    "alpha_bypass ignored; explicit "
+                    "composite_alpha wins")
+            else:
+                settings.composite_alpha = not value
+            continue
         if len(parts) == 2:
             light = settings.light(parts[0])
             if parts[1] not in Light.__dataclass_fields__ \
@@ -2946,6 +3787,9 @@ def apply_overrides(settings, overrides):
                 settings.adjustments, label=path.strip()))
         elif len(parts) == 1 and parts[0] == "animation":
             settings.animation = clean_animation(
+                value, settings.adjustments)
+        elif len(parts) == 1 and parts[0] == "overlays":
+            settings.overlays = clean_overlays(
                 value, settings.adjustments)
         elif len(parts) == 1 and parts[0] in \
                 RelightSettings.__dataclass_fields__ \

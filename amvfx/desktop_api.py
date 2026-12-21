@@ -23,6 +23,28 @@ Endpoints:
                               deletes only stale incomplete
                               downloads + old staging orphans
   POST /api/benchmark         fixed-clip lite benchmark (no downloads)
+  GET  /api/timelines         saved timeline library (+ corrupt named)
+  POST /api/timelines/save    {timeline, name?} -> metadata
+  GET  /api/timelines/<id>    one saved timeline (or ?id=)
+  POST /api/timelines/delete  {id}
+  POST /api/timeline/build    {job_dir, settings?|preset?} -> timeline
+  POST /api/timeline/validate {timeline} -> {ok, errors, warnings}
+  POST /api/timeline/render   {timeline, job_dir?, out_dir?}
+                              -> async job {job_id, kind}
+                              (PNG sequence beside the job folder)
+  GET  /api/hosts             installed/running After Effects
+                              + chosen transfer target (WIP)
+  POST /api/transfer/ae       {timeline|job_dir} -> send to AE
+                              (WIP; sent only on result-file
+                              confirmation, else honest fallback
+                              with mailbox + generated .jsx)
+  POST /api/layouts           {job_dir, out_dir?} -> Fusion/Nuke
+                              merge-chain layouts (WIP)
+  POST /api/transfer/file     {host, job_dir, timeline?} ->
+                              Blender/Resolve/Fusion/Nuke file
+                              hand-off (WIP; writes timeline
+                              JSON + layouts + instructions,
+                              sent always False)
 """
 import argparse
 import hashlib
@@ -197,10 +219,12 @@ def _refuse_same_file(out, inputs, what):
 # so conflicts are refused here with a plain reason.
 JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
              "install-model", "prune-model-incomplete", "remove-model",
-             "install-profile", "workspace-cleanup", "ffmpeg-install"}
+             "install-profile", "workspace-cleanup", "ffmpeg-install",
+             "timeline-render"}
 _MODEL_KINDS = {"install-model", "prune-model-incomplete",
                 "remove-model", "install-profile"}
-_DIR_KINDS = {"generate", "preset-previews", "relight"}
+_DIR_KINDS = {"generate", "preset-previews", "relight",
+              "timeline-render"}
 
 
 def _job_target(kind, body):
@@ -235,6 +259,11 @@ def _job_target(kind, body):
         return _norm_path(out)
     if kind in ("preset-previews", "relight"):
         return _norm_path(body.get("job_dir"))
+    if kind == "timeline-render":
+        tl = body.get("timeline")
+        job_dir = body.get("job_dir") or (
+            tl.get("job_dir") if isinstance(tl, dict) else None)
+        return _norm_path(job_dir)
     if kind in _MODEL_KINDS:
         return str(body.get("model") or body.get("profile") or "")
     return ""
@@ -1179,6 +1208,30 @@ def _run_job(kind, body, progress, cancel_event=None):
             record["saved_custom_preset"] = saved_name
             record["replaced_custom_preset"] = replaced
         return record
+    if kind == "timeline-render":
+        from . import timeline as timeline_mod
+        tl = body.get("timeline")
+        if not isinstance(tl, dict):
+            raise ValueError(
+                "timeline must be a timeline object -- build or "
+                "load one in the Relight Studio timeline first")
+        job_dir = body.get("job_dir") or tl.get("job_dir") or ""
+        out_dir = body.get("out_dir") or body.get("out")
+        if not out_dir:
+            if not job_dir:
+                raise ValueError(
+                    "timeline render needs a job_dir (or an "
+                    "explicit out_dir outside the job folder)")
+            # Beside the job, never inside it: render_timeline
+            # refuses output inside the job whose passes it reads.
+            out_dir = os.path.normpath(str(job_dir).rstrip(
+                "/\\")) + "_timeline"
+        progress("Rendering timeline…", 0.02)
+        return timeline_mod.render_timeline(
+            tl, out_dir, job_dir=job_dir or None,
+            progress=lambda done, total: progress(
+                f"Rendering timeline frame {done}/{total}…",
+                done / total if total else None))
     if kind == "update-apply":
         progress("Checking for updates…", 0.1)
         info = updater.check_for_update(APP_DIR)
@@ -1279,6 +1332,11 @@ def status_payload():
                      "settings": relight.preset_settings(n).to_dict()}
                     for n in relight.preset_names()],
         "custom_presets": list(user_settings.load_custom_presets()),
+        # Settings too, not just names: clicking a custom preset
+        # must move the Relight sliders/extra tools to that look
+        # (built-ins already ship their settings above).
+        "custom_preset_settings":
+            user_settings.load_custom_presets(),
         "extensions": user_settings.list_extensions(APP_DIR),
         "models": models_library.library(),
         "model_profiles": models_library.profile_readiness(),
@@ -1432,9 +1490,15 @@ def job_frames(job_dir, pass_name="source"):
             count = max(0, int(raw_count))
         except (TypeError, ValueError, OverflowError):
             count = 0
+    passes = manifest.get("passes")
     return {"job_dir": job_dir, "pass": pass_name, "fps": fps,
             "frames": frames, "count": count, "video": video,
             "kind": kind, "format": fmt, "warning": warning,
+            # Manifest pass truth for the studio's pass badges;
+            # None when the manifest does not say (badge only,
+            # never disable on a guess).
+            "passes": passes if isinstance(passes, list) and
+            all(isinstance(x, str) for x in passes) else None,
             "output_mode": exports.get("output_mode")}
 
 
@@ -1460,6 +1524,16 @@ def _preview_passes(job_dir, index, max_width):
         if path and os.path.isfile(path):
             st = os.stat(path)
             sig.append((name, st.st_mtime_ns, st.st_size))
+    # EXR-only jobs have no sequence/video pass files, so the
+    # signature above was empty and a regenerated EXR (same folder,
+    # same index) previewed the stale cached passes forever.
+    exr_files = relight._exr_files(job_dir)
+    if exr_files:
+        exr_path = exr_files[min(index, len(exr_files) - 1)]
+        if os.path.isfile(exr_path):
+            st = os.stat(exr_path)
+            sig.append(("exr", os.path.abspath(exr_path),
+                        st.st_mtime_ns, st.st_size))
     key = (os.path.abspath(job_dir), index, max_width, tuple(sig))
     with _PREVIEW_CACHE_LOCK:
         hit = _PREVIEW_CACHE.get(key)
@@ -1709,6 +1783,65 @@ def looks_previews(body):
             "pruned_previews": pruned}
 
 
+def _stage_alpha_1024(job_dir, frame, char, warnings):
+    """Upgrade a job's 512 alpha to BiRefNet 1024 for staging
+    (John 2026-12-20: stage alpha quality 1024 by default).
+    Only when the job manifest records a 512 alpha; cached per
+    job+frame; honest fallback (None + warning) if the model is
+    unavailable. Returns (alpha_or_None, info_dict)."""
+    import hashlib as _hashlib
+    info = {"requested": 1024, "used": None, "upgraded": False}
+    manifest = {}
+    try:
+        with open(os.path.join(job_dir, "manifest.json")) as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError):
+        pass
+    request = manifest.get("request") or {}
+    alpha_size = request.get("alpha_size") or manifest.get("alpha_size")
+    if alpha_size is None and request.get("alpha_quality") is False:
+        alpha_size = 512
+    if alpha_size is None:
+        info["used"] = "job alpha (size not recorded)"
+        return None, info
+    if int(alpha_size) >= 1024:
+        info["used"] = 1024
+        return None, info
+    key = _hashlib.sha256(
+        f"{os.path.abspath(job_dir)}|{frame}|{char.shape}".encode()
+    ).hexdigest()[:20]
+    cache = os.path.join(_preview_dir(), f"stage_alpha1024_{key}.png")
+    from . import io_utils
+    if os.path.isfile(cache):
+        try:
+            alpha = io_utils.load_image(cache)[:, :, 0]
+            if alpha.shape == char.shape[:2]:
+                info.update(used=1024, upgraded=True, cached=True)
+                return alpha, info
+        except Exception:
+            pass
+    try:
+        from . import backends
+        model = backends.BiRefNetOnnx(quality=True)
+        alpha = model.alpha(char)
+    except Exception as exc:
+        warnings.append(
+            f"alpha 1024 upgrade unavailable ({exc}); staging with "
+            f"the job's {alpha_size} alpha - install the BiRefNet "
+            "1024 model in Models for sharper stage edges")
+        info["used"] = int(alpha_size)
+        return None, info
+    try:
+        io_utils.save_png(cache, alpha)
+    except Exception:
+        pass
+    warnings.append(
+        f"stage alpha upgraded {alpha_size} -> 1024 (BiRefNet "
+        "quality) for sharper character edges")
+    info.update(used=1024, upgraded=True, cached=False)
+    return alpha, info
+
+
 def stage_preview(body):
     """Character Stage composite preview (WIP track): character +
     plate -> auto shadow, plate-matched rim, aspect-preserving
@@ -1798,8 +1931,22 @@ def stage_preview(body):
                     "regenerate the job for exact alignment")
                 depth = character_stage._resize_bilinear(
                     depth, char.shape[0], char.shape[1])
+        alpha_quality = body.get("alpha_quality", 1024)
+        if str(alpha_quality) not in ("512", "1024"):
+            raise ValueError(
+                "alpha_quality must be 512 or 1024, "
+                f"got {alpha_quality!r}")
+        alpha_info = {"requested": int(alpha_quality),
+                      "used": None, "upgraded": False}
+        if int(alpha_quality) == 1024 and alpha_from:
+            upgraded, alpha_info = _stage_alpha_1024(
+                job_dir, clamped, char, warnings)
+            if upgraded is not None:
+                alpha = upgraded
+                alpha_from = "alpha pass upgraded to 1024"
         frame_info = {"job_dir": job_dir, "frame": clamped,
                       "frame_count": count, "alpha_from": alpha_from,
+                      "alpha_quality": alpha_info,
                       "depth_from": "depth pass" if depth is not None
                       else None}
     else:
@@ -1866,12 +2013,19 @@ def stage_preview(body):
             premultiply=False)
         assert canvas["placement"]["box"] == box
         placed_depth = canvas["rgb"][:, :, 0]
+    light_position = body.get("light_position")
+    if light_position is None and any(
+            k in body for k in ("light_x", "light_y", "light_z")):
+        light_position = [body.get("light_x", 0.55),
+                          body.get("light_y", 1.35),
+                          body.get("light_z", 0.65)]
     result = character_stage.composite(
         placed["rgb"], placed["alpha"], plate, depth=placed_depth,
         shadow_opacity=body.get("shadow_opacity", 0.55),
         shadow_softness=body.get("shadow_softness", 6),
         rim_strength=body.get("rim_strength", 0.8),
-        options=body.get("stage_options"))
+        options=body.get("stage_options"),
+        light_position=light_position)
     image = result["image"]
     # Out-of-range stage numbers clamp in the engine; say so in
     # the status line (renderer shows warnings) instead of
@@ -1893,6 +2047,7 @@ def stage_preview(body):
     return {"path": out, "shadow_path": shadow_out,
             "plate_sample": result["plate_sample"],
             "placement": placed["placement"],
+            "light": result.get("light"),
             "frame_info": frame_info, "warnings": warnings,
             "look": body.get("look") or None}
 
@@ -2104,6 +2259,7 @@ def _handle(method, path, body=None):
                     f"got {body['delete']!r} -- nothing was deleted")
             presets = user_settings.delete_custom_preset(body["name"])
             return 200, {"custom_presets": list(presets),
+                         "custom_preset_settings": presets,
                          "deleted": body["name"],
                          "saved": None, "replaced": None}
         else:
@@ -2119,6 +2275,7 @@ def _handle(method, path, body=None):
                 user_settings.save_custom_preset_reported(
                     body["name"], normalized.to_dict())
         return 200, {"custom_presets": list(presets),
+                     "custom_preset_settings": presets,
                      "saved": saved_name, "replaced": replaced,
                      "adjustments": adjustments}
     if method == "POST" and path == "/api/extension/toggle":
@@ -2159,25 +2316,91 @@ def _handle(method, path, body=None):
             body.get("q", "depth"), limit)}
     if method == "POST" and path == "/api/relight-frame":
         return 200, relight_frame_preview(body)
+    if method == "GET" and path == "/api/effects":
+        from . import effects
+        return 200, {"categories": effects.CATEGORIES,
+                     "effects": effects.registry(),
+                     "presets": effects.load_stack_presets(
+                         user_settings.user_dir())}
+    if method == "POST" and path == "/api/effects/preset":
+        from . import effects
+        return 200, effects.save_stack_preset(
+            user_settings.user_dir(), body.get("name"),
+            body.get("stack"))
+    if method == "POST" and path == "/api/effects/apply":
+        from . import effects, io_utils
+        import numpy as np
+        stack = effects.validate_stack(body.get("stack"))
+        passes = {}
+        if body.get("job_dir"):
+            index = _frame_index(body)
+            img, clamped, _count = _job_pass_frame(
+                body["job_dir"], body.get("pass") or "source", index)
+            if img is None:
+                raise RuntimeError(
+                    f"no frames in job {body['job_dir']}")
+            for name in ("alpha", "depth", "normal", "specular",
+                         "ao", "roughness", "metallic", "basecolor"):
+                arr, _, _ = _job_pass_frame(body["job_dir"], name,
+                                            clamped)
+                if arr is not None:
+                    passes[name] = arr[:, :, 0] \
+                        if name not in ("normal", "basecolor") else arr
+            frame_index = clamped
+        elif body.get("image"):
+            img = io_utils.load_image(body["image"], max_width=1280)
+            frame_index = 0
+        else:
+            return 400, {"error": "effects apply needs job_dir "
+                                  "or image"}
+        out, notes = effects.apply_stack(
+            img, stack, passes=passes, frame_index=frame_index)
+        path_out = os.path.join(_preview_dir(), "effects_preview.png")
+        io_utils.save_png(path_out, out)
+        return 200, {"path": path_out, "notes": notes,
+                     "scopes": effects.scopes(out),
+                     "compiled": effects.compile_stack(stack)}
     if method == "GET" and path == "/api/pass-tools":
         from . import pass_tools
         return 200, {"tools": pass_tools.list_ops()}
     if method == "POST" and path == "/api/pass-tool":
         from . import pass_tools
+        # job_dir must be a path string: a number/list used to
+        # reach the busy check / pass tools and fail obscurely
+        # (or, for a list, join into a folder nobody picked).
+        if not isinstance(body.get("job_dir"), str) or \
+                not body["job_dir"].strip():
+            return 400, {"error": "job_dir must be the generated "
+                                  "job folder path (text)"}
+        params = body.get("params")
+        if params is not None and not isinstance(params, dict):
+            return 400, {"error": "params must be an object of "
+                                  "pass-tool parameters"}
         _refuse_job_folder_busy("apply a pass tool",
                                 folders=[body["job_dir"]])
         return 200, pass_tools.apply_to_job(
             body["job_dir"], body.get("pass") or "alpha",
             body["op"], out_dir=body.get("out") or None,
-            params=body.get("params"))
+            params=params if isinstance(params, dict) else None)
     if method == "POST" and path == "/api/character-plate":
         from . import character_plate
+        if not isinstance(body.get("job_dir"), str) or \
+                not body["job_dir"].strip():
+            return 400, {"error": "job_dir must be the generated "
+                                  "job folder path (text)"}
+        # Real bools only: "false" (string) used to count as true
+        # for decontaminate (`is not False`) -- the exact opposite
+        # of what the caller asked for.
+        for flag in ("decontaminate", "premultiplied"):
+            if flag in body and not isinstance(body[flag], bool):
+                return 400, {"error": f"{flag} must be true or "
+                                      f"false, got {body[flag]!r}"}
         _refuse_job_folder_busy("export a character plate",
                                 folders=[body["job_dir"]])
         return 200, character_plate.export_character_plate(
             body["job_dir"], out_dir=body.get("out") or None,
-            decontaminate_edges=body.get("decontaminate", True) is not False,
-            premultiplied=body.get("premultiplied") is True)
+            decontaminate_edges=body.get("decontaminate", True),
+            premultiplied=body.get("premultiplied", False))
     if method == "GET" and path == "/api/job-frames":
         return 200, job_frames(body.get("job_dir", ""),
                                body.get("pass", "source"))
@@ -2426,6 +2649,105 @@ def _handle(method, path, body=None):
         _refuse_job_folder_busy("sync host extensions")
         return 200, {"extension_sync":
                      host_extensions.sync_host_extensions(APP_DIR)}
+    if method == "GET" and path == "/api/timelines" and \
+            not body.get("id"):
+        from . import timeline_library
+        return 200, timeline_library.list_timelines()
+    if method == "GET" and (path == "/api/timelines" or
+                            path.startswith("/api/timelines/")):
+        from . import timeline_library
+        entry_id = body.get("id") or path[len("/api/timelines/"):]
+        try:
+            return 200, timeline_library.load_timeline(entry_id)
+        except ValueError as exc:
+            return 404, {"error": str(exc)}
+    if method == "POST" and path == "/api/timelines/save":
+        from . import timeline_library
+        tl = body.get("timeline")
+        if not isinstance(tl, dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        metadata = timeline_library.save_timeline(
+            tl, name=body.get("name") or None)
+        return 200, {"saved": metadata,
+                     **timeline_library.list_timelines()}
+    if method == "POST" and path == "/api/timelines/delete":
+        from . import timeline_library
+        if not body.get("id"):
+            return 400, {"error": "missing required field 'id'"}
+        try:
+            deleted = timeline_library.delete_timeline(body["id"])
+        except ValueError as exc:
+            return 404, {"error": str(exc)}
+        return 200, {"deleted": deleted,
+                     **timeline_library.list_timelines()}
+    if method == "POST" and path == "/api/timeline/build":
+        from . import timeline as timeline_mod
+        job_dir = body.get("job_dir") or body.get("job")
+        if not job_dir:
+            return 400, {"error": "missing required field "
+                                  "'job_dir'"}
+        settings = body.get("settings",
+                            body.get("relight_settings"))
+        if settings is None and body.get("preset"):
+            settings = relight.preset_settings(body["preset"])
+        tl = timeline_mod.build_timeline(
+            job_dir, relight_settings=settings,
+            name=body.get("name") or None)
+        return 200, {"timeline": tl}
+    if method == "POST" and path == "/api/timeline/validate":
+        from . import timeline as timeline_mod
+        tl = body.get("timeline", body)
+        return 200, timeline_mod.validate_timeline(tl)
+    if method == "POST" and path == "/api/timeline/render":
+        # Async job (poll GET /api/job?id=...): a timeline render
+        # is a full sequence render, far past a sync request.
+        if not isinstance(body.get("timeline"), dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        job_id = start_job("timeline-render", body)
+        return 202, {"job_id": job_id, "kind": "timeline-render",
+                     "cancellable": False}
+    if method == "GET" and path == "/api/hosts":
+        from . import host_detect
+        return 200, host_detect.detect_hosts()
+    if method == "POST" and path == "/api/transfer/ae":
+        from . import host_detect
+        timeline = body.get("timeline")
+        job_dir = body.get("job_dir") or body.get("job")
+        if timeline is not None and not isinstance(timeline, dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        if timeline is None and not job_dir:
+            return 400, {"error": "missing required field "
+                                  "'timeline' or 'job_dir'"}
+        return 200, host_detect.transfer_to_ae(
+            timeline=timeline, job_dir=job_dir, app_dir=APP_DIR)
+    if method == "POST" and path == "/api/layouts":
+        from . import host_layout
+        job_dir = body.get("job_dir") or body.get("job")
+        if not job_dir:
+            return 400, {"error": "missing required field "
+                                  "'job_dir'"}
+        return 200, host_layout.layouts_report(
+            job_dir, out_dir=body.get("out_dir") or None)
+    if method == "POST" and path == "/api/transfer/file":
+        from . import host_layout
+        host = body.get("host")
+        job_dir = body.get("job_dir") or body.get("job")
+        if not host:
+            return 400, {"error": "missing required field "
+                                  "'host'"}
+        if not job_dir:
+            return 400, {"error": "missing required field "
+                                  "'job_dir'"}
+        timeline = body.get("timeline")
+        if timeline is not None and not isinstance(timeline,
+                                                   dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        return 200, host_layout.transfer_file(
+            job_dir, host, timeline=timeline)
     return 404, {"error": f"no route {method} {path}"}
 
 

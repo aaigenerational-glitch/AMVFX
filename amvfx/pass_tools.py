@@ -3,11 +3,13 @@ real operations on generated pass frames — clean up a matte,
 invert a depth pass, check edges — applied to a whole pass
 sequence into a new folder (originals never overwritten)."""
 import json
+import math
 import os
 
 import numpy as np
 
 from . import io_utils, relight
+from .character_stage import _as_float_pixels
 
 
 def _gray(a):
@@ -208,46 +210,221 @@ def _alpha_luma(a, p):
     return np.dstack([_rgb(a), lum])
 
 
+# Per-op parameter spec: {op: {param: (min, max, integer)}}.
+# Ops not listed take no parameters; unknown keys are refused.
+# Values must be real finite numbers (no bool/str/NaN/inf) inside
+# the range -- a quoted "1.6" or gamma=0 used to crash deep in
+# numpy or silently produce garbage.
+PARAM_SPECS = {
+    "levels": {"black": (0.0, 1.0, False), "white": (0.0, 1.0, False)},
+    "gamma": {"gamma": (0.0, 10.0, False)},
+    "blur": {"kernel": (1, 51, True)},
+    "sharpen": {"amount": (0.0, 10.0, False)},
+    "threshold": {"level": (0.0, 1.0, False)},
+    "posterize": {"steps": (2, 256, True)},
+    "dilate": {"iterations": (0, 50, True)},
+    "erode": {"iterations": (0, 50, True)},
+    "pad_border": {"pixels": (0, 512, True)},
+    "hue_shift": {"degrees": (-360.0, 360.0, False)},
+    "saturation": {"amount": (0.0, 4.0, False)},
+    "brightness": {"amount": (-1.0, 1.0, False)},
+    "contrast": {"amount": (0.0, 4.0, False)},
+}
+
+# Ops that move pixels: on RGBA input the alpha channel must move
+# with the colour channels. Every other op runs on RGB only and
+# the original alpha is re-attached unchanged.
+_GEOMETRIC_OPS = frozenset({
+    "flip_horizontal", "flip_vertical", "rotate_90", "rotate_180",
+    "rotate_270", "transpose", "crop_center", "pad_border",
+    "resize_half", "resize_double"})
+
+
+def _validate_op(op_id):
+    if not isinstance(op_id, str) or op_id not in OPS:
+        raise ValueError(f"unknown pass tool {op_id!r}; "
+                         f"choose from {sorted(OPS)}")
+    return op_id
+
+
+def validate_params(op_id, params=None):
+    """Cleaned params dict for ``op_id`` or ValueError. Runs before
+    any folder is created, so a bad op/param leaves no trace."""
+    _validate_op(op_id)
+    if params is None:
+        return {}
+    if not isinstance(params, dict):
+        raise ValueError(
+            f"params for {op_id} must be an object, "
+            f"got {type(params).__name__}")
+    spec = PARAM_SPECS.get(op_id, {})
+    unknown = set(params) - set(spec)
+    if unknown:
+        raise ValueError(
+            f"unknown param(s) {sorted(map(str, unknown))} for "
+            f"{op_id}; allowed: {sorted(spec) or 'none'}")
+    cleaned = {}
+    for key, value in params.items():
+        lo, hi, integer = spec[key]
+        if isinstance(value, (bool, np.bool_, str, bytes, bytearray,
+                              memoryview)) or (
+                isinstance(value, np.ndarray) and value.ndim > 0):
+            raise ValueError(f"{op_id} param {key} must be a number")
+        try:
+            v = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(
+                f"{op_id} param {key} must be a finite number"
+            ) from None
+        if not math.isfinite(v):
+            raise ValueError(
+                f"{op_id} param {key} must be a finite number")
+        if integer:
+            if v != int(v):
+                raise ValueError(
+                    f"{op_id} param {key} must be a whole number, "
+                    f"got {v:g}")
+            v = int(v)
+        # gamma's lower bound is exclusive: gamma=0 divides by zero.
+        if v < lo or v > hi or (op_id == "gamma" and v <= 0):
+            raise ValueError(
+                f"{op_id} param {key}={v:g} is outside the allowed "
+                f"range {lo:g}..{hi:g}"
+                + (" (must be > 0)" if op_id == "gamma" else ""))
+        cleaned[key] = v
+    if op_id == "levels":
+        black = cleaned.get("black", 0.1)
+        white = cleaned.get("white", 0.9)
+        if black >= white:
+            raise ValueError(
+                f"levels black point {black:g} must be below the "
+                f"white point {white:g}")
+    return cleaned
+
+
 def list_ops():
     return [{"id": k, "label": v[0]} for k, v in OPS.items()]
 
 
+def _validate_image(arr):
+    """Float32 pixels in [0, 1]: 2-D gray, HxWx1, HxWx3 or HxWx4.
+    uint8/uint16 scale by their range (uint8 255 is white, not
+    255x overbright); bool/complex/other-int/non-finite refused."""
+    a = _as_float_pixels(arr, "pass frame")
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    if a.ndim not in (2, 3) or 0 in a.shape or (
+            a.ndim == 3 and a.shape[2] not in (3, 4)):
+        raise ValueError(
+            f"pass frame must be HxW, HxWx3 or HxWx4, got {a.shape}")
+    return np.clip(a, 0.0, 1.0)
+
+
 def apply_op(arr, op_id, params=None):
-    if op_id not in OPS:
-        raise ValueError(f"unknown pass tool {op_id!r}; "
-                         f"choose from {sorted(OPS)}")
-    out = OPS[op_id][1](np.asarray(arr, dtype=np.float32),
-                        params or {})
+    cleaned = validate_params(op_id, params)
+    a = _validate_image(arr)
+    fn = OPS[op_id][1]
+    if a.ndim == 3 and a.shape[2] == 4:
+        rgb, alpha = a[..., :3], a[..., 3]
+        if op_id == "alpha_from_luma":
+            # Replace alpha with luma; never stack a 5th channel.
+            out = np.dstack([rgb, _gray(rgb)])
+        elif op_id in _GEOMETRIC_OPS:
+            out = fn(a, cleaned)
+        else:
+            result = fn(rgb, cleaned)
+            if result.ndim == 2:
+                result = np.repeat(result[..., None], 3, axis=2)
+            out = np.dstack([result, alpha])
+    else:
+        out = fn(a, cleaned)
     return np.clip(np.nan_to_num(out), 0, 1).astype(np.float32)
+
+
+def _inside(path, folder):
+    """True when realpath ``path`` equals or sits inside ``folder``."""
+    path = os.path.realpath(path)
+    folder = os.path.realpath(folder)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def _prune_stale_frames(out_dir, written_names):
+    """Remove frame_*.png left by an earlier, longer run so a
+    sequence folder never mixes two runs' frames."""
+    for name in os.listdir(out_dir):
+        if name.startswith("frame_") and name.endswith(".png") \
+                and name not in written_names:
+            path = os.path.join(out_dir, name)
+            if os.path.isfile(path):
+                os.remove(path)
 
 
 def apply_to_job(job_dir, pass_name, op_id, out_dir=None, params=None,
                  progress=None):
+    # Validate EVERYTHING before creating any folder: an unknown
+    # op id (e.g. "../../x") used to makedirs outside the job
+    # before apply_op ever refused it.
+    _validate_op(op_id)
+    cleaned = validate_params(op_id, params)
     if pass_name not in relight.PASS_NAMES:
         raise ValueError(f"pass must be one of {relight.PASS_NAMES}")
+    if not isinstance(job_dir, (str, os.PathLike)):
+        raise ValueError(f"job_dir must be a path, got {job_dir!r}")
+    job_dir = os.path.abspath(os.fspath(job_dir))
+    if out_dir is not None and not isinstance(
+            out_dir, (str, os.PathLike)):
+        raise ValueError(f"out_dir must be a path, got {out_dir!r}")
+    out_dir = os.path.abspath(os.fspath(out_dir)) if out_dir else \
+        os.path.join(job_dir, f"{pass_name}_{op_id}")
+    # Originals are never overwritten: refuse the job folder itself
+    # and anywhere inside a pass folder (the source pass above all).
+    if os.path.realpath(out_dir) == os.path.realpath(job_dir):
+        raise ValueError(
+            "out_dir must not be the job folder itself; pass-tool "
+            "output goes in its own folder so originals are kept")
+    for name in relight.PASS_NAMES:
+        if _inside(out_dir, os.path.join(job_dir, name)):
+            raise ValueError(
+                f"out_dir {out_dir} is inside the job's {name} "
+                "pass folder; refusing to overwrite original frames")
     count = relight.pass_frame_count(job_dir, pass_name)
     if not count:
         raise ValueError(f"no {pass_name} frames in {job_dir}")
-    out_dir = out_dir or os.path.join(
-        job_dir, f"{pass_name}_{op_id}")
-    os.makedirs(out_dir, exist_ok=True)
-    written = 0
+    # Pre-scan: a corrupt/missing frame fails the whole run before
+    # anything is written, instead of a partial sequence plus a
+    # pass_tool.json claiming success.
+    frames = []
+    missing = []
     for i in range(count):
         arr = relight.read_pass_frame(job_dir, pass_name, i)
         if arr is None:
-            continue
-        out = apply_op(arr, op_id, params)
-        path = os.path.join(out_dir, f"frame_{i:04d}.png")
+            missing.append(i)
+        frames.append(arr)
+    if missing:
+        raise ValueError(
+            f"{len(missing)} of {count} {pass_name} frame(s) are "
+            f"corrupt or missing (frame indices {missing}); "
+            "nothing written")
+    os.makedirs(out_dir, exist_ok=True)
+    record_path = os.path.join(out_dir, "pass_tool.json")
+    if os.path.isfile(record_path):
+        os.remove(record_path)  # no stale success claim mid-run
+    written_names = set()
+    for i, arr in enumerate(frames):
+        out = apply_op(arr, op_id, cleaned)
+        name = f"frame_{i:04d}.png"
+        path = os.path.join(out_dir, name)
         if out.ndim == 3 and out.shape[2] == 4:
             io_utils.save_png_rgba(path, out)
         else:
             io_utils.save_image(path, out, "png")
-        written += 1
+        written_names.add(name)
         if progress:
             progress(f"{op_id} {pass_name} {i + 1}/{count}",
                      (i + 1) / count)
-    record = {"pass": pass_name, "op": op_id, "frames": written,
-              "out_dir": out_dir, "params": params or {}}
-    with open(os.path.join(out_dir, "pass_tool.json"), "w") as fh:
+    _prune_stale_frames(out_dir, written_names)
+    record = {"pass": pass_name, "op": op_id, "frames": len(frames),
+              "out_dir": out_dir, "params": cleaned}
+    with open(record_path, "w") as fh:
         json.dump(record, fh, indent=1)
     return record

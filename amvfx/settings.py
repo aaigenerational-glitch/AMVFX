@@ -88,7 +88,20 @@ DEFAULT_SETTINGS = {
     "relight_video_container": "mp4",   # mp4 | mov | mkv | webm
     "relight_video_codec": "h264",      # h264 | h265 | prores | vp9
     "relight_video_crf": 18,
+    # AE-style Format Options per side (Generate / Relight), each
+    # a dict validated by output_module.validate_options; empty =
+    # backend defaults. also_exr is the Relight EXR companion.
+    "output_options": {"gen": {}, "rel": {}},
+    "also_exr": False,
 }
+
+
+def _default_settings():
+    """Fresh defaults (output_options is nested -- a shallow copy
+    would share it with DEFAULT_SETTINGS and let one caller mutate
+    every later load)."""
+    import copy
+    return copy.deepcopy(DEFAULT_SETTINGS)
 
 _ENUMS = {
     # sunset/forest were offered in the desktop UI + CSS but
@@ -120,7 +133,7 @@ _ENUMS = {
 }
 _BOOL_KEYS = {"animations", "auto_update", "exr_companion",
               "alpha_quality", "resume", "keep_blinks",
-              "settings_in_output_name", "onnx_fp16"}
+              "settings_in_output_name", "onnx_fp16", "also_exr"}
 # export_fps is a float end to end (23.976 / 29.97 are standard
 # rates; pipeline + API accept them).  It used to sit in
 # _INT_RANGES, so a stored 23.976 silently truncated to 23 and the
@@ -163,7 +176,7 @@ def validate_settings(data, warnings=None):
     def warn(msg):
         if warnings is not None:
             warnings.append(msg)
-    out = dict(DEFAULT_SETTINGS)
+    out = _default_settings()
     if not isinstance(data, dict):
         if data is not None:
             warn("settings file was not an object -- defaults restored")
@@ -250,6 +263,41 @@ def validate_settings(data, warnings=None):
             else:
                 warn(f"{key}={value!r} is not a #rrggbb colour -- "
                      f"using {out[key]!r}")
+        elif key == "output_options":
+            # {"gen": {...}, "rel": {...}}; a flat options dict
+            # (older desktop builds sent Generate's options flat)
+            # is read as the Generate side. Each field is checked
+            # through output_module.validate_options so stored
+            # values are exactly what Generate/Relight accept;
+            # invalid fields drop to the backend default with a
+            # warning instead of poisoning the next render.
+            from . import output_module
+            if not isinstance(value, dict):
+                warn(f"output_options={value!r} is not an object -- "
+                     "using Format Options defaults")
+                continue
+            sides = value
+            if not ({"gen", "rel"} & set(value)):
+                sides = {"gen": value}
+            cleaned = {"gen": {}, "rel": {}}
+            for side in ("gen", "rel"):
+                raw = sides.get(side)
+                if raw is None:
+                    continue
+                if not isinstance(raw, dict):
+                    warn(f"output_options[{side!r}] is not an "
+                         "object -- using defaults for that side")
+                    continue
+                for opt_key, opt_val in raw.items():
+                    try:
+                        checked = output_module.validate_options(
+                            {opt_key: opt_val})
+                    except ValueError as exc:
+                        warn(f"output_options[{side!r}] "
+                             f"{opt_key}={opt_val!r} dropped: {exc}")
+                        continue
+                    cleaned[side][opt_key] = checked[opt_key]
+            out[key] = cleaned
         elif key == "extensions_enabled":
             if isinstance(value, dict):
                 # Strict bools, like _BOOL_KEYS: bool("false") is
@@ -455,9 +503,9 @@ def load_settings_with_warnings():
     try:
         data = _load_json_file(_path("settings.json"))
     except FileNotFoundError:
-        return dict(DEFAULT_SETTINGS), []
+        return _default_settings(), []
     except Exception:
-        return dict(DEFAULT_SETTINGS), [
+        return _default_settings(), [
             "settings.json could not be read (corrupt?) -- "
             "defaults restored; the corrupt file will be backed "
             "up to settings.json.bak before it is overwritten; "
@@ -503,7 +551,23 @@ def update_settings(patch):
     with _SETTINGS_LOCK:
         merged = load_settings()
         if isinstance(patch, dict):
+            # output_options patches one side at a time (Generate
+            # or Relight Format Options); a top-level replace
+            # would wipe the other side's saved options.
+            patch = dict(patch)
+            incoming = patch.pop("output_options", None)
             merged.update(patch)
+            if isinstance(incoming, dict):
+                sides = incoming
+                if not ({"gen", "rel"} & set(incoming)):
+                    sides = {"gen": incoming}
+                current = merged.get("output_options") or {}
+                merged["output_options"] = {
+                    **current,
+                    **{side: sides[side] for side in ("gen", "rel")
+                       if side in sides}}
+            elif incoming is not None:
+                merged["output_options"] = incoming
         return save_settings(merged)
 
 
@@ -569,6 +633,7 @@ def import_user_data(data):
             except (ValueError, TypeError):
                 continue  # corrupt/builtin-named entries are dropped
     return {"settings": settings, "custom_presets": list(presets),
+            "custom_preset_settings": presets,
             "custom_looks": list(looks)}
 
 

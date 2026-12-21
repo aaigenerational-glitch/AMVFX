@@ -299,6 +299,13 @@
         <button id="gen-history-clear" type="button">Clear history</button>
         <p class="hint" id="gen-history-status" role="status" aria-live="polite"></p>
       </div>
+      <div class="panel effects-panel">
+        <h3>Effects &amp; Colour</h3>
+        <p class="hint">DaVinci-style colour + AE-style effects stack
+          (all 153 tools, categorised). Add, reorder, bypass, mix;
+          preview is pass-aware with scopes.</p>
+        <div id="fx-generate"></div>
+      </div>
     </section>
 
     <!-- RELIGHT -->
@@ -335,7 +342,7 @@
             <button id="rel-full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">⛶</button>
           </div>
         </div>
-        <canvas id="rel-scopes" width="480" height="90" aria-label="RGB histogram scope"></canvas>
+        <canvas id="rel-scopes" width="480" height="90" role="img" aria-label="RGB histogram scope"></canvas>
         <div id="rel-extra-tools" class="sliders"></div>
         <label class="check"><input type="checkbox" id="rel-alpha-bypass">
           Relight whole scene — bypass alpha (character + background)</label>
@@ -413,7 +420,7 @@
           <label data-rom="video">Quality (CRF, lower = better)
             <input type="number" id="rel-crf" min="0" max="51" step="1" value="18"></label>
         </div>
-        <details class="format-options"><summary>Format Options… (Render Settings)</summary><div id="rel-format-options" class="sliders"></div></details>
+        <details class="format-options" id="rel-format-details"><summary>Format Options… (Render Settings)</summary><div id="rel-format-options" class="sliders"></div></details>
         <label class="check"><input type="checkbox" id="rel-also-exr"> Also export EXR with all passes</label>
         <p class="hint" id="rel-om-hint"></p>
         <div class="progress" id="rel-progress" hidden role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -422,6 +429,13 @@
         </div>
         <p class="hint" id="rel-status" role="status" aria-live="polite"></p>
         <img id="rel-result" class="result-img" alt="" hidden>
+      </div>
+      <div class="panel effects-panel">
+        <h3>Effects &amp; Colour</h3>
+        <p class="hint">DaVinci-style colour + AE-style effects stack
+          (all 153 tools, categorised). Add, reorder, bypass, mix;
+          preview is pass-aware with scopes.</p>
+        <div id="fx-relight"></div>
       </div>
     </section>
 
@@ -461,6 +475,43 @@
           <label>Rim strength <input type="number" id="stage-rim"
             min="0" max="4" step="0.1" value="0.8"></label>
         </div>
+        <div class="row">
+          <label>Stage alpha quality
+            <select id="stage-alpha-quality">
+              <option value="1024" selected>1024 (BiRefNet quality)</option>
+              <option value="512">512 (job alpha as-is)</option>
+            </select></label>
+          <label>Light align
+            <select id="stage-light-align">
+              <option value="">Custom XYZ</option>
+              <option value="three_quarter">Three-quarter</option>
+              <option value="front">Front</option>
+              <option value="behind">Behind character</option>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
+              <option value="top">Top</option>
+              <option value="low_front">Low front</option>
+              <option value="low_behind">Low behind</option>
+            </select></label>
+        </div>
+        <div class="row stage-light-row">
+          <div id="stage-light-pad" role="slider" aria-label="Light X and Z position (drag)"
+               title="Drag: left/right = light X, up = behind character, down = front"
+               style="position:relative;width:140px;height:140px;border:1px solid var(--border,#555);border-radius:10px;flex:none;cursor:crosshair">
+            <div id="stage-light-dot" style="position:absolute;width:16px;height:16px;border-radius:50%;background:#ffd76a;box-shadow:0 0 12px #ffd76a;transform:translate(-50%,-50%)"></div>
+            <span class="hint" style="position:absolute;top:2px;left:0;right:0;text-align:center">behind</span>
+            <span class="hint" style="position:absolute;bottom:2px;left:0;right:0;text-align:center">front / camera</span>
+          </div>
+          <div class="sliders" style="flex:1">
+            <label>Light X (left–right) <input type="range" id="stage-light-x" min="-1.5" max="1.5" step="0.01" value="0.55">
+              <output id="stage-light-x-value">0.55</output></label>
+            <label>Light Y (height) <input type="range" id="stage-light-y" min="0.1" max="2.5" step="0.01" value="1.35">
+              <output id="stage-light-y-value">1.35</output></label>
+            <label>Light Z (behind–front) <input type="range" id="stage-light-z" min="-1.5" max="1.5" step="0.01" value="0.65">
+              <output id="stage-light-z-value">0.65</output></label>
+            <p class="hint" id="stage-light-hint">Shadow falls opposite the light: behind = toward camera, front = away behind, side = opposite side.</p>
+          </div>
+        </div>
         <details class="format-options"><summary>Stage tools (45)</summary>
           <div id="stage-tools" class="sliders"></div></details>
         <button class="primary" id="stage-run">Composite preview</button>
@@ -469,6 +520,14 @@
         <p class="hint" id="stage-status" role="status" aria-live="polite"></p>
         <img id="stage-img" class="result-img" alt="" hidden>
       </div>
+      <div class="panel effects-panel">
+        <h3>Effects &amp; Colour</h3>
+        <p class="hint">DaVinci-style colour + AE-style effects stack
+          (all 153 tools, categorised). Add, reorder, bypass, mix;
+          preview is pass-aware with scopes.</p>
+        <div id="fx-stage"></div>
+      </div>
+
       <div class="panel">
         <h3>AMV Looks Pack</h3>
         <p class="hint">Film-strip previews render every look on your own

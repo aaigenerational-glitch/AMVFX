@@ -58,9 +58,9 @@ def plate_main(argv):
             args.job_dir, out_dir=args.out or None,
             decontaminate_edges=not args.no_decontaminate,
             premultiplied=args.premultiplied)
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, RuntimeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
-        return 2
+        return 1
     print(_json.dumps(manifest))
     return 0
 
@@ -72,22 +72,157 @@ def pass_tool_main(argv):
     from . import pass_tools
     ap = _ap.ArgumentParser(prog="amvfx pass-tool",
         description="Apply one of 45 pass tools to a pass sequence.")
-    ap.add_argument("job_dir"); ap.add_argument("pass_name")
+    ap.add_argument("job_dir", nargs="?", default=None)
+    ap.add_argument("pass_name", nargs="?", default=None)
     ap.add_argument("op", nargs="?", default="")
     ap.add_argument("-o", "--out", default="")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args(argv)
-    if args.list or not args.op:
+    if args.list:
+        print(_json.dumps(pass_tools.list_ops(), indent=1))
+        return 0
+    if not args.job_dir or not args.pass_name:
+        print("error: pass-tool needs JOB PASS OP "
+              "(or --list to show the tools)", file=sys.stderr)
+        return 1
+    if not args.op:
         print(_json.dumps(pass_tools.list_ops(), indent=1))
         return 0
     try:
         print(_json.dumps(pass_tools.apply_to_job(
             args.job_dir, args.pass_name, args.op,
             out_dir=args.out or None)))
-    except (ValueError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr); return 2
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr); return 1
     return 0
 
+
+def timeline_main(argv):
+    """python -m amvfx timeline build JOB [-o timeline.json]
+    [--settings relight_settings.json] [--preset sunset]
+       python -m amvfx timeline render TIMELINE.json -o OUT_DIR
+       [--start N] [--end N]
+       python -m amvfx timeline validate TIMELINE.json
+    — timeline model over a generated job: manifest passes as
+    guide layers, source hero, relight layer (split at scene
+    cuts for per-segment looks), overlays/effects composited in
+    stack order. Render writes a PNG sequence outside the job
+    folder; layer segment settings change exactly at split/cut
+    boundaries."""
+    import os
+
+    from . import timeline as timeline_mod
+    ap = argparse.ArgumentParser(
+        prog="amvfx timeline",
+        description="Build, validate and render an AMVFX "
+                    "timeline (layers/blends/overlays/effects "
+                    "over a generated job).")
+    sub = ap.add_subparsers(dest="action", required=True)
+    build = sub.add_parser(
+        "build", help="timeline JSON from a job's manifest")
+    build.add_argument("job_dir")
+    build.add_argument("-o", "--out", default="",
+                       help="write timeline JSON here (default: "
+                            "print it)")
+    build.add_argument("--settings", default="",
+                       help="relight_settings.json for the "
+                            "relight layer")
+    build.add_argument("--preset", default="",
+                       help="relight preset for the relight layer")
+    build.add_argument("--name", default="")
+    render = sub.add_parser(
+        "render", help="render a timeline JSON to a PNG sequence")
+    render.add_argument("timeline_json")
+    render.add_argument("-o", "--out", required=True,
+                        help="output folder (outside the job "
+                             "folder)")
+    render.add_argument("--start", type=int, default=0,
+                        help="first timeline frame (0-based)")
+    render.add_argument("--end", type=int, default=None,
+                        help="end frame (exclusive; default: "
+                             "timeline end)")
+    validate = sub.add_parser(
+        "validate", help="validate a timeline JSON")
+    validate.add_argument("timeline_json")
+    args = ap.parse_args(argv)
+    try:
+        if args.action == "build":
+            settings = None
+            if args.settings:
+                with open(args.settings, "rb") as f:
+                    settings = json.loads(f.read())
+                if isinstance(settings, dict) and isinstance(
+                        settings.get("settings"), dict):
+                    settings = settings["settings"]
+            elif args.preset:
+                from . import relight
+                settings = relight.preset_settings(args.preset)
+            tl = timeline_mod.build_timeline(
+                args.job_dir, relight_settings=settings,
+                name=args.name or None)
+            if args.out:
+                timeline_mod.save_timeline(tl, args.out)
+                print(json.dumps({
+                    "timeline": os.path.abspath(args.out),
+                    "name": tl["name"], "frames": tl["frames"],
+                    "fps": tl["fps"],
+                    "layers": [layer["id"]
+                               for layer in tl["layers"]],
+                    "scene_cuts": tl["scene_cuts"],
+                    "missing": tl["missing"],
+                    "warnings": tl["warnings"]}))
+            else:
+                print(json.dumps(tl, indent=2))
+            return 0
+        if args.action == "validate":
+            with open(args.timeline_json, "rb") as f:
+                data = json.loads(f.read())
+            if isinstance(data, dict) and isinstance(
+                    data.get("timeline"), dict) and \
+                    data.get("kind") != timeline_mod.TIMELINE_KIND:
+                data = data["timeline"]
+            report = timeline_mod.validate_timeline(data)
+            print(json.dumps(report, indent=2))
+            return 0 if report["ok"] else 1
+        tl = timeline_mod.load_timeline(args.timeline_json)
+        report = timeline_mod.render_timeline(
+            tl, args.out, start_frame=args.start,
+            end_frame=args.end)
+        print(json.dumps(report))
+        return 0
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+
+def layouts_main(argv):
+    """python -m amvfx layouts JOB [-o OUT_DIR]
+    — Fusion .setting + Nuke .nk merge-chain layouts for a job
+    (v0.255.0, WIP): Loaders/Reads per pass or amvfx_timeline.json
+    layer, Merge chain in track order, guides passthrough,
+    viewer/output. Prints a JSON report."""
+    import argparse as _ap
+    import json as _json
+
+    from . import host_layout
+    ap = _ap.ArgumentParser(
+        prog="amvfx layouts",
+        description="Write Fusion/Nuke merge-chain layouts "
+                    "(AMVFX_Fusion.setting + AMVFX_Nuke.nk) for "
+                    "an AMVFX job folder (WIP).")
+    ap.add_argument("job_dir")
+    ap.add_argument("-o", "--out", default="",
+                    help="output folder (default: the job folder)")
+    args = ap.parse_args(argv)
+    try:
+        report = host_layout.layouts_report(
+            args.job_dir, out_dir=args.out or None)
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(_json.dumps(report))
+    return 0
 
 def relight_main(argv):
     """python -m amvfx relight JOB_DIR [--preset sunset]
@@ -332,6 +467,20 @@ def stage_main(argv):
     ap.add_argument("--stretch", action="store_true",
                     help="legacy: stretch character to the plate shape "
                          "instead of aspect-preserving placement")
+    ap.add_argument("--light-x", type=float, default=None,
+                    help="stage light X -1..1 (left..right)")
+    ap.add_argument("--light-y", type=float, default=None,
+                    help="stage light height in character heights")
+    ap.add_argument("--light-z", type=float, default=None,
+                    help="stage light Z: +1 front/camera, -1 behind")
+    ap.add_argument("--light-align", default="",
+                    help="light align preset: front/behind/left/"
+                         "right/top/low_front/low_behind/"
+                         "three_quarter")
+    ap.add_argument("--alpha-quality", type=int, default=0,
+                    choices=(0, 512, 1024),
+                    help="1024 regenerates the character alpha with "
+                         "BiRefNet quality for staging")
     ap.add_argument("--shadow-out", default="",
                     help="also write the generated shadow as a PNG")
     args = ap.parse_args(argv)
@@ -398,6 +547,9 @@ def _stage_one(args, character, plate_path, alpha_path, depth_path):
 def _stage_one_arrays(args, char, alpha, plate, depth):
     """One Character Stage frame from arrays (files or job passes)."""
     from . import character_stage, looks
+    if getattr(args, "alpha_quality", 0) == 1024:
+        from . import backends
+        alpha = backends.BiRefNetOnnx(quality=True).alpha(char)
     if alpha.shape != char.shape[:2]:
         alpha = _resize_to(alpha, char.shape[:2])
     shape = plate.shape[:2]
@@ -438,8 +590,19 @@ def _stage_one_arrays(args, char, alpha, plate, depth):
                 center_x=placement["center_x"],
                 bottom_y=placement["bottom_y"],
                 premultiply=False)["rgb"][:, :, 0]
+    light_position = getattr(args, "light_align", "") or None
+    if light_position is None and any(
+            getattr(args, k, None) is not None
+            for k in ("light_x", "light_y", "light_z")):
+        light_position = [args.light_x if args.light_x is not None
+                          else 0.55,
+                          args.light_y if args.light_y is not None
+                          else 1.35,
+                          args.light_z if args.light_z is not None
+                          else 0.65]
     result = character_stage.composite(
         char, alpha, plate, depth=depth,
+        light_position=light_position,
         shadow_opacity=args.shadow_opacity,
         options=(json.loads(args.stage_options)
                  if getattr(args, "stage_options", "") else None),
@@ -1334,6 +1497,10 @@ def main(argv=None):
         from . import __version__
         print(f"amvfx {__version__}")
         return 0
+    if argv and argv[0] == "timeline":
+        return timeline_main(argv[1:])
+    if argv and argv[0] == "layouts":
+        return layouts_main(argv[1:])
     if argv and argv[0] == "relight":
         return relight_main(argv[1:])
     if argv and argv[0] == "pass-tool":

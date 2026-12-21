@@ -29,6 +29,20 @@ exact movie files, and falls back to filesystem detection for legacy
 or corrupt-manifest jobs. Stale frames of another format left in a
 pass folder never split or substitute for the declared sequence.
 
+Timeline parity (v0.255.0, WIP): ``--timeline-json PATH`` (or
+``--library ID`` for a saved timeline in ~/.amvfx/timelines)
+builds the amvfx-timeline as a new Resolve timeline -- one track
+per layer, recordFrame + start/end source frames preserving
+splits/trims/duplicates, CompositeMode + Opacity via
+SetProperty, guides/disabled on disabled tracks, scene-cut
+markers. ``--fusion`` also builds a Fusion comp (Loaders per
+pass, Merge chain with ApplyMode/Blend, one undo group under
+Lock) on the topmost enabled item; ``--fusion`` with just a job
+folder synthesises the timeline from the job's passes. Honesty:
+Workspace > Scripts works in free Resolve, but driving Resolve
+from an external Python process needs Resolve Studio with
+external scripting set to Local. Not yet run in a real Resolve.
+
 Resolve scripting API: uses the standard `DaVinciResolveScript`
 module when run inside Resolve; outside Resolve it prints the plan
 (dry-run) so the import list can be checked anywhere.
@@ -42,7 +56,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.248.0"
+__version__ = "0.258.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
@@ -555,31 +569,923 @@ def build_timeline_stack(project, pool, clips_by_name, stack):
     return result
 
 
+
+# ------------------------------------------------------------------
+# Timeline parity (v0.255.0, WIP): amvfx-timeline -> Resolve
+# timeline + Fusion comp. Plan functions are pure (dry-run
+# anywhere); execution runs only inside Resolve. Honesty notes:
+# running this from Workspace > Scripts works in free Resolve;
+# driving Resolve from an EXTERNAL Python process requires
+# DaVinci Resolve Studio with Preferences > System > General >
+# "External scripting using" set to Local -- the free version
+# refuses external scriptapp connections, so a dry-run plan
+# outside Resolve never proves the build. Not yet run inside a
+# real Resolve (WIP).
+TIMELINE_BLEND_MODES = ("normal", "multiply", "screen", "overlay",
+                        "add", "subtract", "divide", "soft_light",
+                        "hard_light", "color_dodge", "color_burn",
+                        "linear_dodge", "darken", "lighten",
+                        "difference")
+# TimelineItem SetProperty("CompositeMode", value): the resolve.*
+# COMPOSITE_* constants in documented order (COMPOSITE_NORMAL=0,
+# ADD, SUBTRACT, DIFF, MULTIPLY, SCREEN, OVERLAY, HARDLIGHT,
+# SOFTLIGHT, DARKEN, LIGHTEN, COLOR_DODGE, COLOR_BURN, EXCLUSION,
+# HUE, SATURATE, COLORIZE, LUMA_MASK, DIVIDE, LINEAR_DODGE, ...).
+# All 15 AMVFX modes exist natively -- no fallback needed.
+COMPOSITE_MODE_MAP = {
+    "normal": 0, "add": 1, "subtract": 2, "difference": 3,
+    "multiply": 4, "screen": 5, "overlay": 6, "hard_light": 7,
+    "soft_light": 8, "darken": 9, "lighten": 10,
+    "color_dodge": 11, "color_burn": 12, "divide": 18,
+    "linear_dodge": 19,
+}
+COMPOSITE_MODE_NAMES = {
+    "normal": "COMPOSITE_NORMAL", "add": "COMPOSITE_ADD",
+    "subtract": "COMPOSITE_SUBTRACT",
+    "difference": "COMPOSITE_DIFF",
+    "multiply": "COMPOSITE_MULTIPLY",
+    "screen": "COMPOSITE_SCREEN",
+    "overlay": "COMPOSITE_OVERLAY",
+    "hard_light": "COMPOSITE_HARDLIGHT",
+    "soft_light": "COMPOSITE_SOFTLIGHT",
+    "darken": "COMPOSITE_DARKEN",
+    "lighten": "COMPOSITE_LIGHTEN",
+    "color_dodge": "COMPOSITE_COLOR_DODGE",
+    "color_burn": "COMPOSITE_COLOR_BURN",
+    "divide": "COMPOSITE_DIVIDE",
+    "linear_dodge": "COMPOSITE_LINEAR_DODGE",
+}
+# Fusion Merge ApplyMode tokens. Add/Linear Dodge have no Apply
+# Mode; Fusion's documented route is Normal with Alpha Gain 0
+# (pure addition) -- named approximation. Subtract/Divide tokens
+# exist in current Fusion; older versions may fall back to
+# Normal, which the WIP note covers.
+FUSION_APPLY_MODE_MAP = {
+    "normal": "Normal", "multiply": "Multiply",
+    "screen": "Screen", "overlay": "Overlay", "add": "Normal",
+    "subtract": "Subtract", "divide": "Divide",
+    "soft_light": "SoftLight", "hard_light": "HardLight",
+    "color_dodge": "ColorDodge", "color_burn": "ColorBurn",
+    "linear_dodge": "Normal", "darken": "Darken",
+    "lighten": "Lighten", "difference": "Difference",
+}
+FUSION_BLEND_FALLBACKS = {
+    "add": "no Add Apply Mode in Fusion; Normal with Alpha "
+           "Gain 0 (pure addition) used",
+    "linear_dodge": "no Linear Dodge Apply Mode in Fusion; "
+                    "Normal with Alpha Gain 0 (pure addition) "
+                    "used",
+}
+_MOVIE_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr",
+               ".bmp", ".webp")
+
+
+def timeline_library_dir(env=None):
+    """~/.amvfx/timelines (AMVFX_USER_DIR respected)."""
+    env = os.environ if env is None else env
+    base = env.get("AMVFX_USER_DIR") or os.path.join(
+        os.path.expanduser("~"), ".amvfx")
+    return os.path.join(base, "timelines")
+
+
+def library_entry_path(entry_id, env=None):
+    """Path for a library id, or raise ValueError (no traversal)."""
+    if not _safe_name(entry_id) or ".." in str(entry_id):
+        raise ValueError(f"bad timeline library id {entry_id!r}")
+    name = entry_id if entry_id.lower().endswith(".json") \
+        else entry_id + ".json"
+    return os.path.join(timeline_library_dir(env), name)
+
+
+def load_timeline_document(path):
+    """amvfx-timeline dict from a file (library entries unwrapped)."""
+    data = _read_json(path)
+    if data is None:
+        raise ValueError(f"{path} is unreadable/corrupt or not "
+                         "a JSON object")
+    if isinstance(data.get("timeline"), dict) and \
+            data.get("kind") != "amvfx-timeline":
+        data = data["timeline"]
+    if data.get("kind") != "amvfx-timeline":
+        raise ValueError(
+            f"{path} is not an amvfx-timeline document "
+            f"(kind={data.get('kind')!r})")
+    return data
+
+
+def _tl_int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _tl_media(job_dir, layer):
+    """Resolve layer media in the job folder (pure).
+
+    {media, path, media_kind, exists, color, notes}; media_kind
+    movie|sequence|image|color|none|missing. Sequences resolve
+    to their first frame file (Resolve imports the sequence
+    from it). Media escaping the job folder is refused."""
+    notes = []
+    kind = str(layer.get("kind") or "")
+    overlay = layer.get("overlay") \
+        if isinstance(layer.get("overlay"), dict) else {}
+    media = layer.get("media")
+    if kind == "overlay":
+        source = str(overlay.get("source") or "solid")
+        if source in ("solid", "gradient"):
+            if source == "gradient":
+                notes.append("gradient overlay approximated as "
+                             "a solid colour")
+            return {"media": media, "path": None,
+                    "media_kind": "color", "exists": True,
+                    "color": overlay.get("color"), "notes": notes}
+        media = media or overlay.get("path")
+    if not media:
+        if kind == "relight":
+            notes.append("relight layer has no rendered media; "
+                         "track left empty as a record (render "
+                         "the timeline in AMVFX for relit "
+                         "frames)")
+        elif kind == "light":
+            notes.append("light layer: track left empty "
+                         "(rig lights are not translated)")
+        elif kind in ("effect", "adjustment"):
+            notes.append(f"{kind} layer: track left empty "
+                         "(effects are not translated; add an "
+                         "Adjustment Clip in Resolve)")
+        else:
+            notes.append(f"{kind or 'layer'} layer has no "
+                         "media; track left empty")
+        return {"media": None, "path": None,
+                "media_kind": "none", "exists": True,
+                "color": None, "notes": notes}
+    media = str(media)
+    root = os.path.realpath(str(job_dir)) if job_dir else ""
+    path = media if os.path.isabs(media) else os.path.join(
+        str(job_dir or ""), media)
+    if root:
+        real = os.path.realpath(path)
+        if real != root and not real.startswith(root + os.sep):
+            notes.append(f"media {media!r} escapes the job "
+                         "folder; skipped")
+            return {"media": media, "path": path,
+                    "media_kind": "missing", "exists": False,
+                    "color": None, "notes": notes}
+    if os.path.isdir(path):
+        try:
+            files = sorted(
+                (f for f in os.listdir(path)
+                 if f.lower().endswith(_IMAGE_EXTS)),
+                key=lambda f: [int(t) if t.isdigit() else t
+                               for t in re.split(r"(\d+)", f)])
+        except OSError:
+            files = []
+        if not files:
+            notes.append(f"media folder {media!r} holds no "
+                         "image frames; skipped")
+            return {"media": media, "path": path,
+                    "media_kind": "missing", "exists": False,
+                    "color": None, "notes": notes}
+        return {"media": media,
+                "path": os.path.join(path, files[0]),
+                "media_kind": "sequence", "exists": True,
+                "color": None, "notes": notes}
+    if os.path.isfile(path):
+        ext = os.path.splitext(path)[1].lower()
+        return {"media": media, "path": path,
+                "media_kind": "movie" if ext in _MOVIE_EXTS
+                else "image",
+                "exists": True, "color": None, "notes": notes}
+    notes.append(f"media {media!r} not found in the job "
+                 "folder; skipped")
+    return {"media": media, "path": path,
+            "media_kind": "missing", "exists": False,
+            "color": None, "notes": notes}
+
+
+def _tl_rows(tl):
+    if not isinstance(tl, dict) or \
+            tl.get("kind") != "amvfx-timeline":
+        raise ValueError("not an amvfx-timeline document")
+    job_dir = str(tl.get("job_dir") or "")
+    rows, warnings = [], []
+    for index, layer in enumerate(tl.get("layers") or []):
+        if not isinstance(layer, dict):
+            warnings.append(f"layer {index + 1} is not an "
+                            "object; skipped")
+            continue
+        name = str(layer.get("name") or layer.get("id")
+                   or f"layer-{index + 1}")
+        blend = str(layer.get("blend") or "normal")
+        notes = []
+        if blend not in COMPOSITE_MODE_MAP:
+            notes.append(f"unknown blend mode {blend!r}; "
+                         "normal used")
+            blend = "normal"
+        try:
+            opacity = float(layer.get("opacity", 100))
+        except (TypeError, ValueError):
+            opacity = 100.0
+        opacity = max(0.0, min(100.0, opacity))
+        if layer.get("keyframes"):
+            notes.append("opacity keyframes not translated "
+                         "(WIP); static opacity used")
+        if layer.get("effects"):
+            notes.append("layer effects not translated (WIP): "
+                         + ", ".join(
+                             str(e.get("type"))
+                             for e in layer["effects"]
+                             if isinstance(e, dict)))
+        start = max(0, _tl_int(layer.get("start_frame"), 0))
+        duration = max(1, _tl_int(layer.get("duration_frames"),
+                                  1))
+        in_frame = max(0, _tl_int(layer.get("in_frame"), 0))
+        guide = bool(layer.get("guide"))
+        enabled = bool(layer.get("enabled", True))
+        media = _tl_media(job_dir, layer)
+        notes.extend(media["notes"])
+        rows.append({
+            "index": index,
+            "id": str(layer.get("id") or f"layer-{index + 1}"),
+            "name": name, "kind": str(layer.get("kind") or ""),
+            "track": index + 1,  # bottom layer = V1
+            "track_name": ("AMVFX guide: " if guide
+                           else "AMVFX ") + name,
+            "record_frame": start,  # offset; + timeline start
+            "start_frame": in_frame,
+            # AppendToTimeline endFrame is the inclusive last
+            # source frame (WIP: verify in real Resolve).
+            "end_frame": in_frame + duration - 1,
+            "duration_frames": duration,
+            "blend": blend,
+            "composite_mode": COMPOSITE_MODE_MAP[blend],
+            "composite_mode_name": COMPOSITE_MODE_NAMES[blend],
+            "opacity": opacity,
+            "guide": guide, "enabled": enabled,
+            "track_enabled": enabled and not guide,
+            "media": media["media"], "path": media["path"],
+            "media_kind": media["media_kind"],
+            "exists": media["exists"], "color": media["color"],
+            "notes": notes,
+        })
+        warnings.extend(f"{name}: {n}" for n in notes)
+    return rows, warnings
+
+
+def timeline_to_resolve_plan(tl):
+    """Pure plan: amvfx-timeline -> Resolve timeline (WIP).
+
+    One video track per layer (V1 = bottom), clips appended
+    with recordFrame offset + start/end source frames (splits,
+    trims and duplicates survive), CompositeMode + Opacity via
+    SetProperty, guide/disabled layers on disabled tracks."""
+    rows, warnings = _tl_rows(tl)
+    frames = max(1, _tl_int(tl.get("frames"), 1))
+    try:
+        fps = float(tl.get("fps") or 0) or None
+    except (TypeError, ValueError):
+        fps = None
+    name = str(tl.get("name") or "timeline")
+    return {
+        "timeline_name": f"AMVFX_{name}",
+        "name": name,
+        "job_dir": str(tl.get("job_dir") or ""),
+        "fps": fps, "frames": frames,
+        "width": _tl_int(tl.get("width"), 0),
+        "height": _tl_int(tl.get("height"), 0),
+        "tracks": rows,
+        "scene_cuts": [c for c in (tl.get("scene_cuts") or [])
+                       if isinstance(c, int)],
+        "warnings": warnings,
+        "problems": [f"{r['name']}: media missing"
+                     for r in rows if not r["exists"]],
+    }
+
+
+def fusion_comp_plan(tl):
+    """Pure plan: amvfx-timeline -> Fusion comp (WIP).
+
+    Loader per media layer, Background per solid/gradient
+    overlay, Merge chain in track order (bottom = base,
+    ApplyMode + Blend=opacity per layer). Guides/disabled/
+    missing/adjustment layers pass through (Loader still
+    planned, labelled, unwired). MediaOut at the chain end."""
+    rows, warnings = _tl_rows(tl)
+    loaders, merges = [], []
+    for row in rows:
+        notes = list(row["notes"])
+        if row["blend"] in FUSION_BLEND_FALLBACKS:
+            notes.append(f"{row['blend']}: "
+                         f"{FUSION_BLEND_FALLBACKS[row['blend']]}")
+        passthrough = row["guide"] or not row["enabled"] \
+            or not row["exists"] \
+            or row["media_kind"] in ("none", "missing")
+        tool = ("Background" if row["media_kind"] == "color"
+                else "Loader")
+        loaders.append({
+            "layer": row["id"], "name": row["name"],
+            "tool": tool, "path": row["path"],
+            "media_kind": row["media_kind"],
+            "color": row["color"],
+            "global_in": row["record_frame"],
+            "global_out": row["record_frame"]
+            + row["duration_frames"] - 1,
+            "trim_in": row["start_frame"],
+            "trim_out": row["end_frame"],
+            "guide": row["guide"], "passthrough": passthrough,
+            "label": ("GUIDE: " if row["guide"] else "")
+            + row["name"],
+            "notes": notes,
+        })
+        warnings.extend(f"{row['name']}: {n}" for n in notes
+                        if n not in row["notes"])
+    chain = [r for r in rows
+             if not (r["guide"] or not r["enabled"]
+                     or not r["exists"]
+                     or r["media_kind"] in ("none", "missing"))]
+    for pos, row in enumerate(chain):
+        merges.append({
+            "layer": row["id"], "name": row["name"],
+            "merge": "base" if pos == 0 else "merge",
+            "apply_mode": FUSION_APPLY_MODE_MAP[row["blend"]],
+            "blend_mode": row["blend"],
+            "alpha_gain": 0.0 if row["blend"] in
+            FUSION_BLEND_FALLBACKS else None,
+            "blend": row["opacity"] / 100.0,
+        })
+    return {
+        "name": str(tl.get("name") or "timeline"),
+        "job_dir": str(tl.get("job_dir") or ""),
+        "loaders": loaders, "merges": merges,
+        "chain": [r["id"] for r in chain],
+        "output": "MediaOut",
+        "warnings": warnings,
+    }
+
+
+def _hex_rgb(value):
+    s = str(value or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return (1.0, 1.0, 1.0)
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0
+                     for i in (0, 2, 4))
+    except ValueError:
+        return (1.0, 1.0, 1.0)
+
+
+def build_fusion_comp(comp, plan):
+    """Execute a fusion_comp_plan inside Resolve (WIP).
+
+    Loaders/Backgrounds per layer, Merge chain with ApplyMode/
+    Blend, MediaOut; the whole build is one undo group under
+    comp Lock. Returns {built, merges, problems, notes}."""
+    result = {"built": 0, "merges": 0, "problems": [],
+              "notes": []}
+    tools = {}
+    try:
+        comp.Lock()
+    except Exception:
+        pass
+    try:
+        try:
+            comp.StartUndo("AMVFX timeline to Fusion (WIP)")
+        except Exception:
+            pass
+        for loader in plan["loaders"]:
+            if loader["media_kind"] in ("none", "missing"):
+                # Record/placeholder layer: planned + named,
+                # but no empty Loader is created for it.
+                result["notes"].append(
+                    f"{loader['name']}: no Fusion tool created "
+                    f"({loader['media_kind']} layer)")
+                continue
+            try:
+                tool = comp.AddTool(loader["tool"])
+            except Exception as exc:
+                result["problems"].append(
+                    f"{loader['name']}: AddTool"
+                    f"({loader['tool']}) raised {exc}")
+                continue
+            if tool is None:
+                result["problems"].append(
+                    f"{loader['name']}: Fusion would not add "
+                    f"a {loader['tool']}")
+                continue
+            tools[loader["layer"]] = tool
+            result["built"] += 1
+            if loader["tool"] == "Loader" and loader["path"]:
+                for attr, value in (
+                        ("Clip", loader["path"]),
+                        ("GlobalIn", loader["global_in"]),
+                        ("GlobalOut", loader["global_out"]),
+                        ("TrimIn", loader["trim_in"]),
+                        ("TrimOut", loader["trim_out"])):
+                    try:
+                        setattr(tool, attr, value)
+                    except Exception:
+                        result["notes"].append(
+                            f"{loader['name']}: could not set "
+                            f"Loader {attr}")
+            if loader["tool"] == "Background":
+                r, g, b = _hex_rgb(loader["color"])
+                for attr, value in (("TopLeftRed", r),
+                                    ("TopLeftGreen", g),
+                                    ("TopLeftBlue", b),
+                                    ("TopLeftAlpha", 1.0)):
+                    try:
+                        setattr(tool, attr, value)
+                    except Exception:
+                        pass
+        current = None
+        for merge in plan["merges"]:
+            source = tools.get(merge["layer"])
+            if source is None:
+                continue
+            if current is None:
+                current = source
+                continue
+            try:
+                node = comp.AddTool("Merge")
+            except Exception as exc:
+                result["problems"].append(
+                    f"{merge['name']}: AddTool(Merge) raised "
+                    f"{exc}")
+                continue
+            if node is None:
+                result["problems"].append(
+                    f"{merge['name']}: Fusion would not add "
+                    "a Merge")
+                continue
+            try:
+                node.Background = current
+                node.Foreground = source
+            except Exception as exc:
+                result["problems"].append(
+                    f"{merge['name']}: could not connect Merge "
+                    f"({exc})")
+                continue
+            for attr, value in (
+                    ("ApplyMode", merge["apply_mode"]),
+                    ("Blend", merge["blend"]),
+                    ("AlphaGain", merge["alpha_gain"])):
+                if value is None:
+                    continue
+                try:
+                    setattr(node, attr, value)
+                except Exception:
+                    result["notes"].append(
+                        f"{merge['name']}: could not set Merge "
+                        f"{attr}={value!r} -- set it by hand")
+            result["merges"] += 1
+            current = node
+        if current is not None:
+            try:
+                out = comp.AddTool("MediaOut")
+                if out is not None:
+                    out.Input = current
+            except Exception:
+                result["notes"].append(
+                    "could not add/connect MediaOut -- wire "
+                    "the Merge chain end to MediaOut by hand")
+    finally:
+        try:
+            comp.EndUndo(True)
+        except Exception:
+            pass
+        try:
+            comp.Unlock()
+        except Exception:
+            pass
+    return result
+
+
+def build_resolve_timeline(project, pool, plan, clips_by_path):
+    """Execute a timeline_to_resolve_plan inside Resolve (WIP).
+
+    NEW timeline only (unique name, never edits existing), one
+    track per layer, clips appended with recordFrame/start/end,
+    CompositeMode/Opacity SetProperty, guide/disabled tracks
+    disabled, scene-cut markers. clips_by_path maps media path
+    -> media-pool clip. Returns {timeline, name, appended,
+    items, missing, problems, notes}."""
+    result = {"timeline": None, "name": plan["timeline_name"],
+              "appended": 0, "items": {}, "missing": [],
+              "problems": [], "notes": []}
+    existing = []
+    try:
+        for index in range(1, int(project.GetTimelineCount()) + 1):
+            timeline = project.GetTimelineByIndex(index)
+            if timeline is not None:
+                existing.append(timeline.GetName())
+    except Exception:
+        existing = []
+    name = _unique_timeline_name(existing, plan["timeline_name"])
+    result["name"] = name
+    try:
+        timeline = pool.CreateEmptyTimeline(name)
+    except Exception as exc:
+        timeline = None
+        result["problems"].append(
+            f"CreateEmptyTimeline({name!r}) raised "
+            f"{type(exc).__name__}: {exc}")
+    if timeline is None:
+        if not result["problems"]:
+            result["problems"].append(
+                f"Resolve would not create timeline {name!r}")
+        return result
+    result["timeline"] = timeline
+    try:
+        project.SetCurrentTimeline(timeline)
+    except Exception:
+        result["notes"].append("could not make the new "
+                               "timeline current")
+    if plan.get("fps"):
+        try:
+            ok = timeline.SetSetting(
+                "timelineFrameRate", f"{plan['fps']:g}")
+        except Exception:
+            ok = False
+        if not ok:
+            result["notes"].append(
+                f"could not set timeline frame rate to "
+                f"{plan['fps']:g} fps -- check Timeline "
+                "Settings")
+    needed = max([r["track"] for r in plan["tracks"]] or [1])
+    try:
+        count = int(timeline.GetTrackCount("video"))
+    except Exception:
+        count = 1
+    while count < needed:
+        try:
+            added = timeline.AddTrack("video")
+        except Exception:
+            added = False
+        if not added:
+            result["problems"].append(
+                f"could not add video tracks ({count} of "
+                f"{needed} needed)")
+            break
+        count += 1
+    for row in plan["tracks"]:
+        try:
+            timeline.SetTrackName("video", row["track"],
+                                  row["track_name"])
+        except Exception:
+            pass
+        if not row["track_enabled"]:
+            try:
+                timeline.SetTrackEnable("video", row["track"],
+                                        False)
+            except Exception:
+                result["notes"].append(
+                    f"{row['name']}: could not disable its "
+                    "track -- disable it by hand (guide/"
+                    "disabled layer)")
+    try:
+        start_frame = int(timeline.GetStartFrame())
+    except Exception:
+        start_frame = 0
+    clip_infos, info_rows = [], []
+    for row in plan["tracks"]:
+        clip = clips_by_path.get(row["path"]) if row["path"] \
+            else None
+        if clip is None:
+            if row["media_kind"] not in ("none", "color"):
+                result["missing"].append(row["name"])
+            continue
+        clip_infos.append({
+            "mediaPoolItem": clip,
+            "startFrame": row["start_frame"],
+            "endFrame": row["end_frame"],
+            "recordFrame": start_frame + row["record_frame"],
+            "trackIndex": row["track"],
+            "mediaType": 1,
+        })
+        info_rows.append(row)
+    appended = []
+    if clip_infos:
+        try:
+            appended = pool.AppendToTimeline(clip_infos) or []
+        except Exception as exc:
+            result["problems"].append(
+                f"AppendToTimeline raised "
+                f"{type(exc).__name__}: {exc}")
+    result["appended"] = len(appended)
+    if len(appended) != len(clip_infos):
+        result["problems"].append(
+            f"Resolve appended {len(appended)} of "
+            f"{len(clip_infos)} layer clips -- check the new "
+            "timeline for which are missing")
+    for row, item in zip(info_rows, appended):
+        result["items"][row["id"]] = item
+        for prop, value in (
+                ("CompositeMode", row["composite_mode"]),
+                ("Opacity", row["opacity"])):
+            try:
+                ok = item.SetProperty(prop, value)
+            except Exception:
+                ok = False
+            if not ok:
+                result["notes"].append(
+                    f"{row['name']}: could not set {prop}="
+                    f"{value} -- set it in the Inspector")
+        if row["guide"] or not row["enabled"]:
+            try:
+                item.SetClipEnabled(False)
+            except Exception:
+                pass
+    for cut in plan["scene_cuts"]:
+        try:
+            timeline.AddMarker(cut, "Blue", "AMVFX scene cut",
+                               "", 1)
+        except Exception:
+            result["notes"].append(
+                f"could not add scene-cut marker at frame "
+                f"{cut}")
+            break
+    return result
+
+
+def _synth_timeline_from_job(job_dir):
+    """amvfx-timeline dict from a job's passes (for --fusion
+    without a timeline JSON): guides below, source on top."""
+    plan = job_import_plan(job_dir)
+    known = [f for _n, _p, _k, f in plan["items"] if f]
+    frames = max(known) if known else 1
+    layers = []
+    for name, path, kind, count in reversed(plan["items"]):
+        rel = os.path.relpath(path, job_dir)
+        media = os.path.dirname(rel) if kind in ("sequence",
+                                                 "exr") else rel
+        layers.append({
+            "id": f"pass-{name}", "name": name, "kind": "pass",
+            "media": media, "pass": name, "start_frame": 0,
+            "in_frame": 0,
+            "duration_frames": count or frames,
+            "enabled": True, "guide": name != "source",
+            "blend": "normal", "opacity": 100,
+            "effects": [], "keyframes": []})
+    return {"kind": "amvfx-timeline", "schema": 1,
+            "name": os.path.basename(
+                os.path.abspath(job_dir)) or "job",
+            "job_dir": os.path.abspath(job_dir),
+            "fps": plan.get("fps") or 24.0, "frames": frames,
+            "width": 0, "height": 0, "scene_cuts": [],
+            "layers": layers, "warnings": [],
+            "missing": []}, plan["problems"]
+
+
+def _print_timeline_plan(plan, fusion_plan=None):
+    print(f"  timeline (WIP): would create timeline "
+          f"'{plan['timeline_name']}'"
+          + (f" at {plan['fps']:g} fps" if plan["fps"] else "")
+          + f", {plan['frames']} frames, one track per layer "
+            "(guides/disabled on disabled tracks):")
+    for row in reversed(plan["tracks"]):
+        print(f"    V{row['track']}: {row['name']} "
+              f"({row['media_kind']}, record "
+              f"{row['record_frame']}, source "
+              f"{row['start_frame']}-{row['end_frame']}, "
+              f"{row['blend']}/{row['composite_mode_name']}, "
+              f"opacity {row['opacity']:g}"
+              + (", guide" if row["guide"] else "")
+              + (", disabled" if not row["enabled"] else "")
+              + ")")
+    for warning in plan["warnings"]:
+        print(f"AMVFX Resolve: WARNING: {warning}")
+    if fusion_plan is not None:
+        print("  Fusion comp (WIP): Loaders per pass + Merge "
+              "chain in track order:")
+        for loader in fusion_plan["loaders"]:
+            print(f"    {loader['tool']}: {loader['label']} "
+                  f"({loader['media_kind']}"
+                  + (", passthrough" if loader["passthrough"]
+                     else "") + ")")
+        for merge in fusion_plan["merges"]:
+            print(f"    Merge: {merge['name']} "
+                  f"ApplyMode={merge['apply_mode']} "
+                  f"Blend={merge['blend']:g}"
+                  + (f" AlphaGain={merge['alpha_gain']:g}"
+                     if merge["alpha_gain"] is not None
+                     else ""))
+        for warning in fusion_plan["warnings"]:
+            if warning not in plan["warnings"]:
+                print(f"AMVFX Resolve: WARNING: {warning}")
+
+
+def _main_timeline(tl, fusion=False):
+    """Build (or dry-run) a timeline document in Resolve."""
+    plan = timeline_to_resolve_plan(tl)
+    fplan = fusion_comp_plan(tl) if fusion else None
+    job_dir = plan["job_dir"]
+    try:
+        import DaVinciResolveScript as dvr
+        resolve = dvr.scriptapp("Resolve")
+    except Exception:
+        resolve = None
+    if resolve is None:
+        print(f"AMVFX Resolve v{__version__} (dry-run, Resolve "
+              "API not available) -- timeline plan only; "
+              "nothing was built. External scripting needs "
+              "Resolve Studio with external scripting set to "
+              "Local; inside Resolve use Workspace > Scripts.")
+        _print_timeline_plan(plan, fplan)
+        if plan["problems"]:
+            print(f"AMVFX Resolve: dry-run found "
+                  f"{len(plan['problems'])} problem(s) -- "
+                  "layer media missing; exiting nonzero.")
+            return 1
+        return 0
+    project = resolve.GetProjectManager().GetCurrentProject()
+    if project is None:
+        print("AMVFX Resolve: no project is open in Resolve -- "
+              "open/create one, then run again.")
+        return 1
+    pool = project.GetMediaPool()
+    root = pool.GetRootFolder()
+    bin_label = bin_name(job_dir) if job_dir else \
+        f"AMVFX_{plan['name']}"
+    folder = None
+    for existing in root.GetSubFolderList() or []:
+        if existing.GetName() == bin_label:
+            folder = existing
+            break
+    if folder is None:
+        folder = pool.AddSubFolder(root, bin_label)
+    if folder is None:
+        print(f"AMVFX Resolve: could not create/find bin "
+              f"{bin_label}")
+        return 1
+    pool.SetCurrentFolder(folder)
+    # Import each distinct media path once (duplicates/splits of
+    # one layer share the pool clip).
+    paths = []
+    for row in plan["tracks"]:
+        if row["path"] and row["exists"] \
+                and row["path"] not in paths:
+            paths.append(row["path"])
+    existing_clips, existing_keys = [], set()
+    try:
+        for clip in folder.GetClipList() or []:
+            try:
+                fp = clip.GetClipProperty("File Path")
+            except Exception:
+                fp = None
+            if fp:
+                existing_clips.append(clip)
+                existing_keys |= _clip_keys(fp)
+    except Exception:
+        existing_clips, existing_keys = [], set()
+    todo = [p for p in paths
+            if not (_clip_keys(p) & existing_keys)]
+    imported = pool.ImportMedia(todo) if todo else []
+    clips_by_path = {}
+    for clip in list(imported or []) + existing_clips:
+        try:
+            fp = clip.GetClipProperty("File Path")
+        except Exception:
+            fp = None
+        if not fp:
+            continue
+        keys = _clip_keys(fp)
+        for path in paths:
+            if path not in clips_by_path \
+                    and _clip_keys(path) & keys:
+                clips_by_path[path] = clip
+    if plan.get("fps"):
+        for row in plan["tracks"]:
+            if row["media_kind"] == "sequence" \
+                    and row["path"] in clips_by_path:
+                try:
+                    clips_by_path[row["path"]].SetClipProperty(
+                        "FPS", f"{plan['fps']:g}")
+                except Exception:
+                    pass
+    built = build_resolve_timeline(project, pool, plan,
+                                   clips_by_path)
+    for note in built["notes"]:
+        print(f"AMVFX Resolve: WARNING: {note}")
+    for problem in built["problems"]:
+        print(f"AMVFX Resolve: WARNING: {problem}")
+    if built["missing"]:
+        print(f"AMVFX Resolve: WARNING: no imported clip for "
+              f"{', '.join(built['missing'])} -- those tracks "
+              "were left empty")
+    if built["timeline"] is not None:
+        print(f"AMVFX Resolve: timeline '{built['name']}' "
+              f"(WIP) built with {built['appended']} layer "
+              "clip(s), guides on disabled tracks.")
+    problems = list(plan["problems"]) + built["problems"] \
+        + built["missing"]
+    if fusion and built["timeline"] is not None:
+        # Attach the Fusion comp to the topmost appended item;
+        # its MediaOut replaces that clip's image with the
+        # Merge chain (the standard Resolve compositing route).
+        top = None
+        for row in reversed(plan["tracks"]):
+            if row["id"] in built["items"] \
+                    and row["track_enabled"]:
+                top = (row, built["items"][row["id"]])
+                break
+        if top is None:
+            print("AMVFX Resolve: WARNING: no enabled timeline "
+                  "item to attach the Fusion comp to")
+            problems.append("fusion comp not attached")
+        else:
+            row, item = top
+            comp = None
+            try:
+                comp = item.AddFusionComp()
+            except Exception:
+                comp = None
+            if comp is None:
+                try:
+                    comp = item.GetFusionCompByIndex(1)
+                except Exception:
+                    comp = None
+            if comp is None:
+                print("AMVFX Resolve: WARNING: could not add a "
+                      f"Fusion comp to {row['name']!r}")
+                problems.append("fusion comp not created")
+            else:
+                fused = build_fusion_comp(comp, fplan)
+                for note in fused["notes"]:
+                    print(f"AMVFX Resolve: WARNING: {note}")
+                for problem in fused["problems"]:
+                    print(f"AMVFX Resolve: WARNING: {problem}")
+                problems += fused["problems"]
+                print(f"AMVFX Resolve: Fusion comp (WIP) on "
+                      f"{row['name']!r}: {fused['built']} "
+                      f"Loader(s), {fused['merges']} Merge(s).")
+    return 1 if problems else 0
+
 def _parse_args(argv, env=None):
     """(job_dir, build_timeline, unknown_flags) from CLI + env.
 
+    Back-compat wrapper over _parse_args_v2 (the v0.255.0
+    --timeline-json/--fusion/--library flags live there)."""
+    parsed = _parse_args_v2(argv, env)
+    return (parsed["job_dir"], parsed["build_timeline"],
+            parsed["unknown"])
+
+
+def _parse_args_v2(argv, env=None):
+    """CLI + env -> dict(job_dir, build_timeline, timeline_json,
+    fusion, library, unknown).
+
     --timeline/--stack-timeline/--timeline-stack opt in to the
-    timeline stack, --no-timeline opts back out (flags apply in
+    pass stack, --no-timeline opts back out (flags apply in
     order); AMVFX_RESOLVE_TIMELINE=1/true/yes/on is the env
-    default. The first non-flag argument is the job folder.
-    """
+    default. --timeline-json PATH and --library ID select an
+    amvfx-timeline document to build (v0.255.0, WIP); --fusion
+    adds the Fusion comp. The first non-flag argument is the
+    job folder."""
     env = os.environ if env is None else env
     build_timeline = str(
         env.get("AMVFX_RESOLVE_TIMELINE", "")).strip().lower() \
         in ("1", "true", "yes", "on")
     job_dir, unknown = "", []
-    for arg in argv:
+    timeline_json, library, fusion = "", "", False
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        arg = args[i]
         if arg in ("--timeline", "--stack-timeline",
                    "--timeline-stack"):
             build_timeline = True
         elif arg == "--no-timeline":
             build_timeline = False
+        elif arg == "--fusion":
+            fusion = True
+        elif arg in ("--timeline-json", "--library"):
+            if i + 1 >= len(args):
+                unknown.append(arg + " (missing value)")
+            elif arg == "--timeline-json":
+                timeline_json = args[i + 1]
+                i += 1
+            else:
+                library = args[i + 1]
+                i += 1
+        elif arg.startswith("--timeline-json="):
+            timeline_json = arg.split("=", 1)[1]
+        elif arg.startswith("--library="):
+            library = arg.split("=", 1)[1]
         elif arg.startswith("--"):
             unknown.append(arg)
         elif not job_dir:
             job_dir = arg
-    return job_dir, build_timeline, unknown
-
+        i += 1
+    return {"job_dir": job_dir, "build_timeline": build_timeline,
+            "timeline_json": timeline_json, "fusion": fusion,
+            "library": library, "unknown": unknown}
 
 def _pick_job_dir():
     """Folder dialog for Workspace > Scripts launches, where neither
@@ -602,23 +1508,74 @@ def _pick_job_dir():
         return ""
 
 
-def main(job_dir=None, build_timeline=False):
+def main(job_dir=None, build_timeline=False, timeline_json="",
+         fusion=False, library=""):
     """Import a job's passes into its bin; optionally stack them.
 
     build_timeline (default False — bin import only, unchanged)
     also creates the timeline stack. From the command line:
     AMVFX_Resolve.py [--timeline] <job folder>, or
     AMVFX_RESOLVE_TIMELINE=1 in the environment.
+
+    Timeline parity (v0.255.0, WIP): timeline_json=PATH or
+    library=ID builds that amvfx-timeline document as a new
+    Resolve timeline (fusion=True adds the Fusion comp);
+    fusion=True with only a job folder synthesises the
+    timeline from the job's passes. CLI: --timeline-json PATH
+    [--fusion], --library ID [--fusion], --fusion <job folder>.
     """
-    if not job_dir:
-        cli_job, cli_timeline, unknown = _parse_args(sys.argv[1:])
-        if unknown:
+    if not job_dir and not timeline_json and not library \
+            and not fusion:
+        parsed = _parse_args_v2(sys.argv[1:])
+        if parsed["unknown"]:
             print(f"AMVFX Resolve: unknown option(s): "
-                  f"{', '.join(unknown)} — usage: "
-                  "AMVFX_Resolve.py [--timeline] <job folder>")
+                  f"{', '.join(parsed['unknown'])} — usage: "
+                  "AMVFX_Resolve.py [--timeline] <job folder> | "
+                  "--timeline-json PATH [--fusion] | "
+                  "--library ID [--fusion] | "
+                  "--fusion <job folder>")
             return 1
-        build_timeline = build_timeline or cli_timeline
-        job_dir = os.environ.get("AMVFX_JOB_DIR", "") or cli_job
+        build_timeline = build_timeline \
+            or parsed["build_timeline"]
+        timeline_json = parsed["timeline_json"]
+        library = parsed["library"]
+        fusion = parsed["fusion"]
+        job_dir = os.environ.get("AMVFX_JOB_DIR", "") \
+            or parsed["job_dir"]
+    if timeline_json or library:
+        try:
+            path = timeline_json or library_entry_path(library)
+            tl = load_timeline_document(path)
+        except ValueError as exc:
+            print(f"AMVFX Resolve: {exc}")
+            return 1
+        if job_dir:
+            tl = dict(tl, job_dir=os.path.abspath(
+                os.path.normpath(str(job_dir))))
+        return _main_timeline(tl, fusion=fusion)
+    if fusion and job_dir:
+        job_dir = os.path.normpath(str(job_dir))
+        if not os.path.isdir(job_dir):
+            print(f"AMVFX Resolve: job folder not found: "
+                  f"{job_dir}")
+            return 1
+        tl, problems = _synth_timeline_from_job(job_dir)
+        for problem in problems:
+            print(f"AMVFX Resolve: WARNING: {problem}")
+        if not tl["layers"]:
+            print(f"AMVFX Resolve: no importable passes in "
+                  f"{job_dir} for a Fusion comp")
+            return 1
+        code = _main_timeline(tl, fusion=True)
+        return 1 if problems else code
+    if fusion and not job_dir:
+        picked = os.environ.get("AMVFX_JOB_DIR", "") \
+            or _pick_job_dir()
+        if not picked:
+            print("AMVFX Resolve: no job folder picked for "
+                  "--fusion.")
+            return 1
+        return main(picked, fusion=True)
     if not job_dir:
         job_dir = _pick_job_dir()
     if not job_dir:

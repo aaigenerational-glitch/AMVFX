@@ -97,6 +97,14 @@
     <button id="splitScenes" class="ghost">Split Scenes (one comp per shot)</button>
     <button id="rejoinScenes" class="ghost">Rejoin Scenes (master comp)</button>
     <button id="zstack" class="ghost">Z-Stack (depth-sliced 3D layers + camera)</button>
+    <button id="buildTimelineComp" class="ghost">Build timeline comp</button>
+    <p class="hint">Build timeline comp turns the current job's
+      timeline (amvfx_timeline.json in the job folder when present,
+      else built by the engine from the manifest) into an AE comp:
+      pass guide layers, source, relight record null, overlays,
+      adjustment/effect layers, lights and scene-cut markers, with
+      splits/trims/blends/opacity preserved. Approximations and
+      skips are named in the status line.</p>
     <p class="hint">Split uses the manifest's scene cuts: each
       scene comp holds the pass layers trimmed to that shot.
       Rejoin sequences the scene comps into a master comp.</p>
@@ -105,6 +113,11 @@
 
   <!-- LIBRARY -->
   <section id="tab-library" class="tab">
+    <div class="row"><p class="hint grow">Saved timelines from your
+      timeline library (~/.amvfx/timelines).</p>
+      <button class="ghost slim" id="refreshTimelineLib">Refresh</button></div>
+    <div id="timelineLibraryGrid" class="libraryGrid"></div>
+    <p class="hint" id="timelineLibraryStatus" role="status"></p>
     <div class="row"><p class="hint grow">Generated pass jobs from your AMVFX history.</p>
       <button class="ghost slim" id="refreshLib">Refresh</button></div>
     <div id="libraryGrid" class="libraryGrid"></div>

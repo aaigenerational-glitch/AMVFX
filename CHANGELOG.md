@@ -1,5 +1,392 @@
 # AMVFX Changelog
 
+## v0.258.0 — Effects & Colour section UI + stage light XYZ controls
+
+- Shared Effects & Colour panel in Generate Passes, Anime
+  Relight and Stage & Looks: search + category filter over the
+  full registry, AE-style stack (add/remove/reorder/bypass/mix,
+  per-effect sliders, pass-needs badges), live pass-aware
+  preview, DaVinci scopes (histogram/waveform/parade/
+  vectorscope), stack presets load/save. Existing relight/
+  stage/pass-tool controls and ids unchanged.
+- Stage light XYZ: drag pad (X/Z) + X/Y/Z sliders + align
+  presets, shadow-direction hint; stage alpha quality select
+  defaulting to 1024. Both sent to /api/stage.
+
+## v0.257.0 — Effects & Colour engine (153 tools unified)
+
+- `amvfx/effects.py`: registry generated from pass_tools /
+  relight / character_stage sources of truth — all 153 tools
+  (+64th relight slider) categorised Colour, Blur/Sharpen,
+  Glow/Bloom, Shadow, Cleaning, Distortion, Stylize with legacy
+  ids and UI element ids preserved. AE-style stack (add/remove/
+  reorder/bypass/mix), compile back to flat relight/stage dicts
+  + ordered pass chain, stack presets (built-in + saved).
+- New DaVinci-style colour nodes: lift/gamma/gain wheels,
+  master+RGB curves, hue-vs-sat, hue-vs-lum, qualifier.
+  New effects: bloom (specular-pass aware), drop shadow
+  (alpha), cleaning — deband, despeckle, edge clean
+  (alpha decontamination).
+- Scopes data: histogram, waveform, parade, vectorscope.
+  API: GET /api/effects, POST /api/effects/apply (job or image,
+  pass-aware, returns preview + scopes + compiled),
+  POST /api/effects/preset.
+
+## v0.256.0 — Stage shadow visible + XYZ light direction + alpha 1024
+
+- Root cause of "no shadow" in Character Stage: the shifted
+  silhouette shadow was almost entirely covered by the character
+  (and pushed off-frame with feet at the frame bottom), leaving a
+  faint fringe. Now a floor contact ellipse wider than the feet
+  plus a floor-projected cast shadow, clearly visible by default
+  (regression-tested at 720p, feet at bottom included).
+- XYZ stage light position (x left/right, y height in character
+  heights, z front/behind) with align presets
+  (front/behind/left/right/top/low/three-quarter): light behind
+  casts toward camera blending into the base and floor, light in
+  front casts away behind, side light casts opposite, low light
+  = longer/softer. API `light_position`/`light_x|y|z`, CLI
+  `--light-x/y/z/--light-align`; azimuth convention matches
+  relight cast shadows.
+- Stage alpha defaults to 1024: a job whose manifest records a
+  512 alpha is upgraded per frame with BiRefNet quality (cached,
+  progress in status/warnings, honest fallback to the job alpha
+  when the model is unavailable). CLI `--alpha-quality 1024`.
+
+## v0.255.0 — Blender + DaVinci parity + Fusion/Nuke layouts (WIP)
+
+- Blender add-on Timeline Stacks (WIP): operators
+  `amvfx.build_vse_stack` / `amvfx.build_compositor_stack` /
+  `amvfx.list_timeline_library` reading `amvfx_timeline.json`
+  from the job folder, a Timeline JSON path, or a library
+  entry in `~/.amvfx/timelines` (panel lists entries with
+  per-entry VSE/Comp build buttons; corrupt entries named).
+  Pure plan functions `timeline_to_vse_plan` /
+  `timeline_to_compositor_plan` (importable without bpy; the
+  add-on now imports outside Blender for testing) map layers
+  bottom-to-top with frame+1 conversion, 15 blend modes with
+  named fallbacks (VSE divide -> ALPHA_OVER, compositor
+  hard_light -> LINEAR_LIGHT, linear_dodge -> ADD), opacity,
+  guide/disabled mute, start/in/duration trims. VSE builds a
+  NEW scene `AMVFX_<name>_VSE` (never clobbers; _2/_3 sibling),
+  channel per layer, movie/image-sequence/colour/adjustment
+  strips, blend_type/blend_alpha, fps/resolution/frame range,
+  and warns the sequencer overrides the compositor.
+  Compositor builds a new scene with Image/MovieClip/RGB
+  sources, AlphaOver/Mix merge chain in track order, guides
+  muted/labelled and unwired, Viewer + output, Blender 5.x
+  `compositing_node_group` vs <=4.5 `scene.node_tree` branch.
+- DaVinci Resolve (WIP): `--timeline-json PATH` and
+  `--library ID` (saved timelines in `~/.amvfx/timelines`)
+  build the amvfx-timeline as a new Resolve timeline -- one
+  track per layer, recordFrame + start/end source frames
+  preserving splits/trims/duplicates, CompositeMode (all 15
+  modes native, documented COMPOSITE_* order) + Opacity via
+  SetProperty, guides/disabled on disabled tracks named as
+  such, scene-cut markers. `--fusion` also builds a Fusion
+  comp (Loaders per pass, Background for solid overlays,
+  Merge chain with ApplyMode/Blend, Add via Normal + Alpha
+  Gain 0, one undo group under Lock, MediaOut) on the topmost
+  enabled item; `--fusion` with just a job folder synthesises
+  the timeline from the job's passes. Pure
+  `timeline_to_resolve_plan` / `fusion_comp_plan` dry-run
+  outside Resolve. Honesty: Workspace > Scripts works in free
+  Resolve; external scripting needs Resolve Studio with
+  external scripting set to Local.
+- Fusion/Nuke layouts: `host_layout` now writes real Merge
+  chains -- fusion `.setting` (Loaders/Backgrounds, Merge
+  ApplyMode + Blend, MediaOut, ActiveTool at chain end) and
+  nuke `.nk` (Reads/Constants, Merge2 operation + mix, Viewer
+  + Write), guides passthrough and labelled. When the job
+  holds `amvfx_timeline.json` the chain follows its layers;
+  otherwise source is base, relit merges over it, other
+  passes are guides. Wired to CLI `python -m amvfx layouts
+  JOB [-o OUT]` and desktop `POST /api/layouts`.
+- Desktop file-route transfer (WIP): `POST
+  /api/transfer/file {host, job_dir, timeline?}` for
+  blender/resolve/fusion/nuke writes `amvfx_timeline.json`
+  into the job folder (plus layouts for Fusion/Nuke) and
+  returns written paths + instructions with `sent: false`
+  always. Studio Export tab gains "Send to Blender (WIP)" /
+  "Send to Resolve (WIP)" buttons showing paths/instructions.
+- WIP boundary: Blender/Resolve/Fusion/Nuke builders are
+  plan/mock-tested only; none has run inside the real host
+  yet. Opacity keyframes and layer effects are named as not
+  translated; gradient overlays approximate as solid colour;
+  relight/light/effect layers are record/placeholder tracks.
+
+## v0.254.0 — Transfer to AE + Library in AE (WIP send)
+
+- CEP host timeline builder `amvfxBuildTimelineJson`: consumes
+  an amvfx-timeline document, imports media deduped by file
+  path (media must resolve inside the job folder; escaping
+  layers skipped by name), builds one comp at the timeline
+  fps/size/duration and stacks layers bottom-to-top with
+  startTime/in/out from start/in/duration frames, so splits,
+  cuts and duplicates survive as trimmed AE layers. All 15
+  blend modes map to the BlendingMode enum (named Normal
+  fallback), opacity incl. keyframes, guide/enabled,
+  adjustment/effect layers (`adjustmentLayer=true` + probed
+  built-in Gaussian Blur/Curves/Hue-Saturation/Exposure/Glow/
+  Tint at AE defaults, AMVFX values named not translated),
+  overlay solids/gradients approximated (solid + Ramp when
+  probed, else a named solid), light layers via the existing
+  relight rig builder, relight layers as record-only controls
+  nulls, markers at scene cuts, one undo group, and a status
+  naming every clamp/skip/approximation.
+- CEP client: Library tab lists saved timelines from
+  `~/.amvfx/timelines` (`AMVFX_USER_DIR` respected, corrupt
+  entries named) with Import to AE per entry; Import tab
+  "Build timeline comp" uses the job's `amvfx_timeline.json`
+  when present, else the engine timeline build. Transfer
+  status is the host's own created/skipped/notes report.
+- ScriptUI panel: Library-lite (list the timelines folder,
+  import the selected entry) using the same builder core
+  mirrored verbatim; its relight record null has no control
+  sliders (named in the status notes).
+- Desktop send-to-AE (WIP): `amvfx/host_detect.py` detects
+  installed AE years and running AE processes (tasklist/
+  PowerShell/ps parsers), chooses the most recently started
+  running AE else the latest installed year;
+  `GET /api/hosts`, `POST /api/transfer/ae {timeline|job_dir}`
+  writes a mailbox entry + generated standalone transfer
+  script under `~/.amvfx/transfer/`, invokes `AfterFX -r`
+  only when AE is already running, and claims sent only when
+  the script's result file confirms the comp — otherwise an
+  honest fallback with the script path and hand-run
+  instructions. Studio Export tab: "Send to After Effects
+  (WIP)" button + status.
+- WIP boundary: the builder and the `AfterFX -r` send are
+  syntax/contract-tested only; neither has run inside a real
+  After Effects yet. The mailbox/fallback script and the CEP
+  Library import are the dependable routes until verified on
+  John's machine.
+
+## v0.253.0 — Relight Studio UI overhaul (desktop)
+
+- Fixed-height studio: the Relight section fills the viewport,
+  panel max-width none, grid Looks 240 / centre preview flex /
+  Tools 340 with each column scrolling internally, centre
+  preview large, scopes collapsible — no endless page scroll.
+  All existing rel-* ids/listeners are moved, never rebuilt.
+- Tabbed Tools at the TOP of the tools column:
+  Lights/Colour/Effects/Matte/Lens/Post/Export (stages re-tagged,
+  default Lights, real tablist/tab/tabpanel + arrow keys),
+  search filtering across tabs, collapsible groups with dirty
+  badges. Render is persistent in the centre toolbar; Export
+  holds format/custom-preset controls.
+- Looks populated immediately: preset name cards (built-in +
+  custom, colour chips, data-preset-id, active ring), previews
+  button in the Looks header, empty-state + status in the
+  column, previews auto-run once per job load, card/preview
+  click applies to sliders + live preview (not a full render).
+- Light list: relightLights seeded from defaults/preset, rows
+  with eye/colour/name/kind/intensity, Add/Duplicate/Delete
+  (canonical delete = disable), selected-light editor
+  (Position/Colour/Beam: azimuth/elevation/intensity/colour/
+  distance/radius/wrap/cone/kind), align left/centre/right/
+  top/middle/bottom + mirror/distribute/snap-45, per-light
+  drag handles on the preview (#rel-light-handle kept for key).
+  sliderSettings() emits lights[]; extra tools stay dirty-only.
+- Overlay layers UI (Effects tab): add gradient/solid/image
+  (path), 15 blend modes, opacity/scale/x/y/rotation (+colours/
+  gradient/angle), eye/duplicate/delete/reorder, wired into
+  settings overlays[] for live preview and renders.
+- AE-style timeline along the bottom (collapsible, ~200px):
+  ruler + playhead bound to the player frame, tracks built via
+  /api/timeline/build on job load (local source+relight
+  fallback), layer bars with trim-edge drag, split at playhead
+  (button + Ctrl+Shift+D), duplicate/delete/reorder up/down,
+  per-layer blend/opacity/enabled/guide, inspector with
+  effects/settings summary, keyframe diamonds for layer
+  keyframes + light animation start/mid/end. Save to Library
+  (POST /api/timelines/save) and Library load/delete in the
+  studio. Render timeline posts the new async
+  POST /api/timeline/render job (PNG sequence beside the job
+  folder via engine render_timeline; honest save+note fallback
+  if the route is unavailable).
+- Pass-availability badges: depth/alpha/normal/basecolor/
+  roughness/metallic/specular/AO-dependent controls are badged
+  always and disabled only when the loaded job is known to lack
+  the pass (manifest passes now returned by /api/job-frames,
+  timeline layers as fallback; unknown = badge only).
+- Tests: tests/test_relight_studio_ui.py (layout/tabs/looks/
+  lights/overlays/timeline/library/pass-badge contract +
+  timeline-render API job), test_mbl_relight_layout re-tagged
+  deliberately, DOM behaviour verified in a jsdom harness,
+  node --check app.js.
+
+## v0.252.0 — timeline model + library + overlays (backend)
+
+- `amvfx/timeline.py`: JSON timeline document
+  (`kind=amvfx-timeline`, `schema=1`) — name/job_dir/fps/frames/
+  width/height/scene_cuts/layers (bottom->top)/lights/ambient/
+  relight_settings/warnings/missing. Layers carry
+  id/name/kind (source|pass|relight|effect|overlay|light|
+  adjustment)/media/pass/start_frame/in_frame/duration_frames/
+  enabled/guide/blend (15-mode closed set)/opacity 0..100/
+  effects/relight_settings/keyframes. `build_timeline` is
+  manifest-exclusive (guide layer per claimed pass, source hero,
+  relight layer; claimed-but-absent and unclaimed passes named
+  in `missing`, stray folders never promoted).
+  `validate_timeline` refuses bad kinds/blends/ranges/duplicate
+  ids and layer media escaping the job folder.
+  split/trim/duplicate/delete/reorder/add_overlay are pure
+  (new timeline returned); split segments keep media sync and
+  independent relight settings, so a split at a scene cut
+  changes look exactly at the boundary. Keyframes interpolate
+  numeric properties (opacity drives the composite).
+- Compositing/render: `blend_frame` implements all 15 blend
+  modes (+ top alpha, opacity); `composite_timeline` honours
+  active range/in_frame/blend/opacity, effect+adjustment layers
+  grade the stack with the named post-effect subset,
+  overlay/light layers render their payloads.
+  `render_timeline_frame`/`render_timeline` render from the
+  job's passes through the relight engine per segment settings
+  to a PNG sequence outside the job folder. CLI:
+  `python -m amvfx timeline build JOB [-o file]
+  [--settings|--preset]`, `timeline render TL.json -o OUT
+  [--start/--end]`, `timeline validate TL.json`.
+- Overlays in the relight engine: `RelightSettings.overlays`
+  [{id, source image|gradient|solid, path, color/color2,
+  gradient, angle, blend, opacity, scale, x, y, rotation,
+  enabled}] composited after the post chain reusing
+  `timeline.blend_frame` (no circular import); from_dict/to_dict
+  with clamps + adjustment notes, unreadable images named in
+  `derived`, empty list byte-identical.
+- Library: `amvfx/timeline_library.py` saves/lists/loads/
+  deletes entries in `<user_dir>/timelines/` (AMVFX_USER_DIR
+  respected), atomic writes, corrupt entries named in the list
+  report instead of failing it, metadata
+  {id,name,saved_at,job_dir,frames,fps,layer_count}; same name
+  for a different job gets a sibling id, never an overwrite.
+- Desktop API (existing token/Host/Origin guard): GET
+  /api/timelines, POST /api/timelines/save, GET
+  /api/timelines/<id> (or ?id=), POST /api/timelines/delete,
+  POST /api/timeline/build, POST /api/timeline/validate.
+- Tests: tests/test_timeline_library.py (synthetic manifest
+  job, edit ops, blend numerics for all modes, split-segment
+  render, overlay blend/cleaning, library roundtrip + corrupt
+  entry, traversal refusal, API routes, CLI).
+
+## v0.251.0 — pass-aware relight effects (core)
+
+Audit: `apply_post_chain` received only depth+alpha while
+`relight_frame` discarded normal/NdotV/albedo/roughness/
+metallic/F0/AO/specular/diffuse/shadow/rim, and the whole chain
+ran before the alpha composite, so background/lens effects were
+replaced by the raw plate. Full audit table:
+`docs/PASS_AWARE_EFFECTS.md`.
+
+- Components bundle: `apply_post_chain(..., components={depth,
+  alpha, normal, ndv, albedo, roughness, metallic, f0, ao,
+  specular, diffuse, shadow_amount, background, used, key/rim
+  colour})` (same names as kwargs, back-compatible positional
+  depth/alpha); caller passes everything it computed. Neutral
+  settings byte-identical per stage.
+- Split chain order: subject grade -> lineart -> alpha
+  composite -> boundary (light wrap/edge glow) -> lens (depth
+  blur, blur, diffusion, halation, glow, CA, vignette, grain),
+  so background/lens effects and the god-rays background share
+  survive `composite_alpha`.
+- Pass interactions: multi-radius CoC depth blur by
+  |depth−focal|; alpha-premultiplied depth-weighted blur/
+  diffusion; halation/glow/highlights sourced from specular/
+  F0/metallic with roughness radius; geometry outline (alpha
+  silhouette + depth/normal discontinuity); dehaze ∝ (1−depth);
+  exponential depth fog; radial CA ∝ defocus/depth edges;
+  clarity/sharpen suppressed at discontinuities, boosted by
+  normal variation; grain luminance+AO/shadow weighted;
+  vignette subject protection via alpha/depth (new
+  `vignette_protect_subject`, default 0.75, desktop slider);
+  split toning by shadow/AO + specular; shadows_lift lifts
+  cast shadow, not AO; posterize bands albedo luminance,
+  preserving specular; light wrap background-only sample
+  tinted by key colour, fresnel-gated; edge glow rim/key
+  tinted, fresnel+F0 gated; gobo depth parallax; god rays
+  alpha-occluded; shadow tint includes AO; lineart mask from
+  basecolor (+ near-black plate ink). Global colour tools
+  (temperature/tint/saturation/hue/gamma/lift/gain/whites/
+  blacks/sepia/etc.) stay global by design — documented.
+- Blur radii resolution-scaled by min(H,W) (identical look at
+  256px short side instead of fixed pixels).
+- Missing/derived passes fall back with per-effect notes in
+  `notes`/`derived` (provenance via `used`), never silently.
+- Tests: `tests/test_pass_aware_effects.py` proves
+  pass-dependence per wired effect (same image, different
+  pass -> different result), neutral identity, fallbacks,
+  bundle/stage order, composite survival.
+
+## v0.250.0 — afternoon small fix: preview players pause off-screen
+
+Anchor bundle v0.249.0 landed minutes before this slot, so per
+the multi-bundle rule this is research + a small fix, not a
+colliding bundle (bundle #11 today EST):
+
+- Desktop player: leaving Generate/Relight while a preview was
+  playing no longer keeps it running unseen — Relight kept
+  stepping frames and firing a live-relight engine render per
+  frame indefinitely (Loop on by default), and a Generate video
+  kept its audio playing where Space no longer targets it. Both
+  players now pause on section leave and when the AMVFX window
+  is hidden/minimised (Page Visibility), keep their place, and
+  say so in the section status; Play resumes, no auto-resume.
+
+## v0.249.0 — anchor bundle: today's new surfaces wired truthfully (core QA)
+
+Audit of v0.242.0-v0.248.0 found controls that existed but did not
+drive the engine; all fixed with tests (bundle #10 today EST):
+
+- Desktop: Generate/preflight now send Format Options; the 63
+  extra relight sliders actually build (dirty-tracked, so untouched
+  defaults never enable the back light or override presets);
+  preset clicks (built-in + custom) move every control and sync
+  readouts; MBL tool-chain filtering works ([hidden] rule +
+  per-control stages, aria-pressed); gobo/god-rays/shadow-tint
+  live-wired with readouts; still-image format forcing on
+  Browse/drop/restore (EXR allowed for stills, hint truthful);
+  Format Options persist, cleared fields take defaults, only
+  format-relevant fields sent; stage tools get backend-true
+  ranges/readouts/invalidation/reset; EXR-only live-preview cache
+  signature includes the EXR file; pass-tool/plate busy guards,
+  picker repopulation, exact job folder named; plate/pass-tool
+  API validates types (string booleans no longer invert).
+- Output Module: hardware encoding probes the encoder (listed
+  != usable), auto falls back to software naming why, explicit
+  unavailable refused by name, per-encoder quality flags (never
+  -crf to NVENC/QSV/VAAPI/AMF/VideoToolbox), VAAPI/QSV device +
+  hwupload; keyframe_distance no longer drops CRF; skip_existing
+  dimension-checked, counted, warned, and blocks verified-complete
+  resume; cross-combination validation before generation
+  (jpeg+16-bit/rgb_alpha, channels without alpha, HW+vp9/prores,
+  video channels/depth, EXR channels/depth, max_bitrate outside
+  VBR); EXR crop/resize applied; fingerprint scoped per mode and
+  int-normalised; numeric holes closed (inf/huge/profile
+  allowlists); transform alpha-shape + resize precedence checked;
+  manifest starting_frame/resolution truthful.
+- Relight: grain varies per frame (seeded by index), outline
+  safe on 1px frames, hue shift float-exact (no uint8 steps),
+  neutral post chain leaves exposure highlights unclipped,
+  depth/alpha tools without their pass warn, --set
+  alpha_bypass=true works (explicit composite_alpha wins, noted).
+- Pass tools / plate / stage: originals can never be overwritten
+  (out_dir inside job/pass refused before writing); unknown op /
+  traversal creates nothing; params validated per op (no crashes,
+  giant allocations, or NaN-black passes); corrupt frames raise
+  naming indices instead of 0-frame success; stale frames pruned;
+  plate shape mismatch named; stage scale/rotation warp about the
+  centre (scale_x=2 widens, rotation reaches 180), per-option
+  ranges (rotation/px/mix), shadow follows the transform;
+  pass-tool --list needs no job; CLI errors clean, no tracebacks.
+- Version pins re-pinned (stale bl_info tuple pins from the rapid
+  v0.242-v0.248 bumps).
+
+Checks: full pytest (see ROADMAP entry), node --check desktop +
+CEP + ScriptUI (syntax only, not run in AE), app import OK.
+GitHub still v0.240.1; v0.241.0-v0.249.0 queued locally for
+John's push tap (union manifest refreshed, marketplace excluded).
+On-machine retest (GPU/AE/Blender/Resolve) still owed.
+
 ## v0.248.0 — 45 stage tools (150-features bundle 3/3)
 
 - Character Stage composite options (45): opacity, scale X/Y,

@@ -49,7 +49,8 @@ def test_api_delete_reports_deleted_and_missing_is_400(user_dir):
         "POST", "/api/custom-preset", {"name": "Mine", "delete": True})
     assert code == 200
     assert payload == {"custom_presets": [], "deleted": "Mine",
-                       "saved": None, "replaced": None}
+                       "saved": None, "replaced": None,
+                       "custom_preset_settings": {}}
     code, payload = desktop_api.handle(
         "POST", "/api/custom-preset", {"name": "Mine", "delete": True})
     assert code == 400

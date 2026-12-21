@@ -3,12 +3,22 @@
 Generates importable text layouts (no host needed to create them):
 
 - ``fusion_setting(job_dir)`` -> a Fusion ``.setting`` table with one
-  Loader per pass present, laid out in a row. Paste it into a Fusion
-  comp (or save as ``.setting`` and drag in).
+  Loader per pass/layer plus a Merge chain (ApplyMode + Blend) and
+  MediaOut. Paste it into a Fusion comp (or save as ``.setting``
+  and drag in).
 - ``nuke_script(job_dir)`` -> a Nuke ``.nk`` script fragment with one
-  Read node per pass (``frame_%04d`` pattern for sequences, the movie
-  file itself for video jobs), labelled, ready to paste into the
-  node graph.
+  Read node per pass/layer (``frame_%04d`` pattern for sequences,
+  the movie file itself for video jobs) plus a Merge2 chain,
+  Viewer and Write, ready to paste into the node graph.
+
+Merge chains (v0.255.0, WIP): when the job folder holds
+``amvfx_timeline.json`` the chain follows its layers (blend/
+opacity/guide/start/in/duration; guides passthrough); otherwise
+source is the base, relit merges Normal over it and every other
+pass is a guide passthrough. ``transfer_file`` is the desktop
+file-route hand-off for Blender/Resolve/Fusion/Nuke (writes the
+timeline JSON + layouts, returns instructions; never claims
+sent). WIP: layouts not yet pasted into a real Fusion/Nuke.
 
 Job-format parity with Generate/Relight (v0.150.0): the layout is
 manifest-driven, so every exclusive output mode is read -- PNG/JPEG/
@@ -261,47 +271,411 @@ def _plan_or_raise(job_dir):
     return plan
 
 
+
+# ------------------------------------------------------------------
+# Merge chains (v0.255.0, WIP): Fusion .setting / Nuke .nk with a
+# real Merge chain, not just a row of Loaders/Reads. When the job
+# folder holds amvfx_timeline.json the chain follows its layers
+# (blend/opacity/guide/start/in/duration, duplicates as separate
+# Loaders/Reads); otherwise the pass stack is used -- source as
+# base, relit merged Normal over it, every other pass a guide
+# passthrough (Loader/Read present and labelled, unwired).
+BLEND_MODES = ("normal", "multiply", "screen", "overlay", "add",
+               "subtract", "divide", "soft_light", "hard_light",
+               "color_dodge", "color_burn", "linear_dodge",
+               "darken", "lighten", "difference")
+# Fusion Merge ApplyMode tokens; Add/Linear Dodge use Normal +
+# Alpha Gain 0 (Fusion's pure-addition route), named below.
+FUSION_APPLY_MODE_MAP = {
+    "normal": "Normal", "multiply": "Multiply",
+    "screen": "Screen", "overlay": "Overlay", "add": "Normal",
+    "subtract": "Subtract", "divide": "Divide",
+    "soft_light": "SoftLight", "hard_light": "HardLight",
+    "color_dodge": "ColorDodge", "color_burn": "ColorBurn",
+    "linear_dodge": "Normal", "darken": "Darken",
+    "lighten": "Lighten", "difference": "Difference",
+}
+FUSION_BLEND_FALLBACKS = {
+    "add": "no Add Apply Mode in Fusion; Normal with Alpha "
+           "Gain 0 (pure addition)",
+    "linear_dodge": "no Linear Dodge Apply Mode in Fusion; "
+                    "Normal with Alpha Gain 0 (pure addition)",
+}
+# Nuke Merge2 operation (A = foreground/top, B = background/
+# base; AMVFX subtract is base-top = Nuke "from", darken/
+# lighten are min/max, add/linear_dodge are plus). Divide is
+# A/B in Nuke but base/top in AMVFX -- direction reversed,
+# named as an approximation rather than silently swapped.
+NUKE_OPERATION_MAP = {
+    "normal": "over", "multiply": "multiply",
+    "screen": "screen", "overlay": "overlay", "add": "plus",
+    "subtract": "from", "divide": "divide",
+    "soft_light": "soft-light", "hard_light": "hard-light",
+    "color_dodge": "color-dodge", "color_burn": "color-burn",
+    "linear_dodge": "plus", "darken": "min", "lighten": "max",
+    "difference": "difference",
+}
+NUKE_BLEND_FALLBACKS = {
+    "linear_dodge": "Linear Dodge approximated as plus in Nuke",
+    "divide": "Nuke divide is foreground/background; AMVFX "
+              "divide is background/foreground (direction "
+              "reversed)",
+}
+
+
+def _slug(text, fallback="layer"):
+    slug = re.sub(r"[^A-Za-z0-9_]+", "_", str(text or "")).strip("_")
+    return slug or fallback
+
+
+def _hex_rgb(value):
+    s = str(value or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return (1.0, 1.0, 1.0)
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0
+                     for i in (0, 2, 4))
+    except ValueError:
+        return (1.0, 1.0, 1.0)
+
+
+def _job_timeline(job_dir):
+    data = _read_json(os.path.join(str(job_dir),
+                                   "amvfx_timeline.json"))
+    if data and data.get("kind") == "amvfx-timeline":
+        return data
+    return None
+
+
+def merge_chain_plan(job_dir, plan=None):
+    """Rows bottom->top for the Fusion/Nuke merge chain (pure).
+
+    Row: node, name, kind, pattern (Loader/Read file or None),
+    first/last (source frames or None), color, blend, opacity
+    (0..1), guide, enabled, passthrough, start/in/duration,
+    notes. Raises ValueError when the job has no passes and no
+    usable timeline layers (same contract as the layouts)."""
+    job_dir = str(job_dir)
+    plan = plan if plan is not None else layout_plan(job_dir)
+    by_name = {p["name"]: p for p in plan["passes"]}
+    tl = _job_timeline(job_dir)
+    rows, warnings = [], list(plan["warnings"])
+    if tl is not None:
+        used = set()
+        for index, layer in enumerate(tl.get("layers") or []):
+            if not isinstance(layer, dict):
+                continue
+            name = str(layer.get("name") or layer.get("id")
+                       or f"layer-{index + 1}")
+            kind = str(layer.get("kind") or "")
+            blend = str(layer.get("blend") or "normal")
+            notes = []
+            if blend not in BLEND_MODES:
+                notes.append(f"unknown blend {blend!r}; normal")
+                blend = "normal"
+            for table in (FUSION_BLEND_FALLBACKS,
+                          NUKE_BLEND_FALLBACKS):
+                if blend in table:
+                    notes.append(f"{blend}: {table[blend]}")
+            try:
+                opacity = max(0.0, min(
+                    100.0, float(layer.get("opacity", 100))))
+            except (TypeError, ValueError):
+                opacity = 100.0
+            overlay = layer.get("overlay") \
+                if isinstance(layer.get("overlay"), dict) else {}
+            media = layer.get("media")
+            pattern, first, last, color = None, None, None, None
+            if kind == "overlay" and str(
+                    overlay.get("source") or "solid") in (
+                    "solid", "gradient"):
+                color = _hex_rgb(overlay.get("color"))
+                if overlay.get("source") == "gradient":
+                    notes.append("gradient approximated as "
+                                 "solid colour")
+            else:
+                # Match the layer to a declared pass entry by
+                # pass name or media folder/file stem.
+                entry = by_name.get(str(layer.get("pass") or ""))
+                if entry is None and media:
+                    stem = os.path.splitext(
+                        os.path.basename(str(media).rstrip("/\\"))
+                    )[0]
+                    entry = by_name.get(stem) or by_name.get(
+                        str(media))
+                if entry is not None:
+                    pattern = entry["pattern"]
+                    first, last = entry["first"], entry["last"]
+                elif media:
+                    cand = media if os.path.isabs(str(media)) \
+                        else os.path.join(job_dir, str(media))
+                    root = os.path.realpath(job_dir)
+                    real = os.path.realpath(cand)
+                    if real != root and not real.startswith(
+                            root + os.sep):
+                        notes.append(
+                            f"media {media!r} escapes the job "
+                            "folder; passthrough")
+                    elif os.path.isfile(cand):
+                        pattern = _fwd(cand)
+                    else:
+                        notes.append(
+                            f"media {media!r} not in the job "
+                            "layout; passthrough")
+                else:
+                    notes.append(
+                        f"{kind or 'layer'} layer has no media; "
+                        "passthrough placeholder")
+            guide = bool(layer.get("guide"))
+            enabled = bool(layer.get("enabled", True))
+            base_node = "AMVFX_" + _slug(
+                layer.get("id") or name)
+            node, n = base_node, 2
+            while node in used:
+                node = f"{base_node}_{n}"
+                n += 1
+            used.add(node)
+            passthrough = guide or not enabled \
+                or (pattern is None and color is None)
+            rows.append({
+                "node": node, "name": name, "kind": kind,
+                "pattern": pattern, "first": first,
+                "last": last, "color": color, "blend": blend,
+                "opacity": opacity / 100.0, "guide": guide,
+                "enabled": enabled,
+                "passthrough": passthrough,
+                "start_frame": int(layer.get("start_frame")
+                                   or 0),
+                "in_frame": int(layer.get("in_frame") or 0),
+                "duration_frames": int(
+                    layer.get("duration_frames") or 0),
+                "notes": notes})
+            warnings.extend(f"{name}: {note}" for note in notes)
+        if not rows:
+            raise ValueError(
+                f"amvfx_timeline.json in {job_dir} has no "
+                "layers")
+        return {"rows": rows, "warnings": warnings,
+                "missing": plan["missing"], "timeline": True}
+    if not plan["passes"]:
+        _plan_or_raise(job_dir)  # raises with the missing detail
+    # Pass stack: guides (every pass but source/relit) first,
+    # then source base, relit merged over it. With neither hero
+    # present the first pass becomes the base so the viewer
+    # shows something real instead of black.
+    heroes = [n for n in ("source", "relit") if n in by_name]
+    ordered = [p for p in plan["passes"]
+               if p["name"] not in heroes]
+    ordered += [by_name[n] for n in heroes]
+    if not heroes and ordered:
+        heroes = [ordered[0]["name"]]
+    for entry in ordered:
+        guide = entry["name"] not in heroes
+        rows.append({
+            "node": f"AMVFX_{entry['name']}",
+            "name": entry["name"], "kind": entry["kind"],
+            "pattern": entry["pattern"],
+            "first": entry["first"], "last": entry["last"],
+            "color": None, "blend": "normal", "opacity": 1.0,
+            "guide": guide, "enabled": True,
+            "passthrough": guide,
+            "start_frame": 0, "in_frame": entry["first"] or 0,
+            "duration_frames": entry["frames"] or 0,
+            "notes": []})
+    return {"rows": rows, "warnings": warnings,
+            "missing": plan["missing"], "timeline": False}
+
+
+def _chain_rows(chain):
+    return [r for r in chain["rows"] if not r["passthrough"]]
+
+
 def fusion_setting(job_dir):
-    """Fusion .setting text: one Loader per pass, in a row."""
-    plan = _plan_or_raise(job_dir)
+    """Fusion .setting text: Loader per layer/pass + Merge chain.
+
+    Guides are passthrough Loaders (labelled in comments,
+    unwired); the chain merges bottom->top with ApplyMode +
+    Blend, ending in MediaOut (Resolve Fusion output) with the
+    chain end as ActiveTool for the viewer. WIP: not yet
+    pasted into a real Fusion/Resolve."""
+    chain = merge_chain_plan(job_dir)
     tools = []
-    for i, entry in enumerate(plan["passes"]):
+    for i, row in enumerate(chain["rows"]):
+        label = ("GUIDE passthrough: " if row["guide"]
+                 else "passthrough: " if row["passthrough"]
+                 else "")
+        if label:
+            tools.append(f"\t\t-- {label}{row['name']}")
+        if row["color"] is not None:
+            r, g, b = row["color"]
+            tools.append(
+                f"\t\t{row['node']} = Background {{\n"
+                f"\t\t\tInputs = {{\n"
+                f"\t\t\t\tTopLeftRed = Input {{ Value = {r:g} }},\n"
+                f"\t\t\t\tTopLeftGreen = Input {{ Value = {g:g} }},\n"
+                f"\t\t\t\tTopLeftBlue = Input {{ Value = {b:g} }},\n"
+                f"\t\t\t\tTopLeftAlpha = Input {{ Value = 1 }},\n"
+                f"\t\t\t}},\n"
+                f"\t\t\tViewInfo = OperatorInfo {{ Pos = "
+                f"{{ {i * 220}, 0 }} }},\n"
+                f"\t\t}},")
+        elif row["pattern"]:
+            extra = ""
+            if chain["timeline"] and row["duration_frames"]:
+                extra = (
+                    f"\t\t\t\tGlobalIn = Input {{ Value = "
+                    f"{row['start_frame']} }},\n"
+                    f"\t\t\t\tGlobalOut = Input {{ Value = "
+                    f"{row['start_frame'] + row['duration_frames'] - 1} }},\n"
+                    f"\t\t\t\tTrimIn = Input {{ Value = "
+                    f"{row['in_frame']} }},\n"
+                    f"\t\t\t\tTrimOut = Input {{ Value = "
+                    f"{row['in_frame'] + row['duration_frames'] - 1} }},\n")
+            tools.append(
+                f"\t\t{row['node']} = Loader {{\n"
+                f"\t\t\tInputs = {{\n"
+                f"\t\t\t\tClip = Input {{ Value = "
+                f"{_lua_str(row['pattern'])} }},\n"
+                f"{extra}"
+                f"\t\t\t}},\n"
+                f"\t\t\tViewInfo = OperatorInfo {{ Pos = "
+                f"{{ {i * 220}, 0 }} }},\n"
+                f"\t\t}},")
+        else:
+            tools.append(
+                f"\t\t-- {row['name']}: no media node "
+                f"({'; '.join(row['notes']) or 'placeholder'})")
+    current = None
+    merge_index = 0
+    for row in _chain_rows(chain):
+        if current is None:
+            current = row["node"]
+            continue
+        merge_index += 1
+        merge_node = f"AMVFX_Merge_{merge_index:02d}"
+        alpha_gain = ""
+        if row["blend"] in FUSION_BLEND_FALLBACKS:
+            alpha_gain = ("\t\t\t\tAlphaGain = Input "
+                          "{ Value = 0 },\n")
         tools.append(
-            f"\t\tAMVFX_{entry['name']} = Loader {{\n"
+            f"\t\t{merge_node} = Merge {{\n"
             f"\t\t\tInputs = {{\n"
-            f"\t\t\t\tClip = Input {{ Value = "
-            f"{_lua_str(entry['pattern'])} }},\n"
+            f"\t\t\t\tBackground = Input {{ SourceOp = "
+            f"{_lua_str(current)}, Source = \"Output\" }},\n"
+            f"\t\t\t\tForeground = Input {{ SourceOp = "
+            f"{_lua_str(row['node'])}, Source = \"Output\" }},\n"
+            f"\t\t\t\tApplyMode = Input {{ Value = FuID "
+            f"{{ {_lua_str(FUSION_APPLY_MODE_MAP[row['blend']])} }} }},\n"
+            f"{alpha_gain}"
+            f"\t\t\t\tBlend = Input {{ Value = "
+            f"{row['opacity']:g} }},\n"
             f"\t\t\t}},\n"
-            f"\t\t\tViewInfo = OperatorInfo {{ Pos = {{ {i * 220}, 0 }} }},\n"
+            f"\t\t\tViewInfo = OperatorInfo {{ Pos = "
+            f"{{ {merge_index * 220}, 220 }} }},\n"
+            f"\t\t}},")
+        current = merge_node
+    if current is not None:
+        tools.append(
+            f"\t\tAMVFX_MediaOut = MediaOut {{\n"
+            f"\t\t\tInputs = {{\n"
+            f"\t\t\t\tInput = Input {{ SourceOp = "
+            f"{_lua_str(current)}, Source = \"Output\" }},\n"
+            f"\t\t\t}},\n"
+            f"\t\t\tViewInfo = OperatorInfo {{ Pos = "
+            f"{{ {(merge_index + 1) * 220}, 220 }} }},\n"
             f"\t\t}},")
     body = "\n".join(tools)
+    active = current or chain["rows"][0]["node"]
     return ("{\n"
             "\tTools = ordered() {\n"
             f"{body}\n"
             "\t},\n"
-            f"\tActiveTool = \"AMVFX_{plan['passes'][0]['name']}\",\n"
+            f"\tActiveTool = {_lua_str(active)},\n"
             "}\n")
 
 
 def nuke_script(job_dir):
-    """Nuke .nk fragment: one labelled Read node per pass."""
-    plan = _plan_or_raise(job_dir)
+    """Nuke .nk fragment: Read per layer/pass + Merge2 chain.
+
+    Guides are passthrough Reads labelled GUIDE (unwired); the
+    chain merges bottom->top (Merge2 input 0 = background/base,
+    input 1 = foreground/top, operation + mix from blend/
+    opacity), ending in Viewer + Write. WIP: not yet pasted
+    into a real Nuke."""
+    chain = merge_chain_plan(job_dir)
     blocks = []
-    for i, entry in enumerate(plan["passes"]):
-        lines = ["Read {",
-                 f" file {_lua_str(entry['pattern'])}"]
-        if entry["first"] is not None:
-            lines.append(f" first {entry['first']}")
-            lines.append(f" last {entry['last']}")
-        label = _PASS_LABEL.get(entry["name"], entry["name"].upper())
-        if entry["frames"]:
-            label += f" ({entry['frames']}f)"
-        lines += [f" name AMVFX_{entry['name']}",
-                  f" label {_lua_str(label)}",
-                  f" xpos {i * 220}",
-                  " ypos 0",
-                  "}"]
-        blocks.append("\n".join(lines))
+    for i, row in enumerate(chain["rows"]):
+        label = _PASS_LABEL.get(row["name"],
+                                row["name"].capitalize())
+        if row["guide"]:
+            label = f"GUIDE: {label} (passthrough)"
+        elif row["passthrough"]:
+            label = f"{label} (passthrough)"
+        if row["color"] is not None:
+            r, g, b = row["color"]
+            blocks.append("\n".join([
+                "Constant {",
+                f" color {{{r:g} {g:g} {b:g} 1}}",
+                f" name {row['node']}",
+                f" label {_lua_str(label)}",
+                f" xpos {i * 220}",
+                " ypos 0",
+                "}"]))
+        elif row["pattern"]:
+            lines = ["Read {",
+                     f" file {_lua_str(row['pattern'])}"]
+            if row["first"] is not None:
+                lines.append(f" first {row['first']}")
+                lines.append(f" last {row['last']}")
+            lines += [f" name {row['node']}",
+                      f" label {_lua_str(label)}",
+                      f" xpos {i * 220}",
+                      " ypos 0",
+                      "}"]
+            blocks.append("\n".join(lines))
+        else:
+            blocks.append(
+                f"# {row['name']}: no media node "
+                f"({'; '.join(row['notes']) or 'placeholder'})")
+    current = None
+    merge_index = 0
+    for row in _chain_rows(chain):
+        if current is None:
+            current = row["node"]
+            continue
+        merge_index += 1
+        merge_node = f"AMVFX_Merge_{merge_index:02d}"
+        blocks.append("\n".join([
+            "Merge2 {",
+            f" inputs {{0 {current} 1 {row['node']}}}",
+            f" operation {NUKE_OPERATION_MAP[row['blend']]}",
+            f" mix {row['opacity']:g}",
+            f" name {merge_node}",
+            f" label {_lua_str(row['name'] + ' (' + row['blend'] + ')')}",
+            f" xpos {merge_index * 220}",
+            " ypos 220",
+            "}"]))
+        current = merge_node
+    if current is not None:
+        blocks.append("\n".join([
+            "Viewer {",
+            f" inputs {{0 {current}}}",
+            " name AMVFX_Viewer",
+            f" xpos {(merge_index + 1) * 220}",
+            " ypos 220",
+            "}"]))
+        write_path = _fwd(os.path.join(
+            str(job_dir), "AMVFX_layout_render.%04d.exr"))
+        blocks.append("\n".join([
+            "Write {",
+            f" inputs {{0 {current}}}",
+            f" file {_lua_str(write_path)}",
+            " name AMVFX_Write",
+            f" xpos {(merge_index + 2) * 220}",
+            " ypos 220",
+            "}"]))
     return "\n".join(blocks) + "\n"
 
 
@@ -316,3 +690,100 @@ def write_layouts(job_dir, out_dir=None):
     with open(nuke, "w") as f:
         f.write(nuke_script(job_dir))
     return fusion, nuke
+
+
+def layouts_report(job_dir, out_dir=None):
+    """write_layouts + a JSON-able report for CLI/desktop."""
+    chain = merge_chain_plan(job_dir)
+    fusion, nuke = write_layouts(job_dir, out_dir)
+    return {
+        "job_dir": str(job_dir),
+        "fusion": fusion, "nuke": nuke,
+        "paths": [fusion, nuke],
+        "timeline": chain["timeline"],
+        "chain": [r["name"] for r in _chain_rows(chain)],
+        "guides": [r["name"] for r in chain["rows"]
+                   if r["passthrough"]],
+        "missing": chain["missing"],
+        "warnings": chain["warnings"],
+        "wip": True,
+    }
+
+
+TRANSFER_HOSTS = ("blender", "resolve", "fusion", "nuke")
+
+
+def transfer_file(job_dir, host, timeline=None):
+    """File-route transfer for Blender/Resolve/Fusion/Nuke (WIP).
+
+    Writes the timeline JSON into the job folder (the given
+    timeline, else the job's existing amvfx_timeline.json, else
+    a fresh engine build) plus Fusion/Nuke layouts for those
+    hosts, and returns {host, sent: False, wip, timeline_path,
+    paths, instructions, warnings}. sent is always False: this
+    is a file hand-off with instructions, never a claim the
+    host received anything."""
+    host = str(host or "").strip().lower()
+    if host not in TRANSFER_HOSTS:
+        raise ValueError(
+            f"unknown transfer host {host!r}; choose from "
+            f"{', '.join(TRANSFER_HOSTS)}")
+    job_dir = str(job_dir or "")
+    if not job_dir or not os.path.isdir(job_dir):
+        raise ValueError(f"job folder not found: {job_dir!r}")
+    warnings = []
+    tl = timeline if isinstance(timeline, dict) else None
+    if tl is None:
+        tl = _job_timeline(job_dir)
+    if tl is None:
+        from . import timeline as timeline_mod
+        tl = timeline_mod.build_timeline(job_dir)
+    else:
+        tl = dict(tl)
+        tl["job_dir"] = os.path.abspath(job_dir)
+    timeline_path = os.path.join(job_dir, "amvfx_timeline.json")
+    tmp_path = timeline_path + ".tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(tl, f, indent=2)
+    os.replace(tmp_path, timeline_path)
+    paths = [timeline_path]
+    if host == "blender":
+        instructions = (
+            "In Blender, enable the AMVFX Blender Export "
+            "add-on, set the job folder (or Timeline JSON path "
+            f"to {timeline_path}), then use Timeline Stacks "
+            "(WIP): Build VSE Stack or Build Compositor Stack. "
+            "A saved Library entry can be built from the same "
+            "panel. WIP: not yet verified in a real Blender.")
+    elif host == "resolve":
+        instructions = (
+            "In DaVinci Resolve, run AMVFX_Resolve.py from "
+            "Workspace > Scripts with --timeline-json "
+            f"{timeline_path} (add --fusion for the Fusion "
+            "comp), or --library <id> for a saved timeline. "
+            "External scripting needs Resolve Studio with "
+            "external scripting set to Local. WIP: not yet "
+            "verified in a real Resolve.")
+    else:
+        report = layouts_report(job_dir)
+        paths += report["paths"]
+        warnings += report["warnings"]
+        if host == "fusion":
+            instructions = (
+                f"Paste {report['fusion']} into a Fusion comp "
+                "(or drag the .setting in): Loaders per layer, "
+                "Merge chain in track order, guides "
+                "passthrough, MediaOut at the end. WIP: not "
+                "yet verified in a real Fusion/Resolve.")
+        else:
+            instructions = (
+                f"Paste {report['nuke']} into the Nuke node "
+                "graph: Reads per layer, Merge2 chain in "
+                "track order, guides passthrough, Viewer + "
+                "Write at the end. WIP: not yet verified in "
+                "a real Nuke.")
+    return {"host": host, "sent": False, "wip": True,
+            "job_dir": job_dir,
+            "timeline_path": timeline_path, "paths": paths,
+            "instructions": instructions,
+            "warnings": warnings}

@@ -101,15 +101,37 @@ AMVFX_Blender_Export.zip (legacy add-on layout). Then look for the
 import json
 import os
 
-import bpy
-from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
-                       IntProperty, PointerProperty, StringProperty)
-from bpy.types import Operator, Panel, PropertyGroup
+try:
+    import bpy
+    from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
+                           IntProperty, PointerProperty,
+                           StringProperty)
+    from bpy.types import Operator, Panel, PropertyGroup
+except ImportError:  # outside Blender: pure plan helpers only
+    bpy = None
+
+    def _no_bpy_prop(*args, **kwargs):
+        return None
+
+    BoolProperty = EnumProperty = FloatProperty = _no_bpy_prop
+    IntProperty = PointerProperty = StringProperty = _no_bpy_prop
+
+    class Operator:
+        pass
+
+    class Panel:
+        pass
+
+    class PropertyGroup:
+        pass
+
+_persistent = bpy.app.handlers.persistent if bpy is not None \
+    else (lambda fn: fn)
 
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 248, 0),
+    "version": (0, 258, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -1309,7 +1331,7 @@ def _keyframe_master_dimmer(context, keys, easing):
                 kp.interpolation = interp
 
 
-@bpy.app.handlers.persistent
+@_persistent
 def _on_frame_change_apply_dimmer(scene, depsgraph=None):
     """Re-apply the master dimmer on every frame change.
 
@@ -1339,6 +1361,18 @@ class AMVFXProps(PropertyGroup):
         description="Folder produced by an AMVFX run (contains manifest.json "
                     "plus pass sequences or per-pass movies)",
         subtype="DIR_PATH")
+    timeline_json_path: StringProperty(
+        name="Timeline JSON (WIP)",
+        description="amvfx-timeline JSON to build a VSE or "
+                    "compositor stack from (WIP). Empty uses the "
+                    "job folder's amvfx_timeline.json, else the "
+                    "library entry below",
+        subtype="FILE_PATH")
+    library_entry: StringProperty(
+        name="Library Entry (WIP)",
+        description="Saved timeline id or path from "
+                    "~/.amvfx/timelines to build from when no "
+                    "Timeline JSON path is set (WIP)")
     # Attribute name kept as prefer_mp4 so saved .blend files keep
     # their setting; it now means any per-pass movie container.
     prefer_mp4: BoolProperty(
@@ -6078,8 +6112,874 @@ class AMVFX_PT_panel(Panel):
         col.prop(props, "subdiv_levels")
         layout.prop(props, "normal_strength")
         layout.operator("amvfx.add_exr_compositor", icon="NODE_COMPOSITING")
+        tl_box = layout.box()
+        tl_box.label(text="Timeline Stacks (WIP)", icon="SEQUENCE")
+        tl_box.label(text="WIP: not yet verified in real Blender.")
+        tl_box.prop(props, "timeline_json_path")
+        tl_box.prop(props, "library_entry")
+        tl_box.operator("amvfx.build_vse_stack", icon="SEQUENCE")
+        tl_box.operator("amvfx.build_compositor_stack",
+                        icon="NODE_COMPOSITING")
+        tl_box.label(text="Sequencer overrides compositor "
+                          "rendering in its scene.")
+        tl_box.operator("amvfx.list_timeline_library",
+                        icon="FILE_FOLDER")
+        try:
+            entries = timeline_library_entries()[:12]
+        except Exception:
+            entries = []
+        for entry in entries:
+            if entry["error"]:
+                tl_box.label(text=f"{entry['id']}: corrupt "
+                                  "(see List report)")
+                continue
+            row = tl_box.row(align=True)
+            row.label(text=f"{entry['name']} "
+                           f"({entry['layer_count']} layers)")
+            op = row.operator("amvfx.build_vse_stack",
+                              text="VSE")
+            op.entry_path = entry["path"]
+            op = row.operator("amvfx.build_compositor_stack",
+                              text="Comp")
+            op.entry_path = entry["path"]
         layout.label(text="Tip: the same Z-Depth controls also live on")
         layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
+
+
+# --------------------------------------------------------------------------
+# Timeline parity (v0.255.0, WIP): amvfx-timeline -> VSE / Compositor
+# --------------------------------------------------------------------------
+# The plan functions below are pure (no bpy): they map an
+# amvfx-timeline document (schema 1, layers bottom->top, 0-based
+# frames, opacity 0..100, 15 blend modes) onto Blender's terms so
+# the mapping can be unit-tested outside Blender. Blender scene
+# frames are 1-based, so timeline frame f is scene frame f + 1
+# everywhere below. The bpy builders then execute a plan; they have
+# not yet run inside a real Blender (WIP labels in the panel).
+
+TIMELINE_BLEND_MODES = ("normal", "multiply", "screen", "overlay",
+                        "add", "subtract", "divide", "soft_light",
+                        "hard_light", "color_dodge", "color_burn",
+                        "linear_dodge", "darken", "lighten",
+                        "difference")
+# VSE Strip.blend_type. divide has no VSE equivalent (named
+# fallback to ALPHA_OVER); linear_dodge IS add in VSE terms
+# (named approximation). Every other mode maps 1:1.
+VSE_BLEND_MAP = {
+    "normal": "ALPHA_OVER", "multiply": "MULTIPLY",
+    "screen": "SCREEN", "overlay": "OVERLAY", "add": "ADD",
+    "subtract": "SUBTRACT", "divide": "ALPHA_OVER",
+    "soft_light": "SOFT_LIGHT", "hard_light": "HARD_LIGHT",
+    "color_dodge": "DODGE", "color_burn": "BURN",
+    "linear_dodge": "ADD", "darken": "DARKEN",
+    "lighten": "LIGHTEN", "difference": "DIFFERENCE",
+}
+VSE_BLEND_FALLBACKS = {
+    "divide": "no Divide blend in the VSE; ALPHA_OVER used",
+    "linear_dodge": "Linear Dodge approximated as ADD in the VSE",
+}
+# Compositor Mix node blend_type; normal uses an AlphaOver node
+# (None here). hard_light has no compositor Mix equivalent (named
+# fallback to LINEAR_LIGHT); linear_dodge is ADD (named).
+COMPOSITOR_BLEND_MAP = {
+    "normal": None, "multiply": "MULTIPLY", "screen": "SCREEN",
+    "overlay": "OVERLAY", "add": "ADD", "subtract": "SUBTRACT",
+    "divide": "DIVIDE", "soft_light": "SOFT_LIGHT",
+    "hard_light": "LINEAR_LIGHT", "color_dodge": "DODGE",
+    "color_burn": "BURN", "linear_dodge": "ADD",
+    "darken": "DARKEN", "lighten": "LIGHTEN",
+    "difference": "DIFFERENCE",
+}
+COMPOSITOR_BLEND_FALLBACKS = {
+    "hard_light": "no Hard Light in the compositor Mix node; "
+                  "LINEAR_LIGHT used",
+    "linear_dodge": "Linear Dodge approximated as ADD in the "
+                    "compositor",
+}
+_TIMELINE_MOVIE_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi",
+                        ".m4v")
+_TIMELINE_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff",
+                        ".exr", ".bmp", ".webp")
+
+
+def _tl_int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _tl_slug(text, fallback="timeline"):
+    slug = "".join(c if c.isalnum() or c in "_-" else "_"
+                   for c in str(text or "").strip()).strip("_-")
+    return slug or fallback
+
+
+def _tl_hex_rgb(value):
+    s = str(value or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return (1.0, 1.0, 1.0)
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0
+                     for i in (0, 2, 4))
+    except ValueError:
+        return (1.0, 1.0, 1.0)
+
+
+def timeline_library_dir(env=None):
+    """~/.amvfx/timelines (AMVFX_USER_DIR respected)."""
+    env = os.environ if env is None else env
+    base = env.get("AMVFX_USER_DIR") or os.path.join(
+        os.path.expanduser("~"), ".amvfx")
+    return os.path.join(base, "timelines")
+
+
+def load_timeline_document(path):
+    """amvfx-timeline dict from a file (library entries unwrapped).
+
+    Raises ValueError naming the file on anything unreadable or
+    not a timeline -- a corrupt library entry must never build a
+    silent empty stack."""
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read())
+    except Exception as exc:
+        raise ValueError(f"{path} is unreadable/corrupt: {exc}") \
+            from None
+    if isinstance(data, dict) and isinstance(
+            data.get("timeline"), dict) and \
+            data.get("kind") != "amvfx-timeline":
+        data = data["timeline"]
+    if not isinstance(data, dict) or \
+            data.get("kind") != "amvfx-timeline":
+        raise ValueError(
+            f"{path} is not an amvfx-timeline document "
+            f"(kind={data.get('kind')!r})" if isinstance(data, dict)
+            else f"{path} is not an amvfx-timeline document")
+    return data
+
+
+def timeline_library_entries(folder=None):
+    """[{id, name, path, job_dir, frames, fps, layer_count}] for
+    ~/.amvfx/timelines; corrupt entries carry an 'error' instead
+    of vanishing. Pure filesystem read, newest name order kept
+    stable (sorted by file name)."""
+    folder = folder or timeline_library_dir()
+    entries = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return entries
+    for name in names:
+        if not name.lower().endswith(".json"):
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        entry = {"id": os.path.splitext(name)[0], "name": name,
+                 "path": path, "job_dir": None, "frames": None,
+                 "fps": None, "layer_count": 0, "error": None}
+        try:
+            tl = load_timeline_document(path)
+        except ValueError as exc:
+            entry["error"] = str(exc)
+            entries.append(entry)
+            continue
+        entry.update({
+            "name": str(tl.get("name") or entry["id"]),
+            "job_dir": tl.get("job_dir"),
+            "frames": tl.get("frames"), "fps": tl.get("fps"),
+            "layer_count": len(tl.get("layers") or [])})
+        entries.append(entry)
+    return entries
+
+
+def find_timeline_path(job_dir="", explicit=""):
+    """Timeline JSON to build from, or '' when none is found.
+
+    explicit may be a timeline/library-entry file, a folder
+    holding amvfx_timeline.json, or a bare library entry id
+    (looked up in ~/.amvfx/timelines). Without explicit, the job
+    folder's amvfx_timeline.json is the route."""
+    explicit = str(explicit or "").strip()
+    if explicit:
+        if os.path.isdir(explicit):
+            cand = os.path.join(explicit, "amvfx_timeline.json")
+            return cand if os.path.isfile(cand) else ""
+        if os.path.isfile(explicit):
+            return explicit
+        if "/" not in explicit and "\\" not in explicit:
+            cand = os.path.join(timeline_library_dir(),
+                                explicit if explicit.lower()
+                                .endswith(".json")
+                                else explicit + ".json")
+            return cand if os.path.isfile(cand) else ""
+        return ""
+    if job_dir:
+        cand = os.path.join(str(job_dir), "amvfx_timeline.json")
+        return cand if os.path.isfile(cand) else ""
+    return ""
+
+
+def _timeline_media(job_dir, layer):
+    """Resolve one layer's media against the job folder (pure).
+
+    Returns {media, path, media_kind, files, exists, color,
+    notes}. media_kind: movie|sequence|image|color|adjustment.
+    Media escaping the job folder is refused by name (exists
+    False) -- a timeline must not pull arbitrary files in."""
+    notes = []
+    kind = str(layer.get("kind") or "")
+    overlay = layer.get("overlay") \
+        if isinstance(layer.get("overlay"), dict) else {}
+    media = layer.get("media")
+    if kind == "overlay":
+        source = str(overlay.get("source") or "solid")
+        if source in ("solid", "gradient"):
+            if source == "gradient":
+                notes.append(
+                    "gradient overlay approximated as a solid "
+                    "colour (gradient stops not translated)")
+            return {"media": media, "path": None,
+                    "media_kind": "color", "files": [],
+                    "exists": True,
+                    "color": _tl_hex_rgb(overlay.get("color")),
+                    "notes": notes}
+        media = media or overlay.get("path")
+    if not media:
+        if kind in ("effect", "adjustment", "light", "relight"):
+            if kind == "relight":
+                notes.append(
+                    "relight layer has no rendered media; built "
+                    "as a record-only adjustment (render the "
+                    "timeline in AMVFX for the relit frames)")
+            elif kind == "light":
+                notes.append(
+                    "light layer built as a muted adjustment "
+                    "placeholder (rig lights are not translated)")
+            return {"media": None, "path": None,
+                    "media_kind": "adjustment", "files": [],
+                    "exists": True, "color": None, "notes": notes}
+        notes.append(f"{kind or 'layer'} layer has no media; "
+                     "built as an adjustment placeholder")
+        return {"media": None, "path": None,
+                "media_kind": "adjustment", "files": [],
+                "exists": True, "color": None, "notes": notes}
+    media = str(media)
+    root = os.path.realpath(str(job_dir)) if job_dir else ""
+    path = media if os.path.isabs(media) else os.path.join(
+        str(job_dir or ""), media)
+    if root:
+        real = os.path.realpath(path)
+        if real != root and not real.startswith(root + os.sep):
+            notes.append(
+                f"media {media!r} escapes the job folder; "
+                "skipped")
+            return {"media": media, "path": path,
+                    "media_kind": "missing", "files": [],
+                    "exists": False, "color": None,
+                    "notes": notes}
+    if os.path.isdir(path):
+        try:
+            files = [os.path.join(path, f) for f in sorted(
+                os.listdir(path), key=_natural_key)
+                if f.lower().endswith(_TIMELINE_IMAGE_EXTS)]
+        except OSError:
+            files = []
+        if not files:
+            notes.append(
+                f"media folder {media!r} holds no image frames; "
+                "skipped")
+            return {"media": media, "path": path,
+                    "media_kind": "missing", "files": [],
+                    "exists": False, "color": None,
+                    "notes": notes}
+        return {"media": media, "path": files[0],
+                "media_kind": "sequence", "files": files,
+                "exists": True, "color": None, "notes": notes}
+    ext = os.path.splitext(path)[1].lower()
+    if os.path.isfile(path):
+        media_kind = "movie" if ext in _TIMELINE_MOVIE_EXTS \
+            else "image"
+        return {"media": media, "path": path,
+                "media_kind": media_kind, "files": [path],
+                "exists": True, "color": None, "notes": notes}
+    notes.append(f"media {media!r} not found in the job folder; "
+                 "skipped")
+    return {"media": media, "path": path, "media_kind": "missing",
+            "files": [], "exists": False, "color": None,
+            "notes": notes}
+
+
+def _timeline_plan_layers(tl, blend_map, fallbacks, blend_key):
+    """Shared per-layer plan rows for VSE + compositor (pure)."""
+    if not isinstance(tl, dict) or \
+            tl.get("kind") != "amvfx-timeline":
+        raise ValueError("not an amvfx-timeline document")
+    job_dir = str(tl.get("job_dir") or "")
+    rows, warnings = [], []
+    for index, layer in enumerate(tl.get("layers") or []):
+        if not isinstance(layer, dict):
+            warnings.append(f"layer {index + 1} is not an object; "
+                            "skipped")
+            continue
+        name = str(layer.get("name") or layer.get("id")
+                   or f"layer-{index + 1}")
+        blend = str(layer.get("blend") or "normal")
+        notes = []
+        if blend not in blend_map:
+            notes.append(f"unknown blend mode {blend!r}; "
+                         "normal used")
+            blend = "normal"
+        elif blend in fallbacks:
+            notes.append(f"{blend}: {fallbacks[blend]}")
+        try:
+            opacity_pct = float(layer.get("opacity", 100))
+        except (TypeError, ValueError):
+            opacity_pct = 100.0
+        opacity_pct = max(0.0, min(100.0, opacity_pct))
+        if layer.get("keyframes"):
+            notes.append(
+                "opacity keyframes not translated (WIP); static "
+                "opacity used")
+        if layer.get("effects"):
+            notes.append(
+                "layer effects not translated (WIP): "
+                + ", ".join(str(e.get("type"))
+                            for e in layer["effects"]
+                            if isinstance(e, dict)))
+        start = max(0, _tl_int(layer.get("start_frame"), 0))
+        duration = max(1, _tl_int(layer.get("duration_frames"), 1))
+        guide = bool(layer.get("guide"))
+        enabled = bool(layer.get("enabled", True))
+        media = _timeline_media(job_dir, layer)
+        notes.extend(media["notes"])
+        row = {
+            "index": index,
+            "id": str(layer.get("id") or f"layer-{index + 1}"),
+            "name": name,
+            "kind": str(layer.get("kind") or ""),
+            "channel": index + 1,  # bottom layer = channel 1
+            "start_frame": start,
+            "blender_start": start + 1,  # scene frames are 1-based
+            "in_frame": max(0, _tl_int(layer.get("in_frame"), 0)),
+            "duration_frames": duration,
+            "blender_end": start + duration + 1,  # exclusive
+            "blend": blend,
+            blend_key: blend_map[blend],
+            "opacity": opacity_pct / 100.0,
+            "opacity_percent": opacity_pct,
+            "guide": guide,
+            "enabled": enabled,
+            "mute": guide or not enabled,
+            "media": media["media"],
+            "path": media["path"],
+            "media_kind": media["media_kind"],
+            "files": media["files"],
+            "exists": media["exists"],
+            "color": media["color"],
+            "notes": notes,
+        }
+        rows.append(row)
+        warnings.extend(f"{name}: {n}" for n in notes)
+    return rows, warnings
+
+
+def _timeline_scene_fields(tl):
+    frames = max(1, _tl_int(tl.get("frames"), 1))
+    try:
+        fps = float(tl.get("fps") or 0) or None
+    except (TypeError, ValueError):
+        fps = None
+    return {
+        "name": str(tl.get("name") or "timeline"),
+        "job_dir": str(tl.get("job_dir") or ""),
+        "fps": fps,
+        "frames": frames,
+        "width": _tl_int(tl.get("width"), 0),
+        "height": _tl_int(tl.get("height"), 0),
+        "frame_start": 1,
+        "frame_end": frames,
+        "scene_cuts": [c for c in (tl.get("scene_cuts") or [])
+                       if isinstance(c, int)],
+    }
+
+
+def timeline_to_vse_plan(tl):
+    """Pure plan: amvfx-timeline -> VSE strips (bottom->top).
+
+    One channel per layer (channel 1 = bottom), blend_type +
+    blend_alpha from blend/opacity, guides/disabled muted,
+    adjustment strips for effect/adjustment/light/relight
+    layers, colour strips for solid/gradient overlays."""
+    rows, warnings = _timeline_plan_layers(
+        tl, VSE_BLEND_MAP, VSE_BLEND_FALLBACKS, "vse_blend")
+    plan = _timeline_scene_fields(tl)
+    plan.update({
+        "scene_name": f"AMVFX_{_tl_slug(plan['name'])}_VSE",
+        "strips": rows,
+        "warnings": warnings + [
+            "the Video Sequencer overrides the Compositor for "
+            "rendering in this scene (Blender renders the "
+            "sequencer when strips exist); build the compositor "
+            "stack in its own scene if you need node output"],
+    })
+    return plan
+
+
+def timeline_to_compositor_plan(tl):
+    """Pure plan: amvfx-timeline -> compositor node chain.
+
+    Image/movie/colour/adjustment source per layer in track
+    order (bottom first); each enabled non-guide layer above the
+    first merges over the accumulated chain (AlphaOver for
+    normal, Mix node otherwise, Fac = opacity). Guides and
+    disabled layers are created muted/labelled and pass through
+    (not wired into the chain)."""
+    rows, warnings = _timeline_plan_layers(
+        tl, COMPOSITOR_BLEND_MAP, COMPOSITOR_BLEND_FALLBACKS,
+        "compositor_blend")
+    for row in rows:
+        row["node_name"] = f"AMVFX_TL_{row['index'] + 1:02d}_" \
+                           f"{_tl_slug(row['name'])}"
+        row["label"] = ("GUIDE (muted): " if row["guide"]
+                        else "") + row["name"]
+        row["passthrough"] = row["mute"] or not row["exists"]
+        row["frame_start"] = row["blender_start"]
+        row["frame_duration"] = row["duration_frames"]
+        # ImageUser offset so blender_start shows in_frame:
+        # scene frame f shows media index f-1+offset (sequence
+        # files are frame_0000-based), hence offset below.
+        row["frame_offset"] = row["in_frame"] - row["start_frame"]
+    chain = [r for r in rows if not r["passthrough"]]
+    merges = []
+    for pos, row in enumerate(chain):
+        if pos == 0:
+            merges.append({"layer": row["id"], "merge": "base",
+                           "blend": row["blend"],
+                           "fac": row["opacity"]})
+        else:
+            merges.append({
+                "layer": row["id"],
+                "merge": "alpha_over"
+                if row["compositor_blend"] is None else "mix",
+                "blend_type": row["compositor_blend"],
+                "blend": row["blend"], "fac": row["opacity"]})
+    plan = _timeline_scene_fields(tl)
+    plan.update({
+        "scene_name": f"AMVFX_{_tl_slug(plan['name'])}_Comp",
+        "nodes": rows,
+        "chain": [r["id"] for r in chain],
+        "merges": merges,
+        "viewer": "AMVFX_TL_Viewer",
+        "output": "AMVFX_TL_Output",
+        "warnings": warnings,
+    })
+    return plan
+
+
+def _unique_scene_name(base):
+    if bpy.data.scenes.get(base) is None:
+        return base
+    n = 2
+    while bpy.data.scenes.get(f"{base}_{n}") is not None:
+        n += 1
+    return f"{base}_{n}"
+
+
+def _apply_timeline_scene(scene, plan):
+    if plan.get("fps"):
+        fps_int, fps_base = _scene_fps_pair(plan["fps"])
+        try:
+            scene.render.fps = fps_int
+            scene.render.fps_base = fps_base
+        except Exception:
+            pass
+    if plan.get("width") and plan.get("height"):
+        try:
+            scene.render.resolution_x = plan["width"]
+            scene.render.resolution_y = plan["height"]
+            scene.render.resolution_percentage = 100
+        except Exception:
+            pass
+    for attr, value in (("frame_start", plan["frame_start"]),
+                        ("frame_end", plan["frame_end"]),
+                        ("frame_current", plan["frame_start"])):
+        try:
+            setattr(scene, attr, value)
+        except Exception:
+            pass
+
+
+def _resolve_timeline_for_build(context, entry_path=""):
+    """(timeline_dict, path) or raise ValueError with the reason."""
+    props = context.scene.amvfx
+    job = bpy.path.abspath(props.job_dir) if props.job_dir else ""
+    explicit = entry_path or getattr(props, "timeline_json_path",
+                                     "") or getattr(
+        props, "library_entry", "")
+    explicit = bpy.path.abspath(explicit) \
+        if explicit and ("/" in explicit or "\\" in explicit) \
+        else explicit
+    path = find_timeline_path(job, explicit)
+    if not path:
+        raise ValueError(
+            "No timeline JSON found: pick a job folder holding "
+            "amvfx_timeline.json, set the Timeline JSON path, or "
+            "pick a library entry below (~/.amvfx/timelines).")
+    return load_timeline_document(path), path
+
+
+def build_vse_stack(context, entry_path=""):
+    """Build the timeline as a VSE stack in a NEW scene (WIP).
+
+    Never clobbers: an existing AMVFX_<name>_VSE scene gets a
+    _2/_3 sibling. Returns (scene, message) / (None, message)."""
+    try:
+        tl, _path = _resolve_timeline_for_build(context, entry_path)
+        plan = timeline_to_vse_plan(tl)
+    except ValueError as exc:
+        return None, str(exc)
+    scene = bpy.data.scenes.new(_unique_scene_name(
+        plan["scene_name"]))
+    _apply_timeline_scene(scene, plan)
+    if not scene.sequence_editor:
+        scene.sequence_editor_create()
+    sequences = scene.sequence_editor.sequences
+    built, skipped = [], []
+    for row in plan["strips"]:
+        if not row["exists"]:
+            skipped.append(row["name"])
+            continue
+        strip = None
+        try:
+            if row["media_kind"] == "movie":
+                strip = sequences.new_movie(
+                    row["name"], row["path"], row["channel"],
+                    row["blender_start"])
+            elif row["media_kind"] in ("sequence", "image"):
+                strip = sequences.new_image(
+                    row["name"], row["path"], row["channel"],
+                    row["blender_start"])
+                if row["media_kind"] == "sequence" \
+                        and len(row["files"]) > 1:
+                    _extend_image_strip(strip, row)
+            elif row["media_kind"] == "color":
+                strip = sequences.new_effect(
+                    row["name"], "COLOR", row["channel"],
+                    row["blender_start"],
+                    frame_end=row["blender_end"])
+                try:
+                    strip.color = row["color"]
+                except Exception:
+                    pass
+            else:  # adjustment placeholder
+                strip = sequences.new_effect(
+                    row["name"], "ADJUSTMENT", row["channel"],
+                    row["blender_start"],
+                    frame_end=row["blender_end"])
+        except Exception as exc:
+            skipped.append(f"{row['name']} ({exc})")
+            continue
+        if strip is None:
+            skipped.append(row["name"])
+            continue
+        # Trim: in_frame is the media offset, duration the
+        # visible length -- splits/duplicates survive as trimmed
+        # strips on their own channels.
+        for attr, value in (
+                ("frame_offset_start", row["in_frame"]),
+                ("frame_final_duration", row["duration_frames"]),
+                ("blend_type", row["vse_blend"]),
+                ("blend_alpha", row["opacity"]),
+                ("mute", row["mute"])):
+            try:
+                setattr(strip, attr, value)
+            except Exception:
+                pass
+        built.append(row["name"])
+    try:
+        context.window.scene = scene
+    except Exception:
+        pass
+    msg = (f"VSE stack (WIP) built in new scene {scene.name!r}: "
+           f"{len(built)} strip(s), channels bottom->top"
+           + (f"; skipped {', '.join(skipped)}" if skipped else "")
+           + ". Note: the sequencer overrides the compositor "
+             "for rendering in this scene.")
+    if plan["warnings"]:
+        msg += " Warnings: " + "; ".join(plan["warnings"][:6])
+    return scene, msg
+
+
+def _extend_image_strip(strip, row):
+    """Best-effort: give an image strip its sequence elements.
+
+    Blender's direct API creates a one-element image strip; the
+    elements collection is extended when the running Blender
+    allows it, otherwise the strip shows the first frame and the
+    plan warning already names sequences as WIP."""
+    files = row["files"]
+    elements = getattr(strip, "elements", None)
+    if elements is None:
+        return False
+    try:
+        for path in files[1:]:
+            base = os.path.basename(path)
+            if hasattr(elements, "append"):
+                elements.append(base)
+            elif hasattr(elements, "new"):
+                elements.new(base)
+            else:
+                return False
+        return len(elements) >= len(files)
+    except Exception:
+        return False
+
+
+def build_compositor_stack(context, entry_path=""):
+    """Build the timeline as a compositor chain (WIP).
+
+    New scene (never clobbers), Image/MovieClip/RGB source per
+    layer, AlphaOver/Mix merge chain in track order, guides
+    muted/labelled and unwired, Viewer + output wired. Blender
+    5.x compositing_node_group vs <=4.5 scene.node_tree follows
+    build_compositor's branch."""
+    try:
+        tl, _path = _resolve_timeline_for_build(context, entry_path)
+        plan = timeline_to_compositor_plan(tl)
+    except ValueError as exc:
+        return None, str(exc)
+    scene = bpy.data.scenes.new(_unique_scene_name(
+        plan["scene_name"]))
+    _apply_timeline_scene(scene, plan)
+    tree = getattr(scene, "compositing_node_group", None)
+    if tree is None and hasattr(scene, "compositing_node_group"):
+        tree = bpy.data.node_groups.new(
+            f"AMVFX {plan['name']} Compositor",
+            "CompositorNodeTree")
+        scene.compositing_node_group = tree
+    if tree is None:
+        scene.use_nodes = True
+        tree = scene.node_tree
+    sources = {}
+    for row in plan["nodes"]:
+        node = None
+        try:
+            if row["media_kind"] in ("sequence", "image") \
+                    and row["exists"]:
+                node = tree.nodes.new("CompositorNodeImage")
+                node.image = bpy.data.images.load(row["path"])
+                if row["media_kind"] == "sequence":
+                    node.image.source = "SEQUENCE"
+            elif row["media_kind"] == "movie" and row["exists"]:
+                try:
+                    clip = bpy.data.movieclips.load(row["path"])
+                    node = tree.nodes.new(
+                        "CompositorNodeMovieClip")
+                    node.clip = clip
+                except Exception:
+                    node = tree.nodes.new("CompositorNodeImage")
+                    node.image = bpy.data.images.load(row["path"])
+                    node.image.source = "MOVIE"
+            elif row["media_kind"] == "color":
+                node = tree.nodes.new("CompositorNodeRGB")
+                sock = _socket_by_name(node.outputs, ("Image",))
+                if sock is not None:
+                    sock.default_value = (*row["color"], 1.0)
+            else:
+                # Adjustment/light/relight/missing: an RGB black
+                # placeholder, muted when guide/disabled/missing
+                # so it can never darken the chain by accident.
+                node = tree.nodes.new("CompositorNodeRGB")
+                sock = _socket_by_name(node.outputs, ("Image",))
+                if sock is not None:
+                    sock.default_value = (0.0, 0.0, 0.0, 1.0)
+                if row["media_kind"] == "adjustment" \
+                        and not row["mute"]:
+                    node.mute = True
+        except Exception:
+            node = None
+        if node is None:
+            continue
+        node.name = row["node_name"]
+        node.label = row["label"]
+        try:
+            node.location = (-600, -row["index"] * 220)
+        except Exception:
+            pass
+        if row["mute"] or not row["exists"]:
+            try:
+                node.mute = True
+            except Exception:
+                pass
+        user = getattr(node, "image_user", None)
+        if user is not None:
+            for attr, value in (
+                    ("frame_duration", row["frame_duration"]),
+                    ("frame_start", row["frame_start"]),
+                    ("frame_offset", row["frame_offset"]),
+                    ("use_auto_refresh", True)):
+                try:
+                    setattr(user, attr, value)
+                except Exception:
+                    pass
+        sources[row["id"]] = node
+    # Merge chain in track order (bottom = base).
+    current = None
+    merge_x = -200
+    rows_by_id = {r["id"]: r for r in plan["nodes"]}
+    for merge in plan["merges"]:
+        row = rows_by_id[merge["layer"]]
+        source = sources.get(row["id"])
+        if source is None:
+            continue
+        if current is None:
+            current = source
+            continue
+        if merge["merge"] == "alpha_over":
+            node = tree.nodes.new("CompositorNodeAlphaOver")
+            bg_name, fg_name = "Background", "Foreground"
+        else:
+            node = tree.nodes.new("CompositorNodeMixRGB")
+            try:
+                node.blend_type = merge["blend_type"]
+            except Exception:
+                pass
+            bg_name, fg_name = "Image", "Image_001"
+        node.name = f"AMVFX_TL_Merge_{row['index'] + 1:02d}"
+        node.label = f"{row['name']} ({row['blend']})"
+        try:
+            node.location = (merge_x, -row["index"] * 110)
+        except Exception:
+            pass
+        merge_x += 220
+        fac = _socket_by_name(node.inputs, ("Fac",))
+        if fac is not None:
+            try:
+                fac.default_value = merge["fac"]
+            except Exception:
+                pass
+        # Mix inputs are both named Image (second may be
+        # Image_001); fall back to positional sockets.
+        inputs = list(node.inputs)
+        bg = _socket_by_name(node.inputs, (bg_name,)) \
+            if merge["merge"] == "alpha_over" else \
+            (inputs[1] if len(inputs) > 1 else None)
+        fg = _socket_by_name(node.inputs, (fg_name,)) \
+            if merge["merge"] == "alpha_over" else \
+            (inputs[2] if len(inputs) > 2 else None)
+        cur_out = _socket_by_name(current.outputs, ("Image",))
+        src_out = _socket_by_name(source.outputs, ("Image",))
+        try:
+            if cur_out is not None and bg is not None:
+                tree.links.new(cur_out, bg)
+            if src_out is not None and fg is not None:
+                tree.links.new(src_out, fg)
+        except Exception:
+            pass
+        current = node
+    wired = []
+    if current is not None:
+        for node_type, node_name, label in (
+                ("CompositorNodeViewer", plan["viewer"],
+                 "AMVFX Timeline Viewer"),
+                ("CompositorNodeComposite", plan["output"],
+                 "AMVFX Timeline Output")):
+            try:
+                sink = tree.nodes.new(node_type)
+            except Exception:
+                sink = None  # 5.x group-output compositor
+            if sink is None:
+                continue
+            sink.name = node_name
+            sink.label = label
+            if _link_image_output(tree, current, sink):
+                wired.append(label.rsplit(" ", 1)[-1])
+    try:
+        context.window.scene = scene
+    except Exception:
+        pass
+    msg = (f"Compositor stack (WIP) built in new scene "
+           f"{scene.name!r}: {len(sources)} source node(s), "
+           f"{len(plan['merges'])}-layer merge chain"
+           + (f", wired to {' + '.join(wired)}" if wired
+              else ", wire the chain end to an output")
+           + "; guides muted/labelled.")
+    if plan["warnings"]:
+        msg += " Warnings: " + "; ".join(plan["warnings"][:6])
+    return scene, msg
+
+
+class AMVFX_OT_build_vse_stack(Operator):
+    bl_idname = "amvfx.build_vse_stack"
+    bl_label = "Build VSE Stack from Timeline (WIP)"
+    bl_description = ("Build the amvfx-timeline (job folder's "
+                      "amvfx_timeline.json, the Timeline JSON "
+                      "path, or a library entry) as a Video "
+                      "Sequencer stack in a new scene. WIP: not "
+                      "yet verified in a real Blender")
+    bl_options = {"REGISTER", "UNDO"}
+    entry_path: StringProperty(options={"HIDDEN"})
+
+    def execute(self, context):
+        return _run_build_operator(
+            self,
+            lambda ctx: build_vse_stack(ctx, self.entry_path),
+            context)
+
+
+class AMVFX_OT_build_compositor_stack(Operator):
+    bl_idname = "amvfx.build_compositor_stack"
+    bl_label = "Build Compositor Stack from Timeline (WIP)"
+    bl_description = ("Build the amvfx-timeline as a compositor "
+                      "AlphaOver/Mix chain in a new scene. WIP: "
+                      "not yet verified in a real Blender")
+    bl_options = {"REGISTER", "UNDO"}
+    entry_path: StringProperty(options={"HIDDEN"})
+
+    def execute(self, context):
+        return _run_build_operator(
+            self,
+            lambda ctx: build_compositor_stack(
+                ctx, self.entry_path),
+            context)
+
+
+class AMVFX_OT_list_timeline_library(Operator):
+    bl_idname = "amvfx.list_timeline_library"
+    bl_label = "List Timeline Library (WIP)"
+    bl_description = ("List saved timelines in "
+                      "~/.amvfx/timelines (corrupt entries "
+                      "named); build one with the per-entry "
+                      "buttons below")
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        entries = timeline_library_entries()
+        if not entries:
+            self.report(
+                {"WARNING"},
+                f"No saved timelines in "
+                f"{timeline_library_dir()} yet — save one from "
+                "the AMVFX desktop Library first.")
+            return {"CANCELLED"}
+        parts = []
+        for entry in entries:
+            if entry["error"]:
+                parts.append(f"{entry['id']} (corrupt: "
+                             f"{entry['error']})")
+            else:
+                parts.append(
+                    f"{entry['id']} ({entry['layer_count']} "
+                    f"layers)")
+        self.report({"INFO"},
+                    "Timeline library: " + "; ".join(parts))
+        return {"FINISHED"}
 
 
 classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camera,
@@ -6096,7 +6996,10 @@ classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camer
            AMVFX_OT_animate_second_background_light,
            AMVFX_OT_practical_lamp, AMVFX_OT_animate_practical_lamp,
            AMVFX_OT_practical2_lamp, AMVFX_OT_animate_practical2_lamp,
-           AMVFX_OT_compositor, AMVFX_PT_panel)
+           AMVFX_OT_compositor, AMVFX_OT_build_vse_stack,
+           AMVFX_OT_build_compositor_stack,
+           AMVFX_OT_list_timeline_library,
+           AMVFX_PT_panel)
 
 
 def register():

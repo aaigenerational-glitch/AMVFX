@@ -223,7 +223,210 @@ def contact_shadow(alpha, depth=None, opacity=0.55, softness=6,
     span = max(bottom - top, 1)
     yy = np.arange(a.shape[0], dtype=np.float32)[:, None]
     feet = np.clip((yy - top) / span, 0.0, 1.0) ** 1.5
-    return np.clip(shadow * (0.35 + 0.65 * feet) * strength, 0.0, 1.0)
+    silhouette = shadow * (0.35 + 0.65 * feet) * strength
+    # John 2026-12-20: "I don't see any shadow." The shifted
+    # silhouette alone is almost entirely covered by the character
+    # (and pushed off-frame when the feet sit at the frame bottom),
+    # leaving only a faint fringe. A floor contact ellipse wider
+    # than the feet, centred just above the feet line, is always
+    # visible around the base and grounds the character.
+    ellipse = _contact_ellipse(
+        a, opacity=opacity * (0.65 + 0.55 * near),
+        softness=softness)
+    return np.clip(np.maximum(silhouette, ellipse), 0.0, 1.0)
+
+
+def _alpha_bbox(a, thresh=0.05):
+    rows = np.where(a.max(axis=1) > thresh)[0]
+    cols = np.where(a.max(axis=0) > thresh)[0]
+    if rows.size == 0 or cols.size == 0:
+        return None
+    return int(rows[0]), int(rows[-1]), int(cols[0]), int(cols[-1])
+
+
+def _contact_ellipse(a, opacity=0.55, softness=6, center_dx=0.0,
+                     center_dy=0.0, width_mult=2.0):
+    """Soft elliptical contact shadow on the floor at the feet."""
+    box = _alpha_bbox(a)
+    if box is None or opacity <= 0:
+        return np.zeros_like(a)
+    top, bottom, left, right = box
+    char_h = max(bottom - top + 1, 1)
+    char_w = max(right - left + 1, 1)
+    cx = (left + right) / 2.0 + center_dx
+    rx = max(char_w * width_mult / 2.0, 4.0)
+    ry = max(char_h * 0.045, 3.0)
+    # Centre above the feet line so the ellipse is not clipped
+    # away when the character stands at the frame bottom.
+    cy = bottom - ry * 0.35 + center_dy
+    h, w = a.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2
+    ellipse = np.clip(1.0 - d, 0.0, 1.0) ** 1.5
+    radius = max(1, int(round(softness * 0.6)))
+    ellipse = _box_blur(ellipse, radius)
+    peak = float(ellipse.max()) or 1.0
+    return np.clip(ellipse / peak * opacity, 0.0, 1.0)
+
+
+# Light position convention (John 2026-12-20): x -1..1 left..right
+# of the character, y 0..2 height above the floor in character
+# heights (1 = head height), z -1..1 depth: +1 in front (camera
+# side), -1 behind the character.
+LIGHT_POSITION_DEFAULT = (0.55, 1.35, 0.65)
+LIGHT_ALIGN_PRESETS = {
+    "front": (0.0, 1.3, 1.0), "behind": (0.0, 1.3, -1.0),
+    "left": (-1.0, 1.2, 0.15), "right": (1.0, 1.2, 0.15),
+    "top": (0.0, 2.0, 0.25), "low_front": (0.35, 0.35, 1.0),
+    "low_behind": (-0.35, 0.35, -1.0),
+    "three_quarter": LIGHT_POSITION_DEFAULT,
+}
+
+
+def validate_light_position(light_position, adjustments=None):
+    if isinstance(light_position, str):
+        key = light_position.strip().lower().replace(" ", "_")
+        if key not in LIGHT_ALIGN_PRESETS:
+            raise ValueError(
+                f"unknown light align preset {light_position!r}; "
+                f"choose from {sorted(LIGHT_ALIGN_PRESETS)}")
+        return LIGHT_ALIGN_PRESETS[key]
+    try:
+        x, y, z = light_position
+    except (TypeError, ValueError):
+        raise ValueError(
+            "light_position must be (x, y, z) or an align preset "
+            f"name, got {light_position!r}") from None
+    return (_finite(x, "light_x", -2.0, 2.0, adjustments),
+            _finite(y, "light_y", 0.05, 3.0, adjustments),
+            _finite(z, "light_z", -2.0, 2.0, adjustments))
+
+
+def light_shadow_geometry(light_position):
+    """Floor-shadow geometry from an XYZ light position.
+
+    Shadow falls opposite the light's horizontal offset: side
+    light -> opposite-side shadow; light behind (z<0) -> shadow
+    toward camera (down-screen, blending into the character base
+    and floor in front); light in front (z>0) -> shadow away
+    behind the character (up-screen). Lower light = longer,
+    softer shadow; high light = short, tighter shadow."""
+    x, y, z = validate_light_position(light_position)
+    horiz = math.hypot(x, z)
+    # Length in character heights: cot(elevation)-like, clamped.
+    length = max(0.12, min(1.6, horiz / max(y, 0.08) * 0.55))
+    if horiz < 1e-6:
+        dir_x, dir_z = 0.0, 0.0
+    else:
+        dir_x, dir_z = -x / horiz, -z / horiz
+    # Screen: +x right; shadow toward camera (+dir_z when light is
+    # behind) moves DOWN-screen and widens (perspective), shadow
+    # away moves up-screen and narrows behind the character.
+    return {
+        "light_x": x, "light_y": y, "light_z": z,
+        "azimuth_deg": math.degrees(math.atan2(x, z)) % 360.0,
+        "length": length,
+        "dir_x": dir_x, "dir_screen_y": dir_z,
+        "softness_mult": 0.7 + length * 0.9,
+        "opacity_mult": max(0.68, 1.05 - length * 0.25),
+        "toward_camera": dir_z > 0.15,
+        "behind_character": dir_z < -0.15,
+    }
+
+
+def cast_shadow(alpha, light_position=LIGHT_POSITION_DEFAULT,
+                opacity=0.55, softness=6, depth=None,
+                adjustments=None):
+    """Floor-projected cast shadow from an XYZ light position.
+
+    The silhouette is squashed onto the floor plane (vertical
+    scale = shadow length), sheared along the shadow direction
+    from the feet anchor, faded with distance from the feet, and
+    combined with the contact ellipse. Behind-light shadows fall
+    toward camera in front of the feet and blend into the base;
+    front-light shadows fall away behind the character."""
+    a = _as_float_pixels(alpha, "alpha")
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    if a.ndim != 2 or 0 in a.shape:
+        raise ValueError("alpha must be a finite 2-D map")
+    a = np.clip(a, 0.0, 1.0)
+    opacity = _finite(opacity, "shadow_opacity", 0.0, 1.0,
+                      adjustments)
+    softness = _finite(softness, "shadow_softness", 0, 64,
+                       adjustments)
+    d = _as_gray(depth, a.shape, "depth") if depth is not None else None
+    geo = light_shadow_geometry(
+        validate_light_position(light_position, adjustments))
+    box = _alpha_bbox(a)
+    if box is None or opacity == 0.0:
+        return np.zeros_like(a)
+    top, bottom, left, right = box
+    char_h = max(bottom - top + 1, 1)
+    char_w = max(right - left + 1, 1)
+    near = 0.5
+    if d is not None:
+        near = float((d * a).sum() / max(a.sum(), 1e-9))
+    # Project: sample the silhouette squashed to the floor. For
+    # each output row offset t (0 at feet, 1 at shadow tip), the
+    # source row is bottom - t*char_h and the x shear grows with t.
+    length_px = geo["length"] * char_h
+    # Screen-space tip offset: x full, z foreshortened by floor
+    # perspective (0.42) — toward camera reads longer/wider.
+    tip_dx = geo["dir_x"] * length_px
+    tip_dy = geo["dir_screen_y"] * length_px * 0.42
+    h, w = a.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # Parameterise by projection onto the shadow axis from feet.
+    feet_cx = (left + right) / 2.0
+    axis_len = max(math.hypot(tip_dx, tip_dy), 1.0)
+    ux, uy = tip_dx / axis_len, tip_dy / axis_len
+    along = ((xx - feet_cx) * ux + (yy - bottom) * uy) / axis_len
+    # Source silhouette coordinates: height fraction = along
+    # (tip samples the head), x un-sheared by along*tip_dx.
+    src_y = bottom - np.clip(along, 0.0, 1.0) * char_h
+    src_x = xx - np.clip(along, 0.0, 1.0) * tip_dx
+    # Bilinear sample of alpha at (src_y, src_x), only where the
+    # floor point is between feet and tip (along in [0,1]) or
+    # slightly behind the feet for the base blend.
+    y0 = np.clip(np.floor(src_y).astype(int), 0, h - 1)
+    x0 = np.clip(np.floor(src_x).astype(int), 0, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    x1 = np.minimum(x0 + 1, w - 1)
+    fy = np.clip(src_y - y0, 0, 1)
+    fx = np.clip(src_x - x0, 0, 1)
+    sampled = (a[y0, x0] * (1 - fx) * (1 - fy)
+               + a[y0, x1] * fx * (1 - fy)
+               + a[y1, x0] * (1 - fx) * fy
+               + a[y1, x1] * fx * fy)
+    in_range = (along >= -0.04) & (along <= 1.0)
+    fade = np.clip(1.0 - np.clip(along, 0.0, 1.0) * 0.75, 0.2, 1.0)
+    # Floor band: the shadow lives on the floor plane around the
+    # feet line (between feet and tip vertically), never as a
+    # vertical wall beside the character for side lights.
+    band_cy = bottom + tip_dy / 2.0
+    band_half = abs(tip_dy) / 2.0 + max(char_h * 0.055, 6.0)
+    band = np.clip(1.0 - np.abs(yy - band_cy) / band_half, 0.0, 1.0)
+    band = band ** 0.7
+    fade = fade * band
+    # Width taper: toward-camera shadows widen, away shadows
+    # narrow — approximated by fading the lateral edges via the
+    # sampled silhouette itself; keep a floor-plane base blend so
+    # the shadow merges into the character base and floor.
+    base_blend = np.clip(1.0 - np.abs(along) * 6.0, 0.0, 1.0)
+    shadow = sampled * fade * in_range
+    shadow = np.maximum(shadow, base_blend * a * 0.0)  # base via ellipse
+    radius = max(1, int(round(
+        softness * geo["softness_mult"] * (1.3 - 0.6 * near))))
+    for _ in range(2):
+        shadow = _box_blur(shadow.astype(np.float32), radius)
+    strength = opacity * geo["opacity_mult"] * (0.7 + 0.5 * near)
+    shadow = shadow * strength
+    ellipse = _contact_ellipse(
+        a, opacity=opacity * (0.65 + 0.55 * near),
+        softness=softness,
+        center_dx=tip_dx * 0.08, center_dy=tip_dy * 0.08)
+    return np.clip(np.maximum(shadow, ellipse), 0.0, 1.0)
 
 
 def rim_light(character_rgb, alpha, bright_color, azimuth_deg=180.0,
@@ -445,10 +648,13 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
 
 def composite(character_rgb, alpha, plate, depth=None,
               shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8,
-              options=None):
+              options=None, light_position=None):
     """Full Character Stage composite preview on the plate. Returns
-    {image, shadow, plate_sample}; the plate's sampled light drives
-    both the shadow direction and the rim colour/direction."""
+    {image, shadow, plate_sample, light}; an explicit XYZ
+    ``light_position`` (or align preset name) drives the cast
+    shadow + rim direction, otherwise the plate's sampled light
+    azimuth is converted to a light position so the shadow is
+    always floor-projected and visible."""
     plate_rgb = _as_rgb(plate, "plate")
     char = _as_rgb(character_rgb, "character")
     if char.shape != plate_rgb.shape:
@@ -458,12 +664,19 @@ def composite(character_rgb, alpha, plate, depth=None,
     a = _as_gray(alpha, char.shape[:2], "alpha")
     sample = sample_plate(plate_rgb)
     adjustments = []
-    shadow = contact_shadow(a, depth=depth, opacity=shadow_opacity,
-                            softness=shadow_softness,
-                            light_azimuth_deg=sample["azimuth_deg"],
-                            adjustments=adjustments)
+    if light_position is None:
+        rad = math.radians(sample["azimuth_deg"])
+        light_position = (math.sin(rad) * 0.8, 1.35,
+                          math.cos(rad) * 0.8)
+    light_position = validate_light_position(light_position,
+                                             adjustments)
+    geo = light_shadow_geometry(light_position)
+    shadow = cast_shadow(a, light_position=light_position,
+                         opacity=shadow_opacity,
+                         softness=shadow_softness, depth=depth,
+                         adjustments=adjustments)
     lit = rim_light(char, a, sample["bright_color"],
-                    azimuth_deg=sample["azimuth_deg"],
+                    azimuth_deg=geo["azimuth_deg"],
                     strength=rim_strength, adjustments=adjustments)
     opts = validate_stage_options(options)
     if options:
@@ -473,7 +686,8 @@ def composite(character_rgb, alpha, plate, depth=None,
         grounded = plate_rgb * (1.0 - shadow[:, :, None])
         image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
     return {"image": np.clip(image, 0.0, 1.0), "shadow": shadow,
-            "plate_sample": sample, "adjustments": adjustments}
+            "plate_sample": sample, "adjustments": adjustments,
+            "light": geo}
 
 
 # --- Stage options (John 2026-12-20, 150-features bundle 3/3) -----
@@ -501,6 +715,46 @@ STAGE_OPTION_DEFAULTS = {
 }
 
 
+# Per-option allowed ranges; validate_stage_options clamps into
+# them. One shared -10..10 range used to let opacity=5, scale=-1
+# (mirrored/garbage warp) and grain_match<0 (crash in rng.normal)
+# through as if they were real settings.
+STAGE_OPTION_RANGES = {
+    "opacity": (0.0, 1.0),
+    "scale_x": (0.1, 4.0), "scale_y": (0.1, 4.0),
+    "rotation_deg": (-180.0, 180.0),
+    "flip_horizontal": (0.0, 1.0),
+    "feather": (0.0, 64.0), "erode_alpha": (0.0, 64.0),
+    "dilate_alpha": (0.0, 64.0), "outline_width": (0.0, 64.0),
+    "outline_strength": (0.0, 1.0), "glow_strength": (0.0, 1.0),
+    "shadow_offset_x": (-128.0, 128.0),
+    "shadow_offset_y": (-128.0, 128.0),
+    "shadow_blur_extra": (0.0, 64.0), "shadow_color_mix": (0.0, 1.0),
+    "contact_radius": (0.0, 64.0),
+    "reflection_opacity": (0.0, 1.0), "reflection_blur": (0.0, 64.0),
+    "reflection_offset": (0.0, 64.0),
+    "color_match": (0.0, 1.0),
+    "temperature_match": (-1.0, 1.0),
+    "brightness_match": (-1.0, 1.0),
+    "contrast_match": (-1.0, 1.0),
+    "saturation_match": (-1.0, 1.0),
+    "fog_strength": (0.0, 1.0), "depth_blur": (0.0, 64.0),
+    "rim_width": (0.0, 64.0), "rim_color_mix": (0.0, 1.0),
+    "light_wrap": (0.0, 1.0), "ambient_occlusion": (0.0, 1.0),
+    "ground_darkening": (0.0, 1.0),
+    "backdrop_blur": (0.0, 64.0), "backdrop_dim": (0.0, 1.0),
+    "backdrop_saturation": (0.0, 2.0),
+    "character_saturation": (0.0, 2.0),
+    "character_brightness": (-1.0, 1.0),
+    "character_contrast": (0.0, 2.0),
+    "character_temperature": (-1.0, 1.0),
+    "character_sharpen": (0.0, 2.0), "character_blur": (0.0, 1.0),
+    "grain_match": (0.0, 1.0), "vignette": (0.0, 1.0),
+    "blend_screen": (0.0, 1.0), "blend_multiply": (0.0, 1.0),
+    "blend_overlay": (0.0, 1.0),
+}
+
+
 def validate_stage_options(options):
     opts = dict(STAGE_OPTION_DEFAULTS)
     if options is None:
@@ -513,7 +767,8 @@ def validate_stage_options(options):
     for k, v in options.items():
         if isinstance(v, bool):
             v = 1.0 if v else 0.0
-        opts[k] = float(_finite(v, k, -10, 10))
+        lo, hi = STAGE_OPTION_RANGES[k]
+        opts[k] = float(_finite(v, k, lo, hi))
     return opts
 
 
@@ -522,13 +777,30 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
     h, w = a.shape
     if o["flip_horizontal"] >= 0.5:
         char, a = char[:, ::-1].copy(), a[:, ::-1].copy()
+        shadow = shadow[:, ::-1].copy()
     if o["rotation_deg"] or o["scale_x"] != 1 or o["scale_y"] != 1:
-        m = cv2.getRotationMatrix2D((w / 2, h / 2),
-                                    o["rotation_deg"], 1.0)
-        m[0, 0] *= o["scale_x"]; m[0, 1] *= o["scale_x"]
-        m[1, 0] *= o["scale_y"]; m[1, 1] *= o["scale_y"]
+        # Forward src->dst matrix T(centre) * R * S * T(-centre):
+        # scale about the frame centre, then rotate about it
+        # (cv2 convention: positive angle = counter-clockwise).
+        # Scaling the rows of a rotation matrix instead scaled
+        # about the origin, dragging the centre off-frame and
+        # shearing the result. The shadow silhouette follows the
+        # same transform so it stays under the character.
+        cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+        rad = math.radians(o["rotation_deg"])
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        rot = np.array([[cos_r, sin_r, 0.0],
+                        [-sin_r, cos_r, 0.0],
+                        [0.0, 0.0, 1.0]])
+        scale = np.diag([o["scale_x"], o["scale_y"], 1.0])
+        to_centre = np.array([[1.0, 0.0, cx], [0.0, 1.0, cy],
+                              [0.0, 0.0, 1.0]])
+        from_centre = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy],
+                                [0.0, 0.0, 1.0]])
+        m = (to_centre @ rot @ scale @ from_centre)[:2]
         char = cv2.warpAffine(char, m, (w, h))
         a = cv2.warpAffine(a, m, (w, h))
+        shadow = cv2.warpAffine(shadow, m, (w, h))
     if o["erode_alpha"] > 0:
         a = cv2.erode(a, np.ones((3, 3), np.uint8),
                       iterations=max(1, int(o["erode_alpha"])))
@@ -573,8 +845,16 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
     # backdrop
     plate = plate_rgb
     if o["backdrop_blur"]:
-        plate = plate * (1 - o["backdrop_blur"]) + \
-            cv2.GaussianBlur(plate, (15, 15), 0) * o["backdrop_blur"]
+        # <=1 is the original mix amount; >1 is a blur radius in
+        # pixels (full mix). Using a radius as a mix weight
+        # extrapolated the plate far outside [0, 1].
+        if o["backdrop_blur"] <= 1:
+            plate = plate * (1 - o["backdrop_blur"]) + \
+                cv2.GaussianBlur(plate, (15, 15), 0) \
+                * o["backdrop_blur"]
+        else:
+            k = int(round(o["backdrop_blur"])) * 2 + 1
+            plate = cv2.GaussianBlur(plate, (k, k), 0)
     if o["backdrop_dim"]:
         plate = plate * (1 - 0.6 * o["backdrop_dim"])
     if o["backdrop_saturation"] != 1:
@@ -626,7 +906,8 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
                              for c in range(3)], axis=2)
             refl_a = _shift(refl_a, off, 0)
         if o["reflection_blur"]:
-            refl = cv2.GaussianBlur(refl, (9, 9), 0)
+            k = max(1, int(round(o["reflection_blur"]))) * 2 + 1
+            refl = cv2.GaussianBlur(refl, (k, k), 0)
         mix = refl_a * o["reflection_opacity"] * (1 - a)
         grounded = grounded * (1 - mix[..., None]) \
             + refl * mix[..., None]
@@ -652,8 +933,14 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
         image = np.clip(image + glow[..., None]
                         * o["glow_strength"] * 0.4, 0, 1)
     if o["depth_blur"]:
-        image = image * (1 - o["depth_blur"] * 0.5) + \
-            cv2.GaussianBlur(image, (9, 9), 0) * o["depth_blur"] * 0.5
+        # Same convention as backdrop_blur: <=1 mix, >1 radius.
+        if o["depth_blur"] <= 1:
+            image = image * (1 - o["depth_blur"] * 0.5) + \
+                cv2.GaussianBlur(image, (9, 9), 0) \
+                * o["depth_blur"] * 0.5
+        else:
+            k = int(round(o["depth_blur"])) * 2 + 1
+            image = cv2.GaussianBlur(image, (k, k), 0)
     # blend modes (mix amounts)
     if o["blend_screen"]:
         screen = 1 - (1 - image) * (1 - char)
