@@ -42,6 +42,18 @@ var state = { jobDir: "", frame: 0, frameCount: 0, selStart: -1, selEnd: -1,
               busy: false, importBusy: false,
               queue: [], queueRunning: false, queueSeq: 0,
               engineChild: null, engineCancelled: false };
+/* Comp-layer sync (Stage from AE timeline / Use selected comp
+ * layer): last host snapshot + the user's per-role picks, kept as
+ * {index, name} so a poll can re-find the same layer after the
+ * comp changes. pendingRelightLayer is the comp layer a relight
+ * render must import back above (see relRender). */
+var activeTab = "generate";
+var compState = { compName: "", layers: [], selectedLayers: [],
+                  error: "" };
+var compSel = { character: null, plate: null, light: null,
+                relight: null };
+var compPollBusy = false, compLayersSig = "";
+var pendingRelightLayer = null;
 
 function defaultLights() {
   return [
@@ -394,6 +406,7 @@ Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
     b.addEventListener("click", function () { showTab(b.dataset.tab); });
   });
 function showTab(name) {
+  activeTab = name;
   Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),
     function (b) { var on = b.dataset.tab === name;
       b.classList.toggle("active", on);
@@ -402,6 +415,10 @@ function showTab(name) {
     function (s) { s.classList.toggle("active", s.id === "tab-" + name); });
   if (name === "library") { loadLibrary(); loadTimelineLibrary(); }
   if (name === "studio") refreshStage();
+  // Comp-layer sync: read the timeline as soon as a tab that
+  // shows it opens; the 3s poll keeps it current while visible.
+  if (name === "studio" || name === "stage")
+    refreshCompLayers(true);
   if (name === "color") {
     ccRefreshPresets();
     if (!$("ccJobDir").value.trim() && $("jobDir").value.trim())
@@ -423,7 +440,7 @@ $("pickDir").addEventListener("click", function () {
 $("pickSrc").addEventListener("click", function () {
   pick("file", "src", function (p) {
     state.selStart = state.selEnd = -1; previewSource(p);
-    saveRemembered(); }); });
+    clearPendingRelightLayer(); saveRemembered(); }); });
 $("pickJob").addEventListener("click", function () {
   pick("folder", "jobDir", function (p) { setJobDir(p); }); });
 $("pickBg").addEventListener("click", function () {
@@ -437,7 +454,8 @@ $("src").addEventListener("change", function () {
 $("src").addEventListener("input", function () {
   // Typing a different path kept the timeline selection's frame
   // range, trimming the new clip to the old layer's in/out.
-  state.selStart = state.selEnd = -1; saveRemembered(); });
+  state.selStart = state.selEnd = -1;
+  clearPendingRelightLayer(); saveRemembered(); });
 $("py").addEventListener("input", saveRemembered);
 $("py").addEventListener("change", saveRemembered);
 $("profile").addEventListener("change", function () {
@@ -483,6 +501,7 @@ $("sel").addEventListener("click", function () {
       $("src").value = info.path;
       state.selStart = info.start; state.selEnd = info.end;
       previewSource(info.path); saveRemembered();
+      clearPendingRelightLayer();
       status("Source set from timeline selection" +
         (info.start >= 0 ? " (frames " + info.start + "–" +
          (info.end - 1) + " of the source)." : ".") +
@@ -1535,10 +1554,47 @@ $("frameNext").addEventListener("click", function () {
   state.frame = Math.min(Math.max(0, state.frameCount - 1), state.frame + 1);
   updateFrameLabel(); refreshStage(); });
 
-/* light handles: x -> azimuth, y -> elevation */
+/* Light handles: x -> azimuth, y -> elevation. Pure helpers
+ * (no DOM, no closure state) so tests can extract and eval them.
+ * handlePos projects azimuth/elevation to handle-centre percent
+ * of the stage rect; lightFromHandlePos is its inverse. */
 function handlePos(light) {
   return { x: 50 + 42 * Math.sin(light.azimuth * Math.PI / 180),
            y: 50 - 42 * Math.sin(light.elevation * Math.PI / 180) };
+}
+/* Invert handlePos. sin(azimuth) alone cannot tell front
+ * (cos > 0, azimuth -90..90) from back (cos < 0, 90..270), so
+ * the branch is chosen by continuity from the light's current
+ * azimuth: the handle then tracks the pointer 1:1 on either
+ * hemisphere instead of snapping a back light to the front.
+ * Dragging through an extreme (x = 8% or 92%, azimuth 270/90)
+ * crosses hemispheres. Elevation inverts the same way, clamped
+ * to -90..90. Returns unrounded degrees; callers round. */
+function lightFromHandlePos(pos, currentAzimuth) {
+  function clampUnit(v) { return Math.max(-1, Math.min(1, v)); }
+  var base = Math.asin(clampUnit((pos.x - 50) / 42)) * 180 / Math.PI;
+  var azimuth = Math.cos(currentAzimuth * Math.PI / 180) >= 0
+    ? base : 180 - base;
+  azimuth = ((azimuth % 360) + 360) % 360;
+  var elevation = Math.asin(clampUnit((50 - pos.y) / 42)) *
+                  180 / Math.PI;
+  return { azimuth: azimuth,
+           elevation: Math.max(-90, Math.min(90, elevation)) };
+}
+/* Pointer position as percent of a rect (any panel size/scale:
+ * percentages, never pixels). */
+function pointerPercent(clientX, clientY, rect) {
+  return { x: rect.width ? (clientX - rect.left) / rect.width * 100 : 50,
+           y: rect.height ? (clientY - rect.top) / rect.height * 100 : 50 };
+}
+/* Where the handle centre should go for a pointer at
+ * pointerPct, given the grab offset (pointer minus handle
+ * centre, both in percent, captured on pointerdown). Keeping
+ * the offset means no jump on grab and the handle moves exactly
+ * as far as the pointer, wherever on the handle it was grabbed. */
+function dragTargetPercent(pointerPct, grabOffsetPct) {
+  return { x: pointerPct.x - grabOffsetPct.x,
+           y: pointerPct.y - grabOffsetPct.y };
 }
 function renderHandles() {
   var box = $("handles"); box.innerHTML = "";
@@ -1552,22 +1608,28 @@ function renderHandles() {
     h.style.left = pos.x + "%"; h.style.top = pos.y + "%";
     h.addEventListener("pointerdown", function (ev) {
       ev.preventDefault(); h.setPointerCapture(ev.pointerId);
-      // Relative drag: handle x is sin(azimuth), whose asin
-      // inverse only spans -90..90 -- the default rim/back
-      // lights at 180 snapped to 0 (front) on the first drag
-      // pixel and no drag could place a light at 91..269.
-      // Apply the pointer delta to the azimuth/elevation
-      // captured here instead; no movement = no change, for
-      // every azimuth. Full stage width = 360 degrees.
-      var startAz = light.azimuth, startEl = light.elevation;
-      var startX = ev.clientX, startY = ev.clientY;
+      // Absolute 1:1 drag. The old relative drag applied
+      // dAz = dx/width*360, but handle x = 50 + 42*sin(azimuth)
+      // percent, so the handle moved ~2.64*cos(azimuth) times
+      // the pointer -- racing away at the front, backwards for
+      // back lights. Now the target handle centre is the pointer
+      // percent minus the grab offset, inverted through
+      // lightFromHandlePos (branch by continuity from the
+      // current azimuth each move), so the handle stays under
+      // the pointer at any panel size. No light change on grab:
+      // no jump, wherever on the handle the pointer landed.
+      var rect0 = $("stage").getBoundingClientRect();
+      var grabPct = pointerPercent(ev.clientX, ev.clientY, rect0);
+      var centre0 = handlePos(light);
+      var grabOffset = { x: grabPct.x - centre0.x,
+                         y: grabPct.y - centre0.y };
       function move(e2) {
         var r = $("stage").getBoundingClientRect();
-        var dAz = ((e2.clientX - startX) / r.width) * 360;
-        var dEl = ((startY - e2.clientY) / r.height) * 180;
-        light.azimuth = Math.round(((startAz + dAz) % 360 + 360) % 360);
-        light.elevation = Math.max(-90, Math.min(90,
-          Math.round(startEl + dEl)));
+        var target = dragTargetPercent(
+          pointerPercent(e2.clientX, e2.clientY, r), grabOffset);
+        var next = lightFromHandlePos(target, light.azimuth);
+        light.azimuth = Math.round(next.azimuth) % 360;
+        light.elevation = Math.round(next.elevation);
         var p2 = handlePos(light);
         h.style.left = p2.x + "%"; h.style.top = p2.y + "%";
         markCustom(); syncLightCard(i); refreshStage(true);
@@ -1706,6 +1768,10 @@ $("relRender").addEventListener("click", function () {
   var jobDir = state.jobDir;
   var preset = activePreset();
   var settings = relightSettings();
+  // Snapshot the pending comp layer too: if this render came
+  // from "Relight selected layer", the import lands directly
+  // above that layer in its comp, at its timing.
+  var pending = pendingRelightLayer;
   var args = ["-m", "amvfx", "relight", jobDir];
   if (preset) {
     // --preset alone: with --settings too, the CLI discards the
@@ -1734,12 +1800,34 @@ $("relRender").addEventListener("click", function () {
           jobDir + "/relight_settings.json", "utf8"));
         if (rec && rec.settings) settings = rec.settings;
       } catch (e2) {}
-      host("amvfxImportRelitJson",
-           { jobDir: jobDir, settings: settings },
+      var importArg = { jobDir: jobDir, settings: settings };
+      if (pending) {
+        importArg.aboveLayerIndex = pending.index;
+        importArg.aboveLayerName = pending.name;
+        importArg.compName = pending.compName;
+        if (pending.inPoint !== null &&
+            pending.inPoint !== undefined)
+          importArg.inPoint = pending.inPoint;
+        if (pending.outPoint !== null &&
+            pending.outPoint !== undefined)
+          importArg.outPoint = pending.outPoint;
+        if (pending.startTime !== null &&
+            pending.startTime !== undefined)
+          importArg.startTime = pending.startTime;
+      }
+      host("amvfxImportRelitJson", importArg,
            function (res) {
              var name = hostResult(res); if (name === null) return;
+             if (pending && pendingRelightLayer === pending) {
+               pendingRelightLayer = null;
+               updateRelightLayerNote();
+             }
              status("Relit frames imported into comp “" + name +
-                    "” (controls null is record only \u2014 " +
+                    "”" + (pending
+                      ? " above layer “" + pending.name +
+                        "” at its timing"
+                      : "") +
+                    " (controls null is record only \u2014 " +
                     "re-render to change the look).", "ok");
            });
     });
@@ -2043,6 +2131,425 @@ $("stageRun").addEventListener("click", function () {
       var msg = hostResult(res); if (msg === null) return;
       status(msg, "ok");
     });
+  });
+});
+
+/* ---------- comp layer sync (Stage / Relight) ----------
+ * The active AE comp's layers, read from the host
+ * (amvfxCompLayersJson) and polled every 3s while the Stage or
+ * Relight tab is open and the panel is visible. Selections are
+ * preserved by index+name across polls; untouched roles default
+ * from the AE selection (first selected visual layer =
+ * character/relight target, second = plate). */
+var compSelTouched = { character: false, plate: false,
+                       light: false, relight: false };
+function compLayerKind(layer) {
+  return String(layer.kind || layer.type || "layer").toLowerCase();
+}
+function compLayerNum(v) {
+  return (typeof v === "number" && isFinite(v)) ? v : null;
+}
+function normalizeCompLayers(info) {
+  var layers = [];
+  (Array.isArray(info.layers) ? info.layers : [])
+    .forEach(function (l, i) {
+      if (!l || typeof l !== "object") return;
+      var index = (typeof l.index === "number") ? l.index : i + 1;
+      layers.push({
+        index: index,
+        name: String(l.name || ("Layer " + index)),
+        kind: compLayerKind(l),
+        selected: !!l.selected,
+        enabled: l.enabled !== false,
+        is3d: !!(l.is3d || l.is3D || l.threeD),
+        hasMask: !!(l.hasMask || l.mask || l.masks),
+        hasRotoBrush: !!(l.hasRotoBrush || l.rotobrush ||
+                         l.rotoBrush),
+        inPoint: compLayerNum(l.inPoint),
+        outPoint: compLayerNum(l.outPoint),
+        startTime: compLayerNum(l.startTime)
+      });
+    });
+  var selected = [];
+  (Array.isArray(info.selectedLayers) ? info.selectedLayers : [])
+    .forEach(function (s) {
+      var idx = (typeof s === "number") ? s
+        : (s && typeof s.index === "number" ? s.index : null);
+      if (idx !== null && selected.indexOf(idx) < 0)
+        selected.push(idx);
+    });
+  layers.forEach(function (l) {
+    if (selected.indexOf(l.index) >= 0) l.selected = true;
+  });
+  if (!selected.length)
+    layers.forEach(function (l) {
+      if (l.selected) selected.push(l.index); });
+  compState = {
+    compName: String(info.compName || info.comp || info.name || ""),
+    layers: layers, selectedLayers: selected, error: "" };
+}
+function compLayerByIndex(index) {
+  for (var i = 0; i < compState.layers.length; i++)
+    if (compState.layers[i].index === index)
+      return compState.layers[i];
+  return null;
+}
+/* Re-find a preserved pick: exact index+name first, then a
+ * unique layer with that name (layers inserted above shift
+ * indices; the name is the identity the user picked). */
+function findCompLayer(pick) {
+  if (!pick) return null;
+  var byIndex = compLayerByIndex(pick.index);
+  if (byIndex && byIndex.name === pick.name) return byIndex;
+  var matches = compState.layers.filter(function (l) {
+    return l.name === pick.name; });
+  return matches.length === 1 ? matches[0] : null;
+}
+function isVisualLayer(l) {
+  var k = compLayerKind(l);
+  return k !== "light" && k !== "camera";
+}
+function resolveCompSelections() {
+  var selectedVisual = compState.selectedLayers
+    .map(compLayerByIndex)
+    .filter(function (l) { return l && isVisualLayer(l); });
+  var firstLight = null;
+  compState.layers.forEach(function (l) {
+    if (!firstLight && compLayerKind(l) === "light")
+      firstLight = l; });
+  var defaults = { character: selectedVisual[0] || null,
+                   plate: selectedVisual[1] || null,
+                   light: firstLight,
+                   relight: selectedVisual[0] || null };
+  var filters = { character: isVisualLayer, plate: isVisualLayer,
+                  relight: isVisualLayer,
+                  light: function (l) {
+                    return compLayerKind(l) === "light"; } };
+  ["character", "plate", "light", "relight"].forEach(function (role) {
+    var kept = findCompLayer(compSel[role]);
+    if (kept && !filters[role](kept)) kept = null;
+    // An explicit "(none)" plate pick stays none across polls;
+    // every other missing pick falls back to the AE-selection
+    // default.
+    var chosen = kept || (compSelTouched[role] &&
+                          compSel[role] === null && role === "plate"
+                          ? null : defaults[role]);
+    compSel[role] = chosen
+      ? { index: chosen.index, name: chosen.name } : null;
+  });
+}
+function fillLayerSelect(id, layers, pick, noneLabel) {
+  var sel = $(id); if (!sel) return;
+  sel.innerHTML = "";
+  if (noneLabel) {
+    var none = document.createElement("option");
+    none.value = ""; none.textContent = noneLabel;
+    sel.appendChild(none);
+  }
+  layers.forEach(function (l) {
+    var opt = document.createElement("option");
+    opt.value = String(l.index);
+    opt.textContent = l.index + ". " + l.name + " [" + l.kind + "]" +
+      (l.selected ? " · selected" : "") +
+      (l.enabled ? "" : " · off");
+    sel.appendChild(opt);
+  });
+  sel.value = pick ? String(pick.index) : "";
+}
+function updateRelightLayerNote() {
+  var note = $("relCompNote"); if (!note) return;
+  if (pendingRelightLayer) {
+    note.textContent = "Pending: after passes generate, press " +
+      "Render relight + import to AE — relit frames import " +
+      "above “" + pendingRelightLayer.name + "” in comp “" +
+      pendingRelightLayer.compName + "” at its timing.";
+  } else if (compState.error) {
+    note.textContent = compState.error;
+  } else if (compState.layers.length) {
+    note.textContent = "Comp “" + compState.compName + "”: " +
+      compState.layers.length + " layer(s), " +
+      compState.selectedLayers.length + " selected in AE. " +
+      "Defaults to the first selected layer.";
+  } else {
+    note.textContent = "No comp layers read yet — open a comp " +
+      "in After Effects.";
+  }
+}
+function clearPendingRelightLayer() {
+  if (!pendingRelightLayer) return;
+  pendingRelightLayer = null;
+  updateRelightLayerNote();
+}
+function renderCompLayers() {
+  var visual = compState.layers.filter(isVisualLayer);
+  var lights = compState.layers.filter(function (l) {
+    return compLayerKind(l) === "light"; });
+  var head = $("stageCompName");
+  if (head) head.textContent = compState.error
+    ? compState.error
+    : compState.compName
+      ? "Comp “" + compState.compName + "” — " +
+        compState.layers.length + " layer(s), " +
+        compState.selectedLayers.length + " selected in AE."
+      : "No comp read yet — open a comp in After Effects.";
+  var box = $("stageCompLayers");
+  if (box) {
+    box.innerHTML = "";
+    if (!compState.layers.length) {
+      var empty = document.createElement("p");
+      empty.className = "hint emptyState";
+      empty.textContent = compState.error ||
+        "No layers in the active comp yet.";
+      box.appendChild(empty);
+    }
+    compState.layers.forEach(function (l) {
+      var row = document.createElement("div");
+      row.className = "compLayerRow" +
+        (l.selected ? " selected" : "") +
+        (l.enabled ? "" : " off");
+      var idx = document.createElement("span");
+      idx.className = "layerIndex";
+      idx.textContent = String(l.index);
+      var name = document.createElement("span");
+      name.className = "layerName"; name.textContent = l.name;
+      name.title = l.name;
+      row.appendChild(idx); row.appendChild(name);
+      function badge(text, cls) {
+        var b = document.createElement("span");
+        b.className = "layerBadge" + (cls ? " " + cls : "");
+        b.textContent = text; row.appendChild(b);
+      }
+      badge(l.kind, "kind");
+      if (l.hasMask) badge("mask", "on");
+      if (l.hasRotoBrush) badge("rotobrush", "on");
+      if (l.is3d) badge("3D");
+      if (l.selected) badge("selected", "on");
+      if (!l.enabled) badge("off");
+      box.appendChild(row);
+    });
+  }
+  fillLayerSelect("stageCharLayer", visual, compSel.character,
+                  visual.length ? null : "(no visual layers)");
+  fillLayerSelect("stagePlateLayer", visual, compSel.plate,
+                  "(none — no plate)");
+  fillLayerSelect("stageLightLayer", lights, compSel.light,
+                  lights.length ? null : "(no AE light layers)");
+  fillLayerSelect("relCompLayer", visual, compSel.relight,
+                  visual.length ? null : "(no visual layers)");
+  var lightSel = $("stageLightLayer");
+  if (lightSel)
+    lightSel.disabled = $("stageLightSource").value !== "ae" ||
+                        !lights.length;
+  updateRelightLayerNote();
+}
+function refreshCompLayers(quiet) {
+  if (compPollBusy) {
+    if (!quiet) status("Already reading comp layers…");
+    return;
+  }
+  compPollBusy = true;
+  host("amvfxCompLayersJson", {}, function (res) {
+    compPollBusy = false;
+    if (!res || res.indexOf("ERROR:") === 0) {
+      var msg = res ? res.replace(/^ERROR:/, "")
+        : "ExtendScript host did not respond " +
+          "(amvfxCompLayersJson).";
+      compState = { compName: "", layers: [],
+                    selectedLayers: [], error: msg };
+      // Quiet polls must not spam the status line every 3s;
+      // the comp headings carry the message instead.
+      if (compLayersSig !== "err:" + msg) {
+        compLayersSig = "err:" + msg;
+        renderCompLayers();
+      }
+      if (!quiet) status(msg, "err");
+      return;
+    }
+    var raw = res.indexOf("OK:") === 0 ? res.slice(3) : res;
+    var info;
+    try { info = JSON.parse(raw); }
+    catch (e) {
+      if (!quiet)
+        status("Comp layers reply unreadable: " + raw, "err");
+      return;
+    }
+    normalizeCompLayers(info);
+    resolveCompSelections();
+    // Skip the DOM rebuild when nothing rendered changed: a 3s
+    // poll rebuilding the list would lose scroll and flicker.
+    var sig = JSON.stringify([compState.compName, compState.layers,
+                              compState.selectedLayers, compSel]);
+    if (sig !== compLayersSig) {
+      compLayersSig = sig;
+      renderCompLayers();
+    }
+    if (!quiet)
+      status("Comp “" + compState.compName + "”: " +
+             compState.layers.length + " layer(s), " +
+             compState.selectedLayers.length +
+             " selected in AE.", "ok");
+  });
+}
+setInterval(function () {
+  if (document.hidden ||
+      (document.visibilityState &&
+       document.visibilityState !== "visible")) return;
+  if (activeTab !== "studio" && activeTab !== "stage") return;
+  refreshCompLayers(true);
+}, 3000);
+function pickFromLayerSelect(id) {
+  var sel = $(id);
+  if (!sel || sel.value === "") return null;
+  var layer = compLayerByIndex(parseInt(sel.value, 10));
+  return layer ? { index: layer.index, name: layer.name } : null;
+}
+[["stageCharLayer", "character"], ["stagePlateLayer", "plate"],
+ ["stageLightLayer", "light"], ["relCompLayer", "relight"]]
+ .forEach(function (pair) {
+  $(pair[0]).addEventListener("change", function () {
+    compSel[pair[1]] = pickFromLayerSelect(pair[0]);
+    compSelTouched[pair[1]] = true;
+  });
+});
+$("stageLightSource").addEventListener("change", function () {
+  var lights = compState.layers.filter(function (l) {
+    return compLayerKind(l) === "light"; });
+  $("stageLightLayer").disabled =
+    $("stageLightSource").value !== "ae" || !lights.length;
+});
+$("stageCompRefresh").addEventListener("click", function () {
+  refreshCompLayers(false); });
+$("relCompRefresh").addEventListener("click", function () {
+  refreshCompLayers(false); });
+renderCompLayers();
+
+/* Rig key for stage shadows: the enabled light named "key",
+ * else the first enabled light, else the first light. */
+function rigKeyLight() {
+  var key = null, firstEnabled = null;
+  state.lights.forEach(function (l) {
+    if (!l.enabled) return;
+    if (!firstEnabled) firstEnabled = l;
+    if (!key && String(l.name).toLowerCase() === "key") key = l;
+  });
+  var l = key || firstEnabled || state.lights[0];
+  return l ? { azimuth: l.azimuth, elevation: l.elevation,
+               name: l.name } : null;
+}
+var stageShadowBusy = false;
+$("stageCreateShadow").addEventListener("click", function () {
+  if (stageShadowBusy) {
+    status("Already creating a shadow layer…"); return; }
+  var character = compLayerByIndex(
+    (pickFromLayerSelect("stageCharLayer") || {}).index);
+  if (!character) {
+    status("Pick a character layer first — open a comp in " +
+           "After Effects and Refresh layers.", "err");
+    return;
+  }
+  var platePick = pickFromLayerSelect("stagePlateLayer");
+  var plate = platePick ? compLayerByIndex(platePick.index) : null;
+  if (plate && plate.index === character.index) {
+    status("Character and plate are the same layer — pick a " +
+           "different background plate (or none).", "err");
+    return;
+  }
+  var lightSource = $("stageLightSource").value === "ae"
+    ? "ae" : "rig";
+  var lightPick = pickFromLayerSelect("stageLightLayer");
+  var lightLayer = lightPick
+    ? compLayerByIndex(lightPick.index) : null;
+  if (lightSource === "ae" && !lightLayer) {
+    status("Pick an AE 3D light layer, or switch the shadow " +
+           "light source to the Relight rig key light.", "err");
+    return;
+  }
+  var payload = {
+    compName: compState.compName,
+    characterIndex: character.index,
+    characterName: character.name,
+    plateIndex: plate ? plate.index : null,
+    plateName: plate ? plate.name : null,
+    lightSource: lightSource,
+    lightIndex: lightSource === "ae" ? lightLayer.index : null,
+    lightName: lightSource === "ae" ? lightLayer.name : null,
+    rig: rigKeyLight(),
+    opacity: +$("stageShadow").value / 100,
+    softness: +$("stageSoft").value
+  };
+  stageShadowBusy = true;
+  $("stageCreateShadow").disabled = true;
+  status("Creating shadow layer for “" + character.name + "”…");
+  host("amvfxCreateStageShadowJson", payload, function (res) {
+    stageShadowBusy = false;
+    $("stageCreateShadow").disabled = false;
+    var msg = hostResult(res); if (msg === null) return;
+    status(msg, "ok");
+    refreshCompLayers(true);
+  });
+});
+
+/* Relight a comp layer: resolve its source through the host
+ * (same reply shape as the selected-clip button), set it as the
+ * Generate source, remember the layer so the relight render
+ * imports back above it, and start the existing generate flow. */
+var relCompBusy = false;
+$("relCompRelight").addEventListener("click", function () {
+  if (relCompBusy) {
+    status("Already resolving that layer…"); return; }
+  var pick = pickFromLayerSelect("relCompLayer");
+  var layer = pick ? compLayerByIndex(pick.index) : null;
+  if (!layer) {
+    status("Pick a comp layer first — open a comp in After " +
+           "Effects and Refresh layers.", "err");
+    return;
+  }
+  relCompBusy = true;
+  $("relCompRelight").disabled = true;
+  status("Resolving layer “" + layer.name + "” source…");
+  host("amvfxSelectedLayerSourceJson",
+       { index: layer.index, compName: compState.compName,
+         name: layer.name },
+       function (res) {
+    relCompBusy = false;
+    $("relCompRelight").disabled = false;
+    var raw = hostResult(res); if (raw === null) return;
+    var info;
+    try { info = JSON.parse(raw); }
+    catch (e) {
+      status("Layer source reply unreadable: " + raw, "err");
+      return;
+    }
+    if (!info.path) {
+      status("Layer “" + layer.name + "” has no resolvable " +
+             "source file" +
+             (info.note ? ": " + info.note : "."), "err");
+      return;
+    }
+    $("src").value = info.path;
+    state.selStart = (typeof info.start === "number")
+      ? info.start : -1;
+    state.selEnd = (typeof info.end === "number") ? info.end : -1;
+    previewSource(info.path); saveRemembered();
+    function firstNum(a, b) {
+      return (typeof a === "number") ? a
+        : (typeof b === "number" ? b : null); }
+    pendingRelightLayer = {
+      compName: compState.compName,
+      index: layer.index,
+      name: info.layerName || layer.name,
+      kind: info.kind || layer.kind,
+      inPoint: firstNum(info.inPoint, layer.inPoint),
+      outPoint: firstNum(info.outPoint, layer.outPoint),
+      startTime: firstNum(info.startTime, layer.startTime)
+    };
+    updateRelightLayerNote();
+    status("Source set from layer “" + pendingRelightLayer.name +
+           "”" + (info.note ? " " + info.note : "") +
+           " Generating passes — then press Render relight + " +
+           "import to AE and the relit frames land above that " +
+           "layer at its timing.", "ok");
+    $("gen").click();
   });
 });
 

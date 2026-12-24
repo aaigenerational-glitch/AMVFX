@@ -1833,8 +1833,45 @@ button.home-card{text-align:left;font:inherit;color:var(--text)}
   .audio-wave canvas{height:40px}
   .tl-audio-note{display:none}
 }
+/* Unified Workspace Phase 1 (John 2026-12-24 photos): fixed frame,
+   preview + timeline never unmount, modes swap rails only. */
+:root{--ws-left:248px;--ws-right:336px;--ws-timeline:240px;--ws-top:48px}
+#content:has(> #section-workspace.active){overflow:hidden;padding:12px}
+#section-workspace.active{display:flex;flex-direction:column;gap:8px;
+  height:calc(100dvh - 24px);max-width:none;margin:0;padding:0}
+.ws-top{flex:0 0 var(--ws-top);display:flex;align-items:center;gap:8px;
+  padding:8px 12px;border:1px solid #ffffff1a;border-radius:12px;background:var(--panel)}
+.ws-top button{min-height:32px;padding:6px 16px;border-radius:8px;cursor:pointer}
+.ws-top button.on{background:var(--accent);color:var(--on-accent);font-weight:700}
+.ws-top-spacer{flex:1}
+.ws-main{flex:1;min-height:0;display:grid;gap:8px;
+  grid-template-columns:var(--ws-left) minmax(480px,1fr) var(--ws-right)}
+#ws-left,#ws-right{min-height:0;overflow-y:auto;overflow-x:hidden;
+  border:1px solid #ffffff1a;border-radius:12px;background:var(--panel);padding:12px}
+#ws-centre{display:flex;flex-direction:column;gap:8px;min-width:480px;min-height:0}
+#ws-preview{flex:1;min-height:320px;display:flex;background:#000;
+  border:1px solid #ffffff1a;border-radius:12px;overflow:hidden}
+#ws-preview .tl-preview{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+#ws-preview img{max-width:100%;max-height:100%;object-fit:contain}
+#ws-transport{flex:0 0 40px;display:flex;align-items:center}
+#ws-transport .tl-transport{flex:1}
+#ws-timeline{flex:0 0 var(--ws-timeline);min-height:160px;max-height:360px;
+  overflow:auto;border:1px solid #ffffff1a;border-radius:12px;background:var(--panel);padding:8px 12px}
+.ws-mode-panel .section{display:block;max-width:none;margin:0;padding:0;animation:none}
+.ws-mode-panel .studio-head h2{font-size:20px}
+/* Internal studio previews/centres never compete with programme preview */
+.ws-mode-panel .mbl-centre,.ws-mode-panel .cc-centre,
+.ws-mode-panel .stage-centre,.ws-mode-panel .tl-workspace{display:none!important}
+.ws-mode-panel .mbl-grid,.ws-mode-panel .cc-grid,.ws-mode-panel .stage-grid{
+  display:flex;flex-direction:column;gap:8px;height:auto}
+@media (max-width:1500px){:root{--ws-left:208px;--ws-right:288px}}
+@media (max-width:1380px){:root{--ws-left:48px;--ws-right:288px}
+  #ws-left{padding:8px 4px;overflow:hidden}}
+@media (max-height:820px){:root{--ws-timeline:176px}}
 @media (forced-colors: active){
-  /* Restated bundle 13-17 surfaces (final block wins). */
+  /* Restated bundle
+  .ws-top,#ws-left,#ws-right,#ws-timeline,#ws-preview{border:1px solid CanvasText}
+  #ws-rig-lanes{border-bottom:1px solid CanvasText} 13-17 surfaces (final block wins). */
   .engine-banner,.tour-card,.cc-draft-banner,.job-failure,
   .cc-node,.cc-gallery,.cc-still-card,.gen-queue-row,
   .rel-anim-lights,.tl-marker-chip,.stage-extra-row,.cc-group{
@@ -2687,4 +2724,40 @@ button[aria-pressed="true"].studio-hold-before{
   .cc-centre,.stage-centre{min-height:420px}
   .stage-browser,.stage-inspector{overflow:visible}
   .stage-deck{overflow:visible}
+}
+
+
+/* Unified Workspace Phase 2: Generate/Relight rail split */
+#ws-preview{position:relative}
+#ws-preview .light-handle{position:absolute;z-index:5;transform:translate(-50%,-50%)}
+.ws-left-panel h3{margin:4px 0 8px}
+.ws-left-panel .gen-pass-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ws-mode-panel #gen-player{display:none!important}
+#ws-rig-lanes{border-bottom:1px solid #ffffff1a;padding-bottom:6px;margin-bottom:6px}
+#ws-rig-lanes .rig-chain-strip{display:flex;gap:8px;overflow-x:auto}
+#ws-gen-status .progress{margin:0 0 6px}
+.ws-scopes-dock{margin-top:8px}
+.ws-scopes-dock canvas{max-width:100%}
+#ws-gen-run.primary{font-weight:700}
+
+/* Unified Workspace Phase 3: Stage/Color rails + chain lanes */
+#ws-stage-lanes,#ws-cc-lanes{border-bottom:1px solid #ffffff1a;padding-bottom:6px;margin-bottom:6px}
+#ws-stage-lanes .rig-chain-strip{display:flex;gap:8px;overflow-x:auto}
+#ws-cc-lanes .cc-chain{display:flex;gap:8px;overflow-x:auto}
+.ws-rail-deck{margin-top:8px;border:1px solid #ffffff1a;border-radius:8px;padding:6px 8px}
+.ws-rail-deck>summary{cursor:pointer;font-weight:600}
+.ws-follow-key{display:block;margin-bottom:8px}
+.ws-pad-override-off{opacity:.45;pointer-events:none}
+.ws-left-panel .cc-looks,.ws-left-panel .stage-browser{max-height:none}
+/* Unified Workspace Phase 4: Export pieces panel */
+#ws-export-groups{display:grid;gap:6px;margin-bottom:10px}
+#ws-export-groups label{display:flex;gap:8px;align-items:center}
+[data-ws-panel="export"] label{display:block;margin-bottom:10px}
+[data-ws-panel="export"] select,[data-ws-panel="export"] input[type="text"],
+#ws-export-dest{width:100%;margin-top:4px}
+#ws-export-status{padding:4px 2px;font-size:12px}
+#ws-export-result{margin-top:8px;font-size:12px;line-height:1.45}
+@media (forced-colors:active){
+  #ws-stage-lanes,#ws-cc-lanes,.ws-rail-deck{border-color:CanvasText}
+  #ws-export-groups label{color:CanvasText}
 }

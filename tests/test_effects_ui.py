@@ -36,15 +36,13 @@ CSS = _read("desktop", "renderer", "styles.css")
 
 
 def test_color_correction_tab_between_stage_and_presets():
-    # v0.295.0 IA: Relight -> Color Correction -> Timeline ->
-    # Stage (Work), then Looks & Presets (Library).
-    assert 'data-section="color"' in HTML
-    assert "Color Correction</button>" in HTML
-    assert HTML.index('data-section="relight"') < \
-        HTML.index('data-section="color"') < \
-        HTML.index('data-section="timeline"') < \
-        HTML.index('data-section="stage"') < \
-        HTML.index('data-section="presets"')
+    # v0.305.0 Unified Workspace: Color is a mode tab inside
+    # Workspace (Generate/Relight/Stage/Color), not a nav peer.
+    assert 'data-ws-mode="color"' in HTML
+    assert HTML.index('data-ws-mode="generate"') < \
+        HTML.index('data-ws-mode="relight"') < \
+        HTML.index('data-ws-mode="stage"') < \
+        HTML.index('data-ws-mode="color"')
     assert '<section id="section-color" class="section cc-section" aria-label="Color Correction">' \
         in HTML
 

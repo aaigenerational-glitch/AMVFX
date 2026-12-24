@@ -439,7 +439,15 @@ function pauseOffscreenPlayers(activeSection, reason) {
       "press Play to resume.";
   }
 }
+const WS_MODES = ["generate", "relight", "stage", "color",
+                  "export"];
 function goto(section) {
+  // Unified Workspace: old studio sections are modes, not rooms.
+  if (WS_MODES.includes(section) || section === "timeline") {
+    if (typeof setWorkspaceMode === "function" &&
+        section !== "timeline") setWorkspaceMode(section);
+    section = "workspace";
+  }
   const navSection = (section === "latest" ||
     section === "archive") ? "updates" : section;
   document.body.dataset.section = section;
@@ -477,7 +485,7 @@ function goto(section) {
   if (section === "color" &&
       typeof refreshCcJobInfo === "function")
     refreshCcJobInfo();
-  if (section === "timeline" &&
+  if (section === "workspace" &&
       typeof enterTimelineWorkspace === "function")
     enterTimelineWorkspace();
   if (typeof syncJobContext === "function") syncJobContext();
@@ -6584,7 +6592,9 @@ function syncLightHandle() {
   renderLightHandles(); // per-light handles for the rest of the rig
 }
 function setLightFromPointer(e, lightName) {
-  const stage = $("rel-stage").getBoundingClientRect();
+  const host = $("ws-preview");
+  const stage = ((host && host.contains(lightHandle))
+    ? host : $("rel-stage")).getBoundingClientRect();
   if (!stage.width || !stage.height) return;
   // Invert the preview zoom (bundle 12): the pointer is in stage
   // pixels, azimuth/elevation live in frame fractions.
@@ -7650,7 +7660,9 @@ function lightEditorChanged(field, value) {
   queueLiveRelight();
 }
 function renderLightHandles() {
-  const stage = $("rel-stage");
+  const stage = ($("ws-preview") &&
+    $("ws-preview").contains(lightHandle))
+    ? $("ws-preview") : $("rel-stage");
   if (!stage) return;
   const lights = ensureRelightLights()
     .filter((l) => l.name !== "key");
@@ -21034,3 +21046,424 @@ function buildStageShell() {
 }
 buildCcPhase3();
 buildStageShell();
+
+// ---- Unified Workspace Phase 1 (John 2026-12-24) ------------------
+// One frame: preview + transport + timeline mount once and never
+// unmount; Generate/Relight/Stage/Color modes swap rail panels only.
+// Existing studio subtrees are moved, never rebuilt (ids/handlers/
+// settings preserved); their internal centres are CSS-hidden so the
+// programme preview is the only preview.
+let wsMode = "relight";
+function wsSyncPreview() {
+  const img = $("tl-preview");
+  if (!img) return;
+  const sources = {
+    relight: ["rel-overlay", "rel-frame"],
+    // Grade over the composite/relit frame: before a grade
+    // render exists the programme shows what it will grade.
+    color: ["cc-after", "stage-img", "rel-overlay", "rel-frame"],
+    // Composite ALWAYS; before it exists the source/plate frame
+    // shows by default — never a void.
+    stage: ["stage-img", "stage-plate-preview-img",
+            "rel-overlay", "rel-frame"],
+    generate: ["gen-poster", "gen-preview-img"],
+  }[wsMode] || [];
+  for (const id of sources) {
+    const el = $(id);
+    const src = el && (el.currentSrc || el.src);
+    if (src && !src.endsWith("/")) {
+      if (img.src !== src) img.src = src;
+      const empty = $("tl-preview-empty");
+      if (empty) empty.hidden = true;
+      return;
+    }
+  }
+}
+function setWorkspaceMode(mode) {
+  if (!WS_MODES.includes(mode)) return;
+  wsMode = mode;
+  document.querySelectorAll("[data-ws-mode]").forEach((b) => {
+    const on = b.dataset.wsMode === mode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("[data-ws-panel]").forEach((p) => {
+    p.hidden = p.dataset.wsPanel !== mode;
+  });
+  document.querySelectorAll("[data-ws-left]").forEach((p) => {
+    p.hidden = p.dataset.wsLeft !== mode;
+  });
+  // Every mode owns its left rail now (Phase 3); the old
+  // timeline sources/inspector rails stay parked hidden.
+  const sources = document.querySelector(".tl-sources");
+  if (sources) sources.hidden = true;
+  const rail = document.querySelector(".tl-inspector-rail");
+  if (rail) rail.hidden = true;
+  const stageLanes = $("ws-stage-lanes");
+  if (stageLanes) stageLanes.hidden = mode !== "stage";
+  const ccLanes = $("ws-cc-lanes");
+  if (ccLanes) ccLanes.hidden = mode !== "color";
+  if (mode === "stage" &&
+      typeof wsStageAutoOffer === "function") wsStageAutoOffer();
+  const genRun = $("ws-gen-run");
+  if (genRun) genRun.hidden = mode !== "generate";
+  const rig = $("ws-rig-lanes");
+  if (rig) rig.hidden = mode !== "relight";
+  const genStatus = $("ws-gen-status");
+  if (genStatus) genStatus.hidden = mode !== "generate";
+  document.querySelectorAll(
+    "#ws-preview .light-handle").forEach((el) => {
+      el.hidden = mode !== "relight";
+    });
+  // Playhead/selection untouched: preview, transport and timeline
+  // nodes are never moved or rebuilt on a mode switch.
+  wsSyncPreview();
+  if (mode === "color" && typeof refreshCcJobInfo === "function")
+    refreshCcJobInfo();
+}
+function initUnifiedWorkspace() {
+  const left = $("ws-left"), right = $("ws-right");
+  if (!left || !right) return;
+  const sources = document.querySelector(".tl-sources");
+  if (sources) left.appendChild(sources);
+  const rail = document.querySelector(".tl-inspector-rail");
+  if (rail) left.appendChild(rail);
+  const previewBox = $("tl-preview-box");
+  if (previewBox) $("ws-preview").appendChild(previewBox);
+  const transport = document.querySelector(".tl-transport");
+  if (transport) $("ws-transport").appendChild(transport);
+  const host = $("tl-editor-host");
+  if (host) $("ws-timeline").appendChild(host);
+  for (const mode of WS_MODES) {
+    const section = $("section-" + mode);
+    const panel = document.querySelector(
+      `[data-ws-panel="${mode}"]`);
+    if (section && panel) panel.appendChild(section);
+  }
+  document.querySelectorAll("[data-ws-mode]").forEach((b) =>
+    b.addEventListener("click", () => setWorkspaceMode(b.dataset.wsMode)));
+  const exp = $("ws-export");
+  if (exp) exp.addEventListener("click", () =>
+    setWorkspaceMode("export"));
+  setWorkspaceMode(wsMode);
+}
+// ---- Unified Workspace Phase 2: Generate + Relight modes --------
+// Generate splits rails (source+passes left, profile/speed/output
+// right, primary action in top bar, progress in timeline status).
+// Relight: looks left, inspector right, rig chain as timeline lane
+// group, light handles overlay the programme preview, scopes in a
+// collapsed dock. Nodes moved, never rebuilt.
+function initWorkspacePhase2() {
+  const genLeft = document.querySelector(
+    '[data-ws-left="generate"]');
+  const relLeft = document.querySelector(
+    '[data-ws-left="relight"]');
+  const gen = $("section-generate");
+  if (gen && genLeft && !genLeft.dataset.done) {
+    genLeft.dataset.done = "1";
+    const srcRow = $("gen-input") &&
+      $("gen-input").closest(".row");
+    const head = document.createElement("h3");
+    head.textContent = "Source clip";
+    genLeft.appendChild(head);
+    if (srcRow) genLeft.appendChild(srcRow);
+    const passes = $("gen-pass-cards") &&
+      $("gen-pass-cards").closest("details");
+    if (passes) genLeft.appendChild(passes);
+    for (const id of ["gen-contact-sheet", "gen-previews"]) {
+      const el = $(id); if (el) genLeft.appendChild(el);
+    }
+    const status = $("ws-gen-status");
+    const progress = $("gen-progress");
+    if (status && progress) status.appendChild(progress);
+    const topRun = $("ws-gen-run");
+    if (topRun) topRun.addEventListener("click", () => {
+      const run = $("gen-run"); if (run) run.click();
+    });
+  }
+  const looks = $("rel-looks-column");
+  if (looks && relLeft && !relLeft.dataset.done) {
+    relLeft.dataset.done = "1";
+    relLeft.appendChild(looks);
+    // Rig chain -> timeline lane group (lanes stay mounted below).
+    const rig = $("rel-rig-chain"), lanes = $("ws-rig-lanes");
+    if (rig && lanes) lanes.appendChild(rig);
+    // Hold-before + scopes out of hidden centre: hold into right
+    // inspector head, scopes into collapsed dock there.
+    const tools = $("rel-tools-column");
+    const hold = $("rel-hold-before");
+    if (tools && hold) tools.insertBefore(hold, tools.firstChild);
+    const scopes = $("rel-scopes-wrap");
+    if (tools && scopes) {
+      const dock = document.createElement("details");
+      dock.className = "ws-scopes-dock";
+      dock.innerHTML = "<summary>Scopes</summary>";
+      dock.appendChild(scopes);
+      tools.appendChild(dock);
+    }
+    // Light handles overlay programme preview (drag math reads
+    // ws-preview rect); extra handles re-render into same host.
+    const preview = $("ws-preview");
+    if (preview && lightHandle) {
+      preview.appendChild(lightHandle);
+      if (typeof renderLightHandles === "function")
+        renderLightHandles();
+      if (typeof syncLightHandle === "function")
+        syncLightHandle();
+    }
+  }
+}
+// ---- Unified Workspace Phase 3: Stage + Color + flow wiring ----
+// Stage: sources left, inspector right, composite always in the
+// programme preview, stage chain as timeline lane group. Color:
+// looks left, tools/inspector right, CC chain as lane group,
+// scopes collapsed dock, history/gallery/snapshots/draft as
+// collapsed left-rail decks (never centre). Flow: one project
+// state — rig key light drives stage shadow geometry (XYZ pad
+// is the named override), job alpha auto-offered in Stage,
+// clean-plate background one click. Nodes moved, never rebuilt.
+function wsRigKeyToStageXyz(azimuth, elevation) {
+  // Mirror of amvfx.character_stage.rig_key_light_position:
+  // azimuth 0 front, 90 right, 180 back, 270 left.
+  const az = ((azimuth % 360) + 360) % 360 * Math.PI / 180;
+  const elDeg = Math.max(-80, Math.min(85, elevation));
+  const el = elDeg * Math.PI / 180;
+  const horiz = 1.6 * Math.cos(el);
+  return [horiz * Math.sin(az),
+          0.35 + (Math.sin(el) + 0.5) * 1.1,
+          horiz * Math.cos(az)];
+}
+function wsSyncStageShadowFromRig() {
+  const follow = $("stage-follow-key");
+  if (!follow || !follow.checked) return;
+  const az = Number(($("rel-az") || {}).value);
+  const el = Number(($("rel-el") || {}).value);
+  if (!Number.isFinite(az) || !Number.isFinite(el)) return;
+  const [x, y, z] = wsRigKeyToStageXyz(az, el);
+  const set = (id, v) => {
+    const elx = $(id);
+    if (elx) { elx.value = v.toFixed(2);
+      elx.dispatchEvent(new Event("input")); }
+  };
+  set("stage-light-x", x); set("stage-light-y", y);
+  set("stage-light-z", z);
+  const align = $("stage-light-align");
+  if (align) align.value = "";
+  const hint = $("stage-light-hint");
+  if (hint) hint.textContent =
+    `Shadow follows the Relight key light (azimuth ` +
+    `${Math.round(az)}°, elevation ${Math.round(el)}°): ` +
+    "shadow falls opposite the key. Untick Follow rig key " +
+    "to override with the XYZ pad.";
+}
+function wsStageAutoOffer() {
+  // Alpha from the job, auto-offered: character defaults to the
+  // current job (its alpha plate) when nothing is picked yet.
+  const job = (($("rel-job") || {}).value ||
+               ($("cc-job") || {}).value || "").trim();
+  const char = $("stage-char");
+  if (job && char && !char.value.trim()) {
+    char.value = job;
+    char.dispatchEvent(new Event("input"));
+    const status = $("stage-status");
+    if (status && !status.textContent)
+      status.textContent = "Character = current job alpha " +
+        "(auto). Replace background: Use clean plate, or pick " +
+        "a plate in Sources.";
+  }
+  wsSyncStageShadowFromRig();
+  wsSyncPreview();
+}
+function wsDeck(label, el) {
+  const dock = document.createElement("details");
+  dock.className = "ws-rail-deck";
+  dock.innerHTML = `<summary>${label}</summary>`;
+  if (el) dock.appendChild(el);
+  return dock;
+}
+function initWorkspacePhase3() {
+  const stageLeft = document.querySelector(
+    '[data-ws-left="stage"]');
+  const colorLeft = document.querySelector(
+    '[data-ws-left="color"]');
+  // --- Stage mode ---
+  const browser = document.querySelector(".stage-browser");
+  if (browser && stageLeft && !stageLeft.dataset.done) {
+    stageLeft.dataset.done = "1";
+    stageLeft.appendChild(browser);
+    const chain = document.querySelector(".stage-chain");
+    const lanes = $("ws-stage-lanes");
+    if (chain && lanes) lanes.appendChild(chain);
+    const inspector = document.querySelector(
+      ".stage-inspector");
+    const hold = $("stage-hold-before");
+    if (inspector && hold)
+      inspector.insertBefore(hold, inspector.firstChild);
+    const scopes = document.querySelector(
+      ".stage-scopes-dock");
+    if (inspector && scopes)
+      inspector.appendChild(wsDeck("Scopes", scopes));
+    // Follow-rig-key toggle at the head of the XYZ light group:
+    // the pad becomes the named override.
+    const lightGroup = document.querySelector(
+      '[data-stage-group="light"] .stage-group-body');
+    if (lightGroup && !$("stage-follow-key")) {
+      const label = document.createElement("label");
+      label.className = "check ws-follow-key";
+      label.innerHTML =
+        '<input type="checkbox" id="stage-follow-key" checked> ' +
+        "Follow rig key light — shadow direction follows " +
+        "Relight (untick to override with XYZ pad)";
+      lightGroup.insertBefore(label, lightGroup.firstChild);
+      $("stage-follow-key").addEventListener("change", (e) => {
+        const on = e.target.checked;
+        for (const id of ["stage-light-x", "stage-light-y",
+                          "stage-light-z", "stage-light-align"]) {
+          const el = $(id); if (el) el.disabled = on;
+        }
+        const pad = $("stage-light-pad");
+        if (pad) pad.classList.toggle("ws-pad-override-off", on);
+        if (on) wsSyncStageShadowFromRig();
+      });
+      for (const id of ["stage-light-x", "stage-light-y",
+                        "stage-light-z", "stage-light-align"]) {
+        const el = $(id); if (el) el.disabled = true;
+      }
+      for (const id of ["rel-az", "rel-el"]) {
+        const el = $(id);
+        if (el) el.addEventListener("input",
+          wsSyncStageShadowFromRig);
+      }
+      wsSyncStageShadowFromRig();
+    }
+  }
+  // --- Color mode ---
+  const looks = document.querySelector(".cc-looks");
+  if (looks && colorLeft && !colorLeft.dataset.done) {
+    colorLeft.dataset.done = "1";
+    colorLeft.appendChild(looks);
+    // History/gallery/snapshots/draft: collapsed rail decks,
+    // never centre (the v0.300 photo-1 failure).
+    for (const [label, el] of [
+        ["Draft recovery", $("cc-draft-banner")],
+        ["Snapshots", $("cc-snapshots")],
+        ["Gallery stills",
+         document.querySelector(".cc-gallery")]]) {
+      if (el) { el.hidden = false;
+        colorLeft.appendChild(wsDeck(label, el)); }
+    }
+    const history = $("cc-history-panel");
+    if (history) { history.open = false;
+      colorLeft.appendChild(history); }
+    const draftStatus = $("cc-draft-status");
+    if (draftStatus) colorLeft.appendChild(draftStatus);
+    const chainbar = document.querySelector(".cc-chainbar");
+    const lanes = $("ws-cc-lanes");
+    if (chainbar && lanes) lanes.appendChild(chainbar);
+    const right = document.querySelector(".cc-right");
+    const hold = $("cc-hold-before");
+    if (right && hold)
+      right.insertBefore(hold, right.firstChild);
+    const scopes = document.querySelector(
+      ".cc-centre .cc-scopes-dock");
+    if (right && scopes)
+      right.appendChild(wsDeck("Scopes", scopes));
+  }
+}
+
+// ---- Unified Workspace Phase 4: Export all pieces --------------
+// Export mode: piece-group checkboxes + exclusive format +
+// destination in the right inspector; progress in the timeline
+// status strip; preview/timeline never unmount.
+function wsExportGroups() {
+  return [...document.querySelectorAll("[data-ws-piece]")]
+    .filter((c) => c.checked).map((c) => c.dataset.wsPiece);
+}
+async function wsExportPieces() {
+  const status = $("ws-export-status");
+  const result = $("ws-export-result");
+  const say = (t) => {
+    if (status) { status.hidden = false; status.textContent = t; }
+    timelineStatus(t);
+  };
+  if (!relTimeline) {
+    say("Load a job first — there is no timeline to export.");
+    return;
+  }
+  const groups = wsExportGroups();
+  if (!groups.length) {
+    say("Tick at least one piece group to export.");
+    return;
+  }
+  if (typeof syncTimelineFromStudio === "function")
+    syncTimelineFromStudio();
+  const job = ($("rel-job") || {}).value?.trim() ||
+    relTimeline.job_dir || "";
+  const dest = ($("ws-export-dest") || {}).value?.trim() || "";
+  say("Exporting pieces…");
+  const started = await api("POST",
+    "/api/timeline/export-pieces",
+    {timeline: relTimeline, job_dir: job, groups,
+     output_mode: ($("ws-export-mode") || {}).value ||
+       "sequence",
+     out_dir: dest || undefined,
+     frame_range: typeof workAreaPayload === "function"
+       ? workAreaPayload(job) : undefined})
+    .catch((e) => ({error: e.message}));
+  if (!started || started.error || !started.job_id) {
+    say("Export pieces unavailable (" +
+      ((started && started.error) || "no job started") + ")");
+    return;
+  }
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400));
+    const poll = await api("GET",
+      "/api/job?id=" + encodeURIComponent(started.job_id))
+      .catch(() => null);
+    if (!poll) continue;
+    if (poll.stage) say(poll.stage);
+    if (poll.status === "done") {
+      const r = poll.result || {};
+      const pieces = (r.pieces || []).length;
+      const skipped = (r.skipped || []).map(
+        (s) => s.piece + ": " + s.reason).join("; ");
+      say(`Exported ${pieces} piece(s) → ${r.out_dir || ""}` +
+        (r.manifest_path ? ` · manifest ${r.manifest_path}` : ""));
+      if (result) result.textContent =
+        `${pieces} piece(s): ` +
+        (r.pieces || []).map((p) => p.id).join(", ") +
+        (skipped ? ` · skipped — ${skipped}` : "") +
+        ((r.warnings || []).length
+          ? ` · ⚠ ${r.warnings.join("; ")}` : "");
+      return;
+    }
+    if (poll.status === "error" || poll.status === "cancelled") {
+      say("Export pieces " + poll.status + ": " +
+        (poll.error || poll.stage || ""));
+      return;
+    }
+  }
+}
+function initWorkspacePhase4() {
+  const run = $("ws-export-run");
+  if (run && !run.dataset.done) {
+    run.dataset.done = "1";
+    run.addEventListener("click", wsExportPieces);
+  }
+}
+initUnifiedWorkspace();
+initWorkspacePhase2();
+initWorkspacePhase3();
+initWorkspacePhase4();
+setWorkspaceMode(wsMode);
+// Programme preview stays fresh: preset/look/stage renders change
+// their studio img src; mirror into the one preview immediately.
+if (typeof MutationObserver !== "undefined") {
+  const obs = new MutationObserver(() => wsSyncPreview());
+  for (const id of ["rel-overlay", "rel-frame", "cc-after",
+                    "stage-img"]) {
+    const el = $(id);
+    if (el) obs.observe(el, {attributes: true,
+      attributeFilter: ["src", "hidden"]});
+  }
+}

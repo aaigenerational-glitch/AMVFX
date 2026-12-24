@@ -307,12 +307,16 @@ def test_scriptui_tilde_defaults_and_empty_source_guard():
     assert panel.count("!out || !out.exists") >= 4
 
 
-def test_cep_light_drag_is_relative():
+def test_cep_light_drag_is_absolute_one_to_one():
+    # v0.305.0 (John: circles "move away"): relative dAz made the
+    # handle move ~2.64x the mouse. Absolute grab-offset tracking
+    # with continuity-branch asin inverse replaces it; the old
+    # snap-180-to-0 inverse chose the front branch unconditionally.
     main = _src(os.path.join("AE", "cep-extension", "client",
                              "main.js"))
-    assert "var startAz = light.azimuth" in main
-    # The asin inverse that snapped 180 -> 0 is gone from drag.
-    assert "Math.asin" not in main
+    assert "dragTargetPercent" in main
+    assert "lightFromHandlePos" in main
+    assert "var startAz = light.azimuth" not in main
 
 
 # ------------------------------------------------- Resolve/host_layout

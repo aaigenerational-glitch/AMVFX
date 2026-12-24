@@ -132,8 +132,8 @@ def test_timeline_render_work_area(tmp_path):
 
 
 def test_version_v290():
-    assert _read("VERSION").strip() == "0.300.0"
-    assert '__version__ = "0.300.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.300.0"' in _read(
+    assert _read("VERSION").strip() == "0.305.0"
+    assert '__version__ = "0.305.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.305.0"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

@@ -154,8 +154,8 @@ def test_frame_sync_both_ways_no_render_storm():
     # Leaving Color Correction pauses graded playback; entering
     # Relight renders a frame synced from CC.
     goto = JS.index("function goto(section)")
-    assert "ccPausePlayback" in JS[goto:goto + 1800]
-    assert "relightSyncDirty" in JS[goto:goto + 1800]
+    assert "ccPausePlayback" in JS[goto:goto + 2600]
+    assert "relightSyncDirty" in JS[goto:goto + 2600]
 
 
 def test_drop_anywhere_routing():
@@ -194,8 +194,8 @@ def test_recent_projects_ui():
 
 def test_bundle23_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.300.0"
-    assert __version__ == "0.300.0"
-    assert '"version": "0.300.0"' in _read(
+    assert _read("VERSION").strip() == "0.305.0"
+    assert __version__ == "0.305.0"
+    assert '"version": "0.305.0"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

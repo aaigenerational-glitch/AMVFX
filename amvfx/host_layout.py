@@ -515,7 +515,7 @@ def _chain_rows(chain):
     return [r for r in chain["rows"] if not r["passthrough"]]
 
 
-def fusion_setting(job_dir):
+def fusion_setting(job_dir, chain=None):
     """Fusion .setting text: Loader per layer/pass + Merge chain.
 
     Guides are passthrough Loaders (labelled in comments,
@@ -523,7 +523,7 @@ def fusion_setting(job_dir):
     Blend, ending in MediaOut (Resolve Fusion output) with the
     chain end as ActiveTool for the viewer. WIP: not yet
     pasted into a real Fusion/Resolve."""
-    chain = merge_chain_plan(job_dir)
+    chain = chain or merge_chain_plan(job_dir)
     tools = []
     for i, row in enumerate(chain["rows"]):
         label = ("GUIDE passthrough: " if row["guide"]
@@ -645,7 +645,7 @@ def fusion_setting(job_dir):
             "}\n")
 
 
-def nuke_script(job_dir):
+def nuke_script(job_dir, chain=None):
     """Nuke .nk fragment: Read per layer/pass + Merge2 chain.
 
     Guides are passthrough Reads labelled GUIDE (unwired); the
@@ -653,7 +653,7 @@ def nuke_script(job_dir):
     input 1 = foreground/top, operation + mix from blend/
     opacity), ending in Viewer + Write. WIP: not yet pasted
     into a real Nuke."""
-    chain = merge_chain_plan(job_dir)
+    chain = chain or merge_chain_plan(job_dir)
     blocks = []
     for i, row in enumerate(chain["rows"]):
         label = _PASS_LABEL.get(row["name"],
@@ -864,3 +864,115 @@ def transfer_file(job_dir, host, timeline=None):
             "timeline_path": timeline_path, "paths": paths,
             "instructions": instructions,
             "warnings": warnings}
+
+
+# ------------------------------------------------------------------
+# Export-pieces manifest consumption (Unified Workspace Phase 4)
+def read_export_manifest(export_dir):
+    """Validated amvfx-export-pieces manifest dict, or ValueError."""
+    path = os.path.join(str(export_dir), "manifest.json")
+    data = _read_json(path)
+    if not isinstance(data, dict) or \
+            data.get("kind") != "amvfx-export-pieces":
+        raise ValueError(
+            f"{path} is not an AMVFX export-pieces manifest; "
+            "run Export layers from the Workspace timeline first")
+    if not isinstance(data.get("pieces"), list) or \
+            not data["pieces"]:
+        raise ValueError(f"{path} lists no pieces")
+    return data
+
+
+_CHAIN_KINDS = ("source", "pass", "relight", "overlay", "light",
+                "stage")
+
+
+def manifest_chain_plan(export_dir):
+    """Merge-chain rows from an export-pieces manifest.
+
+    Layer/overlay/relight/stage pieces form the chain in manifest
+    order (blend/opacity/timing preserved); composite/graded/
+    pass/clean-plate pieces are guide passthroughs. With no layer
+    pieces the composite (else first piece) is the base."""
+    export_dir = str(export_dir)
+    manifest = read_export_manifest(export_dir)
+    pieces = [p for p in manifest["pieces"]
+              if isinstance(p, dict) and p.get("path")]
+    chain_pieces = [p for p in pieces
+                    if p.get("kind") in _CHAIN_KINDS
+                    and p.get("group") in ("layers", "overlays",
+                                           "relit", "stage")]
+    base_id = None
+    if not chain_pieces:
+        base = next((p for p in pieces
+                     if p.get("kind") == "composite"),
+                    pieces[0] if pieces else None)
+        base_id = base.get("id") if base else None
+    frame_start = int((manifest.get("frame_range") or {})
+                      .get("start") or 0)
+    rows, used = [], set()
+    for piece in pieces:
+        pid = str(piece.get("id") or "piece")
+        node, n = "AMVFX_" + _slug(pid), 2
+        while node in used:
+            node = f"AMVFX_{_slug(pid)}_{n}"
+            n += 1
+        used.add(node)
+        blend = str(piece.get("blend") or "normal")
+        if blend not in BLEND_MODES:
+            blend = "normal"
+        try:
+            opacity = max(0.0, min(
+                100.0, float(piece.get("opacity", 100))))
+        except (TypeError, ValueError):
+            opacity = 100.0
+        frames = int(piece.get("frames") or 0)
+        in_chain = piece in chain_pieces or pid == base_id
+        rows.append({
+            "node": node, "name": str(piece.get("name") or pid),
+            "kind": str(piece.get("kind") or ""),
+            "pattern": _fwd(os.path.join(
+                export_dir, str(piece["path"]))),
+            "first": 1 if "%04d" in str(piece["path"]) else None,
+            "last": frames if "%04d" in str(piece["path"])
+            else None,
+            "color": None, "blend": blend,
+            "opacity": opacity / 100.0,
+            "guide": not in_chain, "enabled": True,
+            "passthrough": not in_chain,
+            "start_frame": frame_start, "in_frame": 1,
+            "duration_frames": frames,
+            "notes": list(piece.get("notes") or [])})
+    return {"rows": rows,
+            "warnings": list(manifest.get("warnings") or []),
+            "missing": [], "timeline": True,
+            "manifest": manifest}
+
+
+def fusion_setting_from_manifest(export_dir):
+    """Fusion .setting built from an export-pieces manifest."""
+    return fusion_setting(
+        export_dir, chain=manifest_chain_plan(export_dir))
+
+
+def nuke_script_from_manifest(export_dir):
+    """Nuke .nk fragment built from an export-pieces manifest."""
+    return nuke_script(
+        export_dir, chain=manifest_chain_plan(export_dir))
+
+
+def write_manifest_layouts(export_dir):
+    """Write Fusion/Nuke layouts beside the export manifest."""
+    fusion = os.path.join(str(export_dir), "AMVFX_Fusion.setting")
+    nuke = os.path.join(str(export_dir), "AMVFX_Nuke.nk")
+    with open(fusion, "w") as f:
+        f.write(fusion_setting_from_manifest(export_dir))
+    with open(nuke, "w") as f:
+        f.write(nuke_script_from_manifest(export_dir))
+    chain = manifest_chain_plan(export_dir)
+    return {"export_dir": str(export_dir), "fusion": fusion,
+            "nuke": nuke, "paths": [fusion, nuke],
+            "chain": [r["name"] for r in _chain_rows(chain)],
+            "guides": [r["name"] for r in chain["rows"]
+                       if r["passthrough"]],
+            "warnings": chain["warnings"], "wip": True}

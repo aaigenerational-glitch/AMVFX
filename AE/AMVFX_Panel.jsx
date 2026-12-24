@@ -285,19 +285,25 @@
             if (parts[i]) out.push(parts[i]);
         return out.join(" ");
     }
+    function amvfxLayerEffectWarning(layer, subject) {
+        try {
+            var fx = layer.property("ADBE Effect Parade");
+            if (fx && fx.numProperties > 0)
+                return subject + " has " + fx.numProperties +
+                    " effect(s) — effects/masks/transform/opacity/" +
+                    "blending on that layer itself are not included; " +
+                    "passes come from the source file/precomp itself.";
+        } catch (e) {}
+        return "";
+    }
     function amvfxSelectedWarnings(sel, layer) {
         var warnings = [];
         if (sel && sel.length > 1)
             warnings.push(sel.length + " layers are selected; only the " +
                 "first (\"" + layer.name + "\") is used as the source.");
-        try {
-            var fx = layer.property("ADBE Effect Parade");
-            if (fx && fx.numProperties > 0)
-                warnings.push("The selected layer has " + fx.numProperties +
-                    " effect(s) — effects/masks/transform/opacity/" +
-                    "blending on that layer itself are not included; " +
-                    "passes come from the source file/precomp itself.");
-        } catch (e) {}
+        var fxWarning = amvfxLayerEffectWarning(
+            layer, "The selected layer");
+        if (fxWarning) warnings.push(fxWarning);
         return warnings;
     }
     function amvfxDisableOtherQueueItems() {

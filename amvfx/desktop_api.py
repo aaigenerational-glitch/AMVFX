@@ -30,6 +30,7 @@ Endpoints:
   POST /api/timeline/build    {job_dir, settings?|preset?} -> timeline
   POST /api/timeline/validate {timeline} -> {ok, errors, warnings}
   POST /api/timeline/render   {timeline, job_dir?, out_dir?}
+  POST /api/timeline/export-pieces {timeline, groups?, output_mode?}
                               -> async job {job_id, kind}
                               (PNG sequence beside the job folder)
   GET  /api/hosts             installed/running After Effects
@@ -177,7 +178,8 @@ _FFMPEG_INSTALL_LOCK = threading.Lock()
 # remove/prune stay deliberately non-cancellable and say so.
 CANCELLABLE_KINDS = frozenset({
     "generate", "relight", "preset-previews", "color-render",
-    "timeline-render", "install-model", "install-profile"})
+    "timeline-render", "export-pieces", "install-model",
+    "install-profile"})
 _NON_CANCELLABLE_REASON = {
     "update-apply": "an update that has started applying must "
                     "finish, so the app is never left half-updated",
@@ -202,6 +204,9 @@ _CANCELLED_STAGE = {
     "timeline-render": "Cancelled — stopped at a frame "
                        "checkpoint; frames already written are "
                        "a partial sequence",
+    "export-pieces": "Cancelled — stopped at a frame "
+                     "checkpoint; pieces already written stay, "
+                     "manifest not written",
     "preset-previews": "Cancelled — preset previews stopped; "
                        "previews already written stay usable",
     "install-model": "Cancelled — model install stopped at a "
@@ -258,11 +263,11 @@ def _refuse_same_file(out, inputs, what):
 JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
              "install-model", "prune-model-incomplete", "remove-model",
              "install-profile", "workspace-cleanup", "ffmpeg-install",
-             "timeline-render", "color-render"}
+             "timeline-render", "export-pieces", "color-render"}
 _MODEL_KINDS = {"install-model", "prune-model-incomplete",
                 "remove-model", "install-profile"}
 _DIR_KINDS = {"generate", "preset-previews", "relight",
-              "timeline-render", "color-render"}
+              "timeline-render", "export-pieces", "color-render"}
 
 
 def _job_target(kind, body):
@@ -297,7 +302,7 @@ def _job_target(kind, body):
         return _norm_path(out)
     if kind in ("preset-previews", "relight", "color-render"):
         return _norm_path(body.get("job_dir"))
-    if kind == "timeline-render":
+    if kind in ("timeline-render", "export-pieces"):
         tl = body.get("timeline")
         job_dir = body.get("job_dir") or (
             tl.get("job_dir") if isinstance(tl, dict) else None)
@@ -1351,6 +1356,46 @@ def _run_job(kind, body, progress, cancel_event=None):
             cancel_event=cancel_event,
             progress=lambda done, total: progress(
                 f"Rendering timeline frame {done}/{total}…",
+                done / total if total else None))
+        if _warn:
+            report["warnings"] = _warn + list(
+                report.get("warnings") or [])
+        return report
+    if kind == "export-pieces":
+        from . import export_pieces as pieces_mod
+        tl = body.get("timeline")
+        if not isinstance(tl, dict):
+            raise ValueError(
+                "timeline must be a timeline object -- build or "
+                "load one in the Workspace timeline first")
+        job_dir = body.get("job_dir") or tl.get("job_dir") or ""
+        out_dir = body.get("out_dir") or body.get("out")
+        if not out_dir:
+            if not job_dir:
+                raise ValueError(
+                    "export pieces needs a job_dir (or an "
+                    "explicit out_dir outside the job folder)")
+            out_dir = os.path.normpath(str(job_dir).rstrip(
+                "/\\")) + "_pieces"
+        from . import relight as _relight
+        _frames = tl.get("frames")
+        _start, _end, _warn = _relight.clean_frame_range(
+            body.get("frame_range"),
+            _frames if isinstance(_frames, int)
+            and not isinstance(_frames, bool) and _frames > 0
+            else None)
+        progress("Exporting pieces…", 0.02)
+        report = pieces_mod.export_pieces(
+            tl, out_dir, job_dir=job_dir or None,
+            groups=body.get("groups") or None,
+            output_mode=body.get("output_mode") or "sequence",
+            video_container=body.get("video_container") or "mp4",
+            video_codec=body.get("video_codec") or "h264",
+            start_frame=_start,
+            end_frame=(_end + 1 if _end is not None else None),
+            cancel_event=cancel_event,
+            progress=lambda done, total: progress(
+                f"Exporting pieces {done}/{total}…",
                 done / total if total else None))
         if _warn:
             report["warnings"] = _warn + list(
@@ -3314,6 +3359,13 @@ def _handle(method, path, body=None):
                                   "object"}
         job_id = start_job("timeline-render", body)
         return 202, {"job_id": job_id, "kind": "timeline-render",
+                     "cancellable": True}
+    if method == "POST" and path == "/api/timeline/export-pieces":
+        if not isinstance(body.get("timeline"), dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        job_id = start_job("export-pieces", body)
+        return 202, {"job_id": job_id, "kind": "export-pieces",
                      "cancellable": True}
     if method == "GET" and path == "/api/render-queue":
         return 200, render_queue().snapshot(

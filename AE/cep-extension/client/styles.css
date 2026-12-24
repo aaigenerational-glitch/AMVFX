@@ -187,6 +187,25 @@ button:focus-visible,input:focus-visible,select:focus-visible,
   color:var(--muted);font-size:12px;line-height:1.45;
   overflow-wrap:anywhere}
 #tab-color select.grow{flex:1;min-width:0}
+/* Comp layer sync (Stage from AE timeline / Use selected comp
+   layer): flat rows, kind/state badges, no gradients. */
+.compLayerList{display:flex;flex-direction:column;gap:4px;margin-top:8px;
+  max-height:220px;overflow-y:auto}
+.compLayerRow{display:flex;align-items:center;gap:6px;padding:5px 8px;
+  border-radius:6px;background:var(--panel2);border:1px solid var(--line)}
+.compLayerRow.selected{border-color:var(--accent)}
+.compLayerRow.off{opacity:.5}
+.compLayerRow .layerIndex{color:var(--muted);font-variant-numeric:tabular-nums;
+  min-width:20px;text-align:right}
+.compLayerRow .layerName{flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.layerBadge{flex:0 0 auto;padding:1px 7px;border-radius:999px;
+  border:1px solid var(--line);color:var(--muted);font-size:10px;
+  white-space:nowrap}
+.layerBadge.kind{color:var(--ink)}
+.layerBadge.on{color:var(--accent);border-color:var(--accent)}
+select:disabled{opacity:.5;cursor:not-allowed}
+#tab-studio select.grow,#tab-stage select.grow{flex:1;min-width:0}
 /* Forced-colors (Windows High Contrast) parity with the desktop:
    accent-only state (active tab, chip.on, primary button, progress
    fill) is dropped by the browser in this mode, and the decorative
@@ -200,7 +219,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,
   .swatch.on{border-color:Highlight;outline:3px solid Highlight;
     outline-offset:2px;transform:none}
   #bgMedia{display:none}
-  .status,.libCard,.lightCard,.stage,details.group{border:1px solid CanvasText}
+  .status,.libCard,.lightCard,.stage,details.group,.compLayerRow{border:1px solid CanvasText}
+  .compLayerRow.selected{outline:2px solid Highlight;outline-offset:-2px}
+  .layerBadge.on{color:Highlight;border-color:Highlight}
   details.group>summary::before{color:CanvasText}
   #progressWrap{border:1px solid CanvasText;background:Canvas}
   #progressBar{background:Highlight;forced-color-adjust:none}

@@ -100,19 +100,25 @@ function amvfxJoinNotes(parts) {
         if (parts[i]) out.push(parts[i]);
     return out.join(" ");
 }
+function amvfxLayerEffectWarning(layer, subject) {
+    try {
+        var fx = layer.property("ADBE Effect Parade");
+        if (fx && fx.numProperties > 0)
+            return subject + " has " + fx.numProperties +
+                " effect(s) — effects/masks/transform/opacity/" +
+                "blending on that layer itself are not included; " +
+                "passes come from the source file/precomp itself.";
+    } catch (e) {}
+    return "";
+}
 function amvfxSelectedWarnings(sel, layer) {
     var warnings = [];
     if (sel && sel.length > 1)
         warnings.push(sel.length + " layers are selected; only the " +
             "first (\"" + layer.name + "\") is used as the source.");
-    try {
-        var fx = layer.property("ADBE Effect Parade");
-        if (fx && fx.numProperties > 0)
-            warnings.push("The selected layer has " + fx.numProperties +
-                " effect(s) — effects/masks/transform/opacity/" +
-                "blending on that layer itself are not included; " +
-                "passes come from the source file/precomp itself.");
-    } catch (e) {}
+    var fxWarning = amvfxLayerEffectWarning(
+        layer, "The selected layer");
+    if (fxWarning) warnings.push(fxWarning);
     return warnings;
 }
 function amvfxDisableOtherQueueItems() {
@@ -158,22 +164,21 @@ function amvfxUniqueTempFile(safe, ext) {
     throw new Error("Could not find a free temp file name in " +
                     Folder.temp.fsName);
 }
-function amvfxSelectedSourceJson(json) {
-    try {
-        var comp = app.project.activeItem;
-        if (!(comp instanceof CompItem))
-            return "ERROR:Open a composition and select a layer in the timeline first.";
-        var sel = comp.selectedLayers;
-        if (!sel || sel.length === 0)
-            return "ERROR:No layer is selected in the active composition.";
-        var layer = sel[0];
+/* Shared source resolution for the selected layer and for a
+ * layer named by index (amvfxSelectedLayerSourceJson below):
+ * footage resolves to its file, a precomp renders to a unique
+ * temp movie (render-queue safety above). Returns
+ * {path,start,end,note} or {error:"ERROR:..."}; subject names
+ * the layer in every message ("The selected layer" keeps the
+ * original wording byte-for-byte). */
+function amvfxLayerSourceCore(comp, layer, warnings, subject,
+                              renderSubject) {
         var src = layer.source;
         var range = layerFrameRange(layer, comp, src);
-        var warnings = amvfxSelectedWarnings(sel, layer);
         var path = null;
         if (src instanceof FootageItem) {
             if (!src.file)
-                return "ERROR:The selected layer's footage has no file on disk (generated or missing footage). Pick a file instead.";
+                return {error: "ERROR:" + subject + "'s footage has no file on disk (generated or missing footage). Pick a file instead."};
             path = src.file.fsName;
         } else if (src instanceof CompItem) {
             var safe = src.name.replace(/[^\w\- ]+/g, "_");
@@ -209,25 +214,25 @@ function amvfxSelectedSourceJson(json) {
             if (renderError) {
                 try { if (tmp && tmp.exists) tmp.remove(); }
                 catch (e5) {}
-                return amvfxErr(renderError,
-                    "Could not render the selected composition");
+                return {error: amvfxErr(renderError,
+                    "Could not render " + renderSubject)};
             }
             if (typeof RQItemStatus !== "undefined" &&
                     rqStatus !== RQItemStatus.DONE) {
                 try { if (tmp && tmp.exists) tmp.remove(); }
                 catch (e6) {}
-                return "ERROR:Rendering the selected composition " +
-                    "did not finish (render queue status " + rqStatus +
+                return {error: "ERROR:Rendering " + renderSubject +
+                    " did not finish (render queue status " + rqStatus +
                     ") — the partial temp movie was discarded, " +
-                    "not used as the source.";
+                    "not used as the source."};
             }
             if (!tmp.exists || !(tmp.length > 0) ||
                     (tmp.modified &&
                      tmp.modified.getTime() < renderStarted - 2000)) {
                 try { if (tmp && tmp.exists) tmp.remove(); }
                 catch (e7) {}
-                return "ERROR:Rendering the selected composition " +
-                    "did not produce a fresh movie file.";
+                return {error: "ERROR:Rendering " + renderSubject +
+                    " did not produce a fresh movie file."};
             }
             warnings.push(templateName === "H.264"
                 ? "Precomp rendered to an H.264 temp movie: the " +
@@ -243,13 +248,902 @@ function amvfxSelectedSourceJson(json) {
                     "afterwards — re-check the Render column.");
             path = tmp.fsName;
         } else {
-            return "ERROR:The selected layer is not footage or a composition — solids, text, shapes and cameras can't be a pass source.";
+            return {error: "ERROR:" + subject + " is not footage or a composition — solids, text, shapes and cameras can't be a pass source. Precompose it (Layer > Pre-compose) and use the precomp layer instead."};
         }
-        return 'OK:{"path":"' + amvfxEsc(path) + '","start":' + range.start +
-               ',"end":' + range.end + ',"note":"' +
-               amvfxEsc(amvfxJoinNotes([range.note].concat(warnings))) +
-               '"}';
+        return {path: path, start: range.start, end: range.end,
+                note: amvfxJoinNotes([range.note].concat(warnings))};
+}
+function amvfxSelectedSourceJson(json) {
+    try {
+        var comp = app.project.activeItem;
+        if (!(comp instanceof CompItem))
+            return "ERROR:Open a composition and select a layer in the timeline first.";
+        var sel = comp.selectedLayers;
+        if (!sel || sel.length === 0)
+            return "ERROR:No layer is selected in the active composition.";
+        var layer = sel[0];
+        var res = amvfxLayerSourceCore(
+            comp, layer, amvfxSelectedWarnings(sel, layer),
+            "The selected layer", "the selected composition");
+        if (res.error) return res.error;
+        return 'OK:{"path":"' + amvfxEsc(res.path) + '","start":' +
+               res.start + ',"end":' + res.end + ',"note":"' +
+               amvfxEsc(res.note) + '"}';
     } catch (e) { return amvfxErr(e, "Selected clip lookup failed"); }
+}
+
+/* ---------- comp layers / stage shadow (unified workspace) ----
+ * The panel's Stage workspace lists the active comp's layers so
+ * the user can pick character / plate / AE light by index, build
+ * a floor shadow under the character, resolve any picked layer
+ * to a pass source, and drop relit frames directly above the
+ * character layer. Indices are AE layer indices (1 = top) at
+ * call time; they go stale if the stack is reordered between
+ * listing and acting, so every entry point re-validates the
+ * index and the layer kind it finds there. */
+function amvfxStageNum(v, fallback) {
+    var n = (typeof v === "number") ? v : parseFloat(v);
+    return isFinite(n) ? n : fallback;
+}
+function amvfxStageClamp(v, lo, hi, fallback) {
+    return Math.max(lo, Math.min(hi, amvfxStageNum(v, fallback)));
+}
+function amvfxJsonNum(v) {
+    var n = amvfxStageNum(v, 0);
+    return String(n === 0 ? 0 : n);  // never "-0" / NaN in JSON
+}
+function amvfxJsonBool(v) { return v ? "true" : "false"; }
+function amvfxLayerHasMask(layer) {
+    var names = ["ADBE Mask Parade", "Masks"], i, parade;
+    for (i = 0; i < names.length; i++) {
+        try {
+            parade = layer.property(names[i]);
+            if (parade && parade.numProperties > 0) return true;
+        } catch (e) {}
+    }
+    return false;
+}
+function amvfxLayerHasRotobrush(layer) {
+    /* Roto Brush lives in the effect parade; matchName or the
+     * (possibly renamed) display name containing "roto",
+     * case-insensitive, is the probe -- AE has no isRotobrush. */
+    try {
+        var fx = layer.property("ADBE Effect Parade");
+        if (!fx) return false;
+        for (var i = 1; i <= fx.numProperties; i++) {
+            var prop = fx.property(i);
+            if (!prop) continue;
+            var tag = String(prop.matchName || "") + " " +
+                      String(prop.name || "") + " " +
+                      String(prop.displayName || "");
+            if (tag.toLowerCase().indexOf("roto") !== -1)
+                return true;
+        }
+    } catch (e) {}
+    return false;
+}
+function amvfxLayerHasAlpha(layer) {
+    /* AE reports alpha inconsistently across layer/source
+     * objects and versions; probe each, false = none reported
+     * (not proof the pixels are opaque). */
+    var src = null;
+    try { src = layer.source; } catch (e) {}
+    if (layer && typeof layer.hasAlpha === "boolean")
+        return layer.hasAlpha;
+    if (src && typeof src.hasAlpha === "boolean")
+        return src.hasAlpha;
+    try {
+        if (src && src.mainSource &&
+                typeof src.mainSource.hasAlpha === "boolean")
+            return src.mainSource.hasAlpha;
+    } catch (e2) {}
+    return false;
+}
+/* Kind classification, most specific first. instanceof guards
+ * are typeof-checked so a mock/older AE without a layer class
+ * degrades to the source-based kinds instead of throwing.
+ * adjustment/null/guide are layer flags and outrank the source
+ * kinds (an adjustment layer's source is a solid, a guide
+ * layer is excluded from render whatever its source is). */
+function amvfxLayerKind(layer) {
+    if (!layer) return "other";
+    try {
+        if (typeof LightLayer !== "undefined" &&
+                layer instanceof LightLayer) return "light";
+        if (typeof CameraLayer !== "undefined" &&
+                layer instanceof CameraLayer) return "camera";
+        if (typeof ShapeLayer !== "undefined" &&
+                layer instanceof ShapeLayer) return "shape";
+        if (typeof TextLayer !== "undefined" &&
+                layer instanceof TextLayer) return "text";
+    } catch (e) {}
+    try { if (layer.adjustmentLayer) return "adjustment"; }
+    catch (e2) {}
+    try { if (layer.nullObject) return "null"; } catch (e3) {}
+    try { if (layer.guideLayer) return "guide"; } catch (e4) {}
+    var src = null;
+    try { src = layer.source; } catch (e5) {}
+    try {
+        if (typeof CompItem !== "undefined" &&
+                src instanceof CompItem) return "comp";
+        if (typeof FootageItem !== "undefined" &&
+                src instanceof FootageItem) {
+            try {
+                if (typeof SolidSource !== "undefined" &&
+                        src.mainSource instanceof SolidSource)
+                    return "solid";
+            } catch (e6) {}
+            var hasVideo = src.hasVideo !== false &&
+                layer.hasVideo !== false;
+            var hasAudio = src.hasAudio === true ||
+                layer.hasAudio === true;
+            if (hasAudio && !hasVideo) return "audio";
+            /* Still footage reports no duration (same test
+             * layerFrameRange uses); timed footage is video. */
+            return (src.duration > 0) ? "video" : "image";
+        }
+    } catch (e7) {}
+    try {
+        if (layer.hasAudio === true && layer.hasVideo === false)
+            return "audio";
+    } catch (e8) {}
+    return "other";
+}
+function amvfxActiveCompOrNull() {
+    try {
+        var comp = app.project.activeItem;
+        if (typeof CompItem !== "undefined" &&
+                comp instanceof CompItem) return comp;
+    } catch (e) {}
+    return null;
+}
+/* OK:{comp,width,height,time,layers:[{index,name,kind,selected,
+ * enabled,threeD,locked,hasMask,rotobrush,hasAlpha,inPoint,
+ * outPoint,startTime}]} -- times in comp seconds. */
+function amvfxCompLayersJson(json) {
+    try {
+        var comp = amvfxActiveCompOrNull();
+        if (!comp)
+            return "ERROR:No active composition — open a " +
+                   "composition in After Effects first; no " +
+                   "layer list was read.";
+        var rows = [], i, layer;
+        for (i = 1; i <= comp.numLayers; i++) {
+            layer = comp.layer(i);
+            if (!layer) continue;
+            rows.push(
+                '{"index":' + i +
+                ',"name":"' + amvfxEsc(layer.name || "") + '"' +
+                ',"kind":"' + amvfxLayerKind(layer) + '"' +
+                ',"selected":' + amvfxJsonBool(layer.selected) +
+                ',"enabled":' +
+                    amvfxJsonBool(layer.enabled !== false) +
+                ',"threeD":' + amvfxJsonBool(layer.threeDLayer) +
+                ',"locked":' + amvfxJsonBool(layer.locked) +
+                ',"hasMask":' +
+                    amvfxJsonBool(amvfxLayerHasMask(layer)) +
+                ',"rotobrush":' +
+                    amvfxJsonBool(amvfxLayerHasRotobrush(layer)) +
+                ',"hasAlpha":' +
+                    amvfxJsonBool(amvfxLayerHasAlpha(layer)) +
+                ',"inPoint":' + amvfxJsonNum(layer.inPoint) +
+                ',"outPoint":' + amvfxJsonNum(layer.outPoint) +
+                ',"startTime":' + amvfxJsonNum(layer.startTime) +
+                '}');
+        }
+        return 'OK:{"comp":"' + amvfxEsc(comp.name || "") +
+               '","width":' + amvfxJsonNum(comp.width) +
+               ',"height":' + amvfxJsonNum(comp.height) +
+               ',"time":' + amvfxJsonNum(comp.time) +
+               ',"layers":[' + rows.join(",") + ']}';
+    } catch (e) { return amvfxErr(e, "Comp layer list failed"); }
+}
+/* ---------- floor-shadow geometry (pure, mock-friendly) ------
+ * Desktop sign convention, mirroring amvfx/character_stage.py
+ * light_shadow_geometry: lightXYZ is the stage light position
+ * [x,y,z] (or {x,y,z}) with x -2..2 left..right of the
+ * character, y 0.05..3 height above the floor in character
+ * heights, z -2..2 depth where +z is in front (camera side)
+ * and -z behind the character. The shadow falls opposite the
+ * light's horizontal offset: right light -> shadow left, back
+ * light (z<0) -> toward camera (down-screen, +offsetY), front
+ * light -> away behind (up-screen, -offsetY); a higher light
+ * throws a shorter shadow. Length/opacity/softness formulas
+ * are the desktop ones; pixel offsets scale length by
+ * compHeight/4 (a character-height proxy -- the host does not
+ * know the character's pixel height), with the toward/away
+ * component foreshortened by the desktop 0.42 floor factor.
+ * charCenter is [x,y] or {x,y} comp pixels and only anchors
+ * tipX/tipY; offsets are centre-relative. */
+function amvfxStageXYZ(lightXYZ) {
+    var x, y, z;
+    if (lightXYZ instanceof Array) {
+        x = lightXYZ[0]; y = lightXYZ[1]; z = lightXYZ[2];
+    } else if (lightXYZ) {
+        x = lightXYZ.x; y = lightXYZ.y; z = lightXYZ.z;
+    }
+    return [amvfxStageClamp(x, -2, 2, 0.55),
+            amvfxStageClamp(y, 0.05, 3, 1.35),
+            amvfxStageClamp(z, -2, 2, 0.65)];
+}
+function amvfxShadowGeometry(lightXYZ, charCenter, compHeight) {
+    var xyz = amvfxStageXYZ(lightXYZ);
+    var x = xyz[0], y = xyz[1], z = xyz[2];
+    var height = amvfxStageNum(compHeight, 1080);
+    if (!(height > 0)) height = 1080;
+    var cx = 0, cy = 0;
+    if (charCenter instanceof Array) {
+        cx = amvfxStageNum(charCenter[0], 0);
+        cy = amvfxStageNum(charCenter[1], 0);
+    } else if (charCenter) {
+        cx = amvfxStageNum(charCenter.x, 0);
+        cy = amvfxStageNum(charCenter.y, 0);
+    }
+    var horiz = Math.sqrt(x * x + z * z);
+    var length = Math.max(0.12, Math.min(1.6,
+        horiz / Math.max(y, 0.08) * 0.55));
+    var dirX = horiz < 0.000001 ? 0 : -x / horiz;
+    var dirScreenY = horiz < 0.000001 ? 0 : -z / horiz;
+    var offsetX = dirX * length * height * 0.25;
+    var offsetY = dirScreenY * length * height * 0.25 * 0.42;
+    return {
+        offsetX: offsetX, offsetY: offsetY,
+        tipX: cx + offsetX, tipY: cy + offsetY,
+        skewDeg: Math.atan2(offsetX, height * 0.5) *
+                 180 / Math.PI,
+        scaleY: 0.12 + 0.18 * length,
+        opacityMult: Math.max(0.68, 1.05 - length * 0.25),
+        softnessMult: 0.7 + length * 0.9,
+        length: length, dirX: dirX, dirScreenY: dirScreenY,
+        azimuthDeg: ((Math.atan2(x, z) * 180 / Math.PI) % 360 +
+                     360) % 360,
+        towardCamera: dirScreenY > 0.15,
+        behindCharacter: dirScreenY < -0.15,
+        lightX: x, lightY: y, lightZ: z};
+}
+/* Rig convention (amvfx.relight / character_stage
+ * rig_key_light_position): azimuth 0 front / 90 right /
+ * 180 back / 270 left, elevation degrees up. */
+function amvfxRigShadowGeometry(azimuth, elevation, compHeight) {
+    var az = amvfxStageNum(azimuth, 0) % 360;
+    var el = amvfxStageClamp(elevation, -80, 85, 45);
+    var azRad = az * Math.PI / 180, elRad = el * Math.PI / 180;
+    var horiz = 1.6 * Math.cos(elRad);
+    var xyz = [horiz * Math.sin(azRad),
+               0.35 + (Math.sin(elRad) + 0.5) * 1.1,
+               horiz * Math.cos(azRad)];
+    var geo = amvfxShadowGeometry(xyz, [0, 0], compHeight);
+    geo.azimuth = ((az % 360) + 360) % 360;
+    geo.elevation = el;
+    return geo;
+}
+/* AE light position -> stage XYZ, for the baked half of an
+ * AE-light shadow (opacity/blur/return message) and mirrored
+ * inside the live expressions: AE x right / y down / z into
+ * the screen, half comp height = 1 stage unit (the relight
+ * rig conversion), desktop +z toward camera so AE z past the
+ * character (behind it) becomes negative; height is measured
+ * from the character centre, +0.5 so a light at centre height
+ * sits at mid-character. */
+function amvfxAeLightStageXYZ(lightPos, charPos, compHeight) {
+    var halfH = Math.max(amvfxStageNum(compHeight, 1080), 2) / 2;
+    var lp = (lightPos instanceof Array) ? lightPos : [];
+    var cp = (charPos instanceof Array) ? charPos : [];
+    return amvfxStageXYZ([
+        (amvfxStageNum(lp[0], 0) - amvfxStageNum(cp[0], 0)) / halfH,
+        (amvfxStageNum(cp[1], 0) - amvfxStageNum(lp[1], 0)) / halfH +
+            0.5,
+        -(amvfxStageNum(lp[2], 0) - amvfxStageNum(cp[2], 0)) / halfH]);
+}
+
+/* Resolve one picked layer (by AE index) to a pass source,
+ * like amvfxSelectedSourceJson but for the layer the Stage
+ * workspace picked instead of the timeline selection.
+ * OK:{path,start,end,note,index,layerName,kind,inPoint,
+ * outPoint,startTime,compName}; start/end are source frames
+ * (-1/-1 = whole file / still), times comp seconds. */
+function amvfxSelectedLayerSourceJson(json) {
+    try {
+        var arg = amvfxParse(json) || {};
+        var comp = amvfxActiveCompOrNull();
+        if (!comp)
+            return "ERROR:No active composition — open a " +
+                   "composition in After Effects first; no " +
+                   "layer source was read.";
+        var index = arg.index;
+        if (typeof index !== "number" || !isFinite(index) ||
+                Math.floor(index) !== index || index < 1 ||
+                index > comp.numLayers)
+            return "ERROR:Layer index " + index + " is not a " +
+                   "layer in comp \"" + comp.name + "\" (1.." +
+                   comp.numLayers + ") — refresh the layer " +
+                   "list and pick again.";
+        var layer = comp.layer(index);
+        var kind = amvfxLayerKind(layer);
+        var subject = "Layer " + index + " (\"" + layer.name + "\")";
+        if (kind !== "video" && kind !== "image" &&
+                kind !== "comp") {
+            if (kind === "light" || kind === "camera" ||
+                    kind === "audio")
+                return "ERROR:" + subject + " is a " + kind +
+                       " layer, not a pass source — pick the " +
+                       "character or plate layer instead.";
+            return "ERROR:" + subject + " is a " + kind +
+                   " layer — solids, text and shapes can't be " +
+                   "a pass source directly. Precompose it " +
+                   "(Layer > Pre-compose, move all attributes " +
+                   "into the new composition), then pick the " +
+                   "precomp layer.";
+        }
+        var warnings = [];
+        var fxWarning = amvfxLayerEffectWarning(layer, subject);
+        if (fxWarning) warnings.push(fxWarning);
+        var res = amvfxLayerSourceCore(
+            comp, layer, warnings, subject,
+            subject + "'s precomp");
+        if (res.error) return res.error;
+        return 'OK:{"path":"' + amvfxEsc(res.path) +
+               '","start":' + res.start + ',"end":' + res.end +
+               ',"note":"' + amvfxEsc(res.note) +
+               '","index":' + index +
+               ',"layerName":"' + amvfxEsc(layer.name || "") +
+               '","kind":"' + kind +
+               '","inPoint":' + amvfxJsonNum(layer.inPoint) +
+               ',"outPoint":' + amvfxJsonNum(layer.outPoint) +
+               ',"startTime":' + amvfxJsonNum(layer.startTime) +
+               ',"compName":"' + amvfxEsc(comp.name || "") + '"}';
+    } catch (e) {
+        return amvfxErr(e, "Layer source lookup failed");
+    }
+}
+/* ---------- create stage shadow ---------- */
+function amvfxTransformProp(layer, matchName, displayName) {
+    var groups = ["ADBE Transform Group", "Transform"], g, prop;
+    for (g = 0; g < groups.length; g++) {
+        try {
+            var group = layer.property(groups[g]);
+            if (!group) continue;
+            prop = group.property(matchName);
+            if (prop) return prop;
+            prop = group.property(displayName);
+            if (prop) return prop;
+        } catch (e) {}
+    }
+    return null;
+}
+function amvfxPropValueAt(prop, time) {
+    if (!prop) return null;
+    try { return prop.valueAtTime(time, false); }
+    catch (e) {}
+    try { return prop.value; } catch (e2) {}
+    return null;
+}
+function amvfxExprNum(v) {
+    var n = amvfxStageNum(v, 0);
+    return String(Math.round(n * 10000) / 10000);
+}
+/* Expression layer reference: by name when the name is unique
+ * in the comp (survives reordering, breaks on rename), else by
+ * index (survives rename, breaks when layers are inserted or
+ * reordered above it). The caller notes which was used. */
+function amvfxExprLayerRef(comp, layer) {
+    var name = String(layer.name || ""), count = 0, i;
+    for (i = 1; i <= comp.numLayers; i++)
+        if (comp.layer(i) && comp.layer(i).name === name) count++;
+    if (name && count === 1)
+        return {ref: 'thisComp.layer("' +
+                     name.replace(/\\/g, "\\\\")
+                         .replace(/"/g, '\\"') + '")',
+                byName: true};
+    return {ref: "thisComp.layer(" + layer.index + ")",
+            byName: false};
+}
+function amvfxFindEffect(matchName, displayName) {
+    try {
+        for (var i = 0; i < app.effects.length; i++) {
+            var e = app.effects[i];
+            if (e.matchName === matchName) return e;
+        }
+        for (var j = 0; j < app.effects.length; j++) {
+            var d = app.effects[j];
+            if (String(d.displayName || "").toLowerCase() ===
+                    displayName.toLowerCase()) return d;
+        }
+    } catch (err) {}
+    return null;
+}
+function amvfxSetExpr(prop, expr, label, notes) {
+    if (!prop) {
+        notes.push(label + " property not found; left as the " +
+                   "duplicate's value");
+        return false;
+    }
+    try {
+        prop.expression = expr;
+        var err = "";
+        try { err = String(prop.expressionError || ""); }
+        catch (e) {}
+        if (err)
+            notes.push(label + " expression reports an error " +
+                       "in AE: " + err);
+        return true;
+    } catch (e2) {
+        notes.push(label + " expression could not be set (" +
+                   e2.toString() + "); left as the duplicate's " +
+                   "value");
+        return false;
+    }
+}
+/* Live AE-light geometry, the expression twin of
+ * amvfxAeLightStageXYZ + amvfxShadowGeometry: reads the light
+ * and character positions every frame, so moving either moves
+ * the shadow. Sets cp/ox/oy/skewDeg/scaleFactor for the
+ * position/skew/scale expressions that append their return. */
+function amvfxAeShadowExprHead(charRef, lightRef, anchorCompX,
+                               anchorCompY) {
+    return "var cp = " + charRef + ".transform.position;\n" +
+        "var lp = " + lightRef + ".transform.position;\n" +
+        "var halfH = thisComp.height / 2;\n" +
+        "var dx = Math.max(-2, Math.min(2, " +
+            "(lp[0] - cp[0]) / halfH));\n" +
+        "var dz = Math.max(-2, Math.min(2, " +
+            "-(lp[2] - cp[2]) / halfH));\n" +
+        "var dy = Math.max(0.05, Math.min(3, " +
+            "(cp[1] - lp[1]) / halfH + 0.5));\n" +
+        "var horiz = Math.sqrt(dx * dx + dz * dz);\n" +
+        "var len = Math.max(0.12, Math.min(1.6, " +
+            "horiz / Math.max(dy, 0.08) * 0.55));\n" +
+        "var dirX = horiz < 0.000001 ? 0 : -dx / horiz;\n" +
+        "var dirY = horiz < 0.000001 ? 0 : -dz / horiz;\n" +
+        "var ox = dirX * len * thisComp.height * 0.25 + " +
+            amvfxExprNum(anchorCompX) + ";\n" +
+        "var oy = dirY * len * thisComp.height * 0.25 * 0.42 + " +
+            amvfxExprNum(anchorCompY) + ";\n" +
+        "var skewDeg = Math.atan2(dirX * len * " +
+            "thisComp.height * 0.25, thisComp.height * 0.5) * " +
+            "180 / Math.PI;\n" +
+        "var scaleFactor = 0.12 + 0.18 * len;\n";
+}
+/* {characterIndex, plateIndex (0/omitted = none),
+ *  lightSource:"rig"|"ae", lightIndex (ae), rig:{azimuth,
+ *  elevation,name}, opacity 0..1 (default 0.55), softness
+ *  blur px (default 12)} -> OK:<what was created, where, from
+ *  which light, expression vs baked, limits>.
+ * The shadow is a duplicate of the character layer, so masks
+ * and effects -- rotobrush included -- carry over; existing
+ * effects are kept (they run before the black Fill, so colour
+ * work is overridden but alpha/shaping work still counts) and
+ * Fill + Gaussian Blur are appended when probed in app.effects. */
+function amvfxCreateStageShadowJson(json) {
+    try {
+        var arg = amvfxParse(json) || {};
+        var comp = amvfxActiveCompOrNull();
+        if (!comp)
+            return "ERROR:No active composition — open the " +
+                   "comp with the character layer first; no " +
+                   "shadow was created.";
+        function layerAt(index, role) {
+            if (typeof index !== "number" || !isFinite(index) ||
+                    Math.floor(index) !== index || index < 1 ||
+                    index > comp.numLayers)
+                return {error: "ERROR:" + role + " layer index " +
+                    index + " is not a layer in comp \"" +
+                    comp.name + "\" (1.." + comp.numLayers +
+                    ") — refresh the layer list and pick again. " +
+                    "No shadow was created."};
+            return {layer: comp.layer(index)};
+        }
+        var charPick = layerAt(arg.characterIndex, "Character");
+        if (charPick.error) return charPick.error;
+        var character = charPick.layer;
+        var charKind = amvfxLayerKind(character);
+        if (charKind === "light" || charKind === "camera")
+            return "ERROR:Character layer " + arg.characterIndex +
+                   " (\"" + character.name + "\") is a " + charKind +
+                   " layer — pick the character layer the " +
+                   "shadow should fall from. No shadow was " +
+                   "created.";
+        var plate = null, plateIndex = arg.plateIndex || 0;
+        if (plateIndex !== 0) {
+            var platePick = layerAt(plateIndex, "Plate");
+            if (platePick.error) return platePick.error;
+            plate = platePick.layer;
+            if (plateIndex === arg.characterIndex)
+                return "ERROR:Plate and character are the same " +
+                       "layer (" + plateIndex + " \"" +
+                       plate.name + "\") — pick the background " +
+                       "plate below the character, or no plate. " +
+                       "No shadow was created.";
+        }
+        var lightSource = arg.lightSource ||
+            (arg.lightIndex ? "ae" : "rig");
+        if (lightSource !== "rig" && lightSource !== "ae")
+            return "ERROR:lightSource \"" + lightSource +
+                   "\" is not \"rig\" or \"ae\". No shadow was " +
+                   "created.";
+        var light = null, rig = arg.rig || {}, geo, sourceLabel;
+        var charPos = amvfxPropValueAt(amvfxTransformProp(
+            character, "ADBE Position", "Position"), comp.time);
+        var charCenter = (charPos instanceof Array)
+            ? charPos : [comp.width / 2, comp.height / 2, 0];
+        if (lightSource === "ae") {
+            var lightPick = layerAt(arg.lightIndex, "Light");
+            if (lightPick.error) return lightPick.error;
+            light = lightPick.layer;
+            if (amvfxLayerKind(light) !== "light")
+                return "ERROR:Light layer " + arg.lightIndex +
+                       " (\"" + light.name + "\") is a " +
+                       amvfxLayerKind(light) + " layer, not an " +
+                       "AE light — pick a light layer, or use " +
+                       "the rig light. No shadow was created.";
+            var lightPos = amvfxPropValueAt(amvfxTransformProp(
+                light, "ADBE Position", "Position"), comp.time);
+            geo = amvfxShadowGeometry(
+                amvfxAeLightStageXYZ(lightPos, charCenter,
+                                     comp.height),
+                charCenter, comp.height);
+            sourceLabel = "AE light layer " + arg.lightIndex +
+                " \"" + light.name + "\"";
+        } else {
+            geo = amvfxRigShadowGeometry(
+                rig.azimuth, rig.elevation, comp.height);
+            sourceLabel = "rig light" +
+                (rig.name ? " \"" + rig.name + "\"" : "") +
+                " (azimuth " + Math.round(geo.azimuth) +
+                ", elevation " + Math.round(geo.elevation) + ")";
+        }
+        var notes = [];
+        var opacity = amvfxStageNum(arg.opacity, 0.55);
+        if (opacity < 0 || opacity > 1) {
+            notes.push("opacity " + opacity + " clamped to " +
+                       "0..1");
+            opacity = Math.max(0, Math.min(1, opacity));
+        }
+        var softness = amvfxStageNum(arg.softness, 12);
+        if (softness < 0 || softness > 200) {
+            notes.push("softness " + softness + "px clamped " +
+                       "to 0..200px");
+            softness = Math.max(0, Math.min(200, softness));
+        }
+        var plateAbove = plate && plateIndex < arg.characterIndex;
+        var plateImmediatelyBelow = plate &&
+            plateIndex === arg.characterIndex + 1;
+        var shadow = null;
+        app.beginUndoGroup("AMVFX: stage shadow");
+        try {
+            shadow = character.duplicate();
+            if (!shadow)
+                throw new Error("Duplicating the character " +
+                                "layer returned no layer");
+            shadow.name = "AMVFX Shadow (" + character.name + ")";
+            try { shadow.enabled = true; } catch (e0) {}
+            try { shadow.locked = false; } catch (e1) {}
+            try { shadow.guideLayer = false; } catch (e2) {}
+            try {
+                if (shadow.adjustmentLayer) {
+                    shadow.adjustmentLayer = false;
+                    notes.push("character was an adjustment " +
+                               "layer; the shadow is not");
+                }
+            } catch (e3) {}
+            /* Timing: duplicate() already copies it; re-assert
+             * only values that differ so an exact copy is
+             * never disturbed (AE clamps some in/out sets). */
+            var timing = [["stretch", character.stretch],
+                          ["startTime", character.startTime],
+                          ["inPoint", character.inPoint],
+                          ["outPoint", character.outPoint]], t;
+            for (t = 0; t < timing.length; t++) {
+                try {
+                    if (isFinite(timing[t][1]) &&
+                            Math.abs(shadow[timing[t][0]] -
+                                     timing[t][1]) > 0.000001)
+                        shadow[timing[t][0]] = timing[t][1];
+                } catch (e4) {
+                    notes.push("timing " + timing[t][0] +
+                               " could not be copied (" +
+                               e4.toString() + ")");
+                }
+            }
+            /* Directly below the character (AE order: the
+             * next index down). When the plate sits
+             * immediately below the character that lands the
+             * shadow between plate and character. */
+            try { shadow.moveAfter(character); }
+            catch (e5) {
+                notes.push("moveAfter(character) failed (" +
+                           e5.toString() + "); shadow left " +
+                           "where duplicate() put it");
+            }
+            /* Anchor to the feet (bottom-centre of the source)
+             * so the scaleY squash pivots on the floor line,
+             * compensating the position offset by the anchor
+             * move at the character's current scale. Skipped
+             * (and named) when it cannot be done safely. */
+            var anchorCompX = 0, anchorCompY = 0;
+            var srcW = 0, srcH = 0;
+            try {
+                if (character.source) {
+                    srcW = character.source.width || 0;
+                    srcH = character.source.height || 0;
+                }
+            } catch (e6) {}
+            var anchorProp = amvfxTransformProp(
+                shadow, "ADBE Anchor Point", "Anchor Point");
+            var anchorVal = amvfxPropValueAt(anchorProp, comp.time);
+            var scaleVal = amvfxPropValueAt(amvfxTransformProp(
+                character, "ADBE Scale", "Scale"), comp.time);
+            var rotVal = amvfxPropValueAt(amvfxTransformProp(
+                character, "ADBE Rotate Z", "Rotation"), comp.time);
+            var parented = false;
+            try { parented = !!character.parent; } catch (e7) {}
+            if (srcW > 0 && srcH > 0 && anchorProp &&
+                    anchorVal instanceof Array &&
+                    scaleVal instanceof Array && !parented &&
+                    !character.threeDLayer &&
+                    Math.abs(amvfxStageNum(rotVal, 0)) < 0.01) {
+                var newAnchor = [srcW / 2, srcH];
+                try {
+                    try { anchorProp.expression = ""; }
+                    catch (e8) {}
+                    anchorProp.setValue(newAnchor);
+                    anchorCompX = (newAnchor[0] - anchorVal[0]) *
+                        amvfxStageNum(scaleVal[0], 100) / 100;
+                    anchorCompY = (newAnchor[1] - anchorVal[1]) *
+                        amvfxStageNum(scaleVal[1], 100) / 100;
+                } catch (e9) {
+                    notes.push("anchor could not be moved to " +
+                               "the feet (" + e9.toString() +
+                               "); squash pivots on the " +
+                               "duplicate's anchor");
+                }
+            } else {
+                notes.push("anchor left as the character's " +
+                           "(no source size, parented, 3D or " +
+                           "rotated character); move it to the " +
+                           "feet for a floor pivot");
+            }
+            /* Effects: keep the duplicate's (masks/rotobrush
+             * included), append black Fill + Gaussian Blur
+             * when probed in app.effects. */
+            var blurPx = Math.round(
+                softness * geo.softnessMult * 10) / 10;
+            var parade = null;
+            try { parade = shadow.property("ADBE Effect Parade"); }
+            catch (e10) {}
+            if (!parade) {
+                notes.push("effect parade not found; no Fill/" +
+                           "Blur added -- the shadow is an " +
+                           "unmodified duplicate");
+            } else {
+                var fill = amvfxFindEffect("ADBE Fill", "Fill");
+                if (!fill) {
+                    notes.push("Fill effect (ADBE Fill) not " +
+                               "found in app.effects; shadow " +
+                               "not blackened -- add Fill " +
+                               "manually");
+                } else {
+                    try {
+                        var fillFx = parade.addProperty(
+                            fill.matchName);
+                        fillFx.name = "AMVFX Shadow Fill (black)";
+                        var colorProp = null;
+                        try {
+                            colorProp = fillFx.property(
+                                "ADBE Fill-0002") ||
+                                fillFx.property(2);
+                        } catch (e11) {}
+                        if (colorProp) {
+                            try {
+                                colorProp.setValue([0, 0, 0, 1]);
+                            } catch (e12) {
+                                colorProp.setValue([0, 0, 0]);
+                            }
+                        } else {
+                            notes.push("Fill colour property " +
+                                       "not found; set Fill " +
+                                       "to black manually");
+                        }
+                    } catch (e13) {
+                        notes.push("adding Fill failed (" +
+                                   e13.toString() + "); shadow " +
+                                   "not blackened");
+                    }
+                }
+                var blur = amvfxFindEffect(
+                    "ADBE Gaussian Blur 2", "Gaussian Blur");
+                if (!blur) {
+                    notes.push("Gaussian Blur effect (ADBE " +
+                               "Gaussian Blur 2) not found in " +
+                               "app.effects; shadow edges left " +
+                               "hard -- add blur manually");
+                } else {
+                    try {
+                        var blurFx = parade.addProperty(
+                            blur.matchName);
+                        blurFx.name = "AMVFX Shadow Blur";
+                        var blurProp = null;
+                        try {
+                            blurProp = blurFx.property(
+                                "ADBE Gaussian Blur 2-0001") ||
+                                blurFx.property(1);
+                        } catch (e14) {}
+                        if (blurProp) blurProp.setValue(blurPx);
+                        else notes.push(
+                            "blur amount property not found; " +
+                            "set Blurriness to " + blurPx +
+                            " manually");
+                    } catch (e15) {
+                        notes.push("adding Gaussian Blur " +
+                                   "failed (" + e15.toString() +
+                                   "); shadow edges left hard");
+                    }
+                }
+            }
+            var opacityPct = Math.round(
+                opacity * geo.opacityMult * 1000) / 10;
+            var opacityProp = amvfxTransformProp(
+                shadow, "ADBE Opacity", "Opacity");
+            if (opacityProp) {
+                try {
+                    try { opacityProp.expression = ""; }
+                    catch (e16) {}
+                    opacityProp.setValue(opacityPct);
+                } catch (e17) {
+                    notes.push("opacity could not be set (" +
+                               e17.toString() + ")");
+                }
+            } else {
+                notes.push("opacity property not found; shadow " +
+                           "keeps the character's opacity");
+            }
+            /* Position / skew / scale. AE light: live
+             * expressions reading light + character. Rig:
+             * position/scale expressions link the character
+             * with baked rig offsets, skew is a baked value;
+             * changing the rig does not move this shadow. */
+            var charRef = amvfxExprLayerRef(comp, character);
+            var posProp = amvfxTransformProp(
+                shadow, "ADBE Position", "Position");
+            var scaleProp = amvfxTransformProp(
+                shadow, "ADBE Scale", "Scale");
+            var skewProp = amvfxTransformProp(
+                shadow, "ADBE Skew", "Skew");
+            var threeD = !!shadow.threeDLayer;
+            var posTail = threeD
+                ? "[cp[0] + ox, cp[1] + oy, cp[2]];"
+                : "[cp[0] + ox, cp[1] + oy];";
+            var scaleTail = threeD
+                ? "[cs[0], cs[1] * scaleFactor, cs[2]];"
+                : "[cs[0], cs[1] * scaleFactor];";
+            if (lightSource === "ae") {
+                var lightRef = amvfxExprLayerRef(comp, light);
+                var head = amvfxAeShadowExprHead(
+                    charRef.ref, lightRef.ref,
+                    anchorCompX, anchorCompY);
+                amvfxSetExpr(posProp, head + posTail,
+                             "position", notes);
+                amvfxSetExpr(skewProp, head + "skewDeg;",
+                             "skew", notes);
+                amvfxSetExpr(scaleProp, head +
+                    "var cs = " + charRef.ref +
+                    ".transform.scale;\n" + scaleTail,
+                    "scale", notes);
+                if (!charRef.byName || !lightRef.byName)
+                    notes.push("a referenced layer name is " +
+                               "not unique, so expressions " +
+                               "reference it by index; " +
+                               "inserting/reordering layers " +
+                               "above it will retarget them");
+                else
+                    notes.push("expressions reference layers " +
+                               "by name; renaming the character " +
+                               "or light layer breaks them");
+            } else {
+                var rigHead =
+                    "var cp = " + charRef.ref +
+                    ".transform.position;\n" +
+                    "var ox = " +
+                    amvfxExprNum(geo.offsetX + anchorCompX) +
+                    ";\nvar oy = " +
+                    amvfxExprNum(geo.offsetY + anchorCompY) +
+                    ";\nvar scaleFactor = " +
+                    amvfxExprNum(geo.scaleY) + ";\n";
+                amvfxSetExpr(posProp, rigHead + posTail,
+                             "position", notes);
+                amvfxSetExpr(scaleProp, rigHead +
+                    "var cs = " + charRef.ref +
+                    ".transform.scale;\n" + scaleTail,
+                    "scale", notes);
+                if (skewProp) {
+                    try {
+                        try { skewProp.expression = ""; }
+                        catch (e18) {}
+                        skewProp.setValue(
+                            Math.round(geo.skewDeg * 100) / 100);
+                    } catch (e19) {
+                        notes.push("skew could not be set (" +
+                                   e19.toString() + ")");
+                    }
+                } else {
+                    notes.push("skew property not found; " +
+                               "shadow not sheared");
+                }
+                notes.push(charRef.byName
+                    ? "position/scale expressions reference " +
+                      "the character by name; renaming it " +
+                      "breaks them"
+                    : "character name is not unique, so " +
+                      "expressions reference it by index; " +
+                      "inserting/reordering layers above it " +
+                      "will retarget them");
+            }
+            try {
+                var skewAxisProp = amvfxTransformProp(
+                    shadow, "ADBE Skew Axis", "Skew Axis");
+                if (skewAxisProp) skewAxisProp.setValue(0);
+            } catch (e20) {}
+            try { character.selected = false; } catch (e21) {}
+            try { shadow.selected = true; } catch (e22) {}
+            try {
+                shadow.comment = "AMVFX stage shadow from " +
+                    sourceLabel + "; duplicate of \"" +
+                    character.name + "\" (masks/effects kept)";
+            } catch (e23) {}
+            var shadowIndex = shadow.index;
+            app.endUndoGroup();
+            var insertNote = "at layer " + shadowIndex +
+                ", directly below character layer \"" +
+                character.name + "\"";
+            if (plateImmediatelyBelow)
+                insertNote += ", between the character and " +
+                    "plate \"" + plate.name + "\"";
+            else if (plateAbove)
+                insertNote += " -- NOTE plate \"" + plate.name +
+                    "\" is ABOVE the character, so the shadow " +
+                    "is not between plate and character and " +
+                    "the plate may cover both; move the plate " +
+                    "below the shadow";
+            else if (plate)
+                insertNote += " (plate \"" + plate.name +
+                    "\" is further down the stack)";
+            var modeNote = lightSource === "ae"
+                ? "position/skew/scale are live expressions " +
+                  "reading the AE light and character, so " +
+                  "moving either moves the shadow; opacity/" +
+                  "blur are baked from the light's current " +
+                  "position"
+                : "rig offsets are baked into position/scale " +
+                  "expressions (character movement still " +
+                  "carries the shadow) and skew is a baked " +
+                  "value -- after changing the rig, " +
+                  "re-create the shadow, or Build rig in AE " +
+                  "and re-create it from that AE light for a " +
+                  "live shadow";
+            return "OK:Created \"" + shadow.name + "\" " +
+                insertNote + " in comp \"" + comp.name +
+                "\", from " + sourceLabel + "; " + modeNote +
+                ". Offset " + Math.round(geo.offsetX) + "," +
+                Math.round(geo.offsetY) + "px, skew " +
+                Math.round(geo.skewDeg * 10) / 10 +
+                "deg, scaleY x" +
+                Math.round(geo.scaleY * 100) / 100 +
+                ", opacity " + opacityPct + "%, blur " +
+                blurPx + "px. Masks/effects (incl. rotobrush) " +
+                "kept from the character; timing copied. " +
+                "Limits: rotation/anchor are not live-linked" +
+                (parented ? "; character is parented, so " +
+                    "positions are parent-relative" : "") +
+                (notes.length ? ". Notes: " +
+                    notes.join("; ") : "") + ".";
+        } catch (e24) {
+            try { if (shadow) shadow.remove(); } catch (e25) {}
+            app.endUndoGroup();
+            throw e24;
+        }
+    } catch (e26) {
+        return amvfxErr(e26, "Create stage shadow failed");
+    }
 }
 
 /* ---------- import passes / build comps ---------- */
@@ -2498,6 +3392,71 @@ function amvfxImportRelightJson(json) {
 function amvfxImportRelitJson(json) {
     try {
         var arg = amvfxParse(json);
+        /* Optional Stage placement: arg.aboveLayerIndex +
+         * arg.compName drop the relit layer directly above
+         * that layer (the character) in the matching active
+         * comp, copying its in/out timing with startTime
+         * offset by the work-area start. Anything that does
+         * not match -- no active comp, compName mismatch,
+         * stale index -- keeps the existing behaviour (top
+         * of the active/built comp) and says so in the
+         * return note instead of failing the import. */
+        var placeTarget = null, placeComp = null, placeNote = "";
+        var placeName = "", placeStart = 0, placeIn = 0;
+        var placeOut = 0, placeStretch = 100;
+        if (arg.aboveLayerIndex !== undefined &&
+                arg.aboveLayerIndex !== null) {
+            var activeComp = amvfxActiveCompOrNull();
+            if (!activeComp) {
+                placeNote = " (aboveLayerIndex ignored: no " +
+                    "active composition; relit placed as before)";
+            } else if (arg.compName &&
+                    String(arg.compName) !== activeComp.name) {
+                placeNote = " (aboveLayerIndex ignored: active " +
+                    "comp \"" + activeComp.name + "\" does " +
+                    "not match compName \"" + arg.compName +
+                    "\"; relit placed as before)";
+            } else if (typeof arg.aboveLayerIndex !== "number" ||
+                    !isFinite(arg.aboveLayerIndex) ||
+                    Math.floor(arg.aboveLayerIndex) !==
+                        arg.aboveLayerIndex ||
+                    arg.aboveLayerIndex < 1 ||
+                    arg.aboveLayerIndex > activeComp.numLayers) {
+                placeNote = " (aboveLayerIndex " +
+                    arg.aboveLayerIndex + " ignored: not a " +
+                    "layer in comp \"" + activeComp.name +
+                    "\" (1.." + activeComp.numLayers +
+                    "); relit placed as before)";
+            } else if (arg.aboveLayerName &&
+                    String(arg.aboveLayerName) !== String(
+                        activeComp.layer(
+                            arg.aboveLayerIndex).name || "")) {
+                /* Index alone goes stale when layers are
+                 * inserted/reordered during the render; the
+                 * name the panel picked must still match. */
+                placeNote = " (aboveLayerIndex ignored: layer " +
+                    arg.aboveLayerIndex + " is now \"" +
+                    activeComp.layer(arg.aboveLayerIndex).name +
+                    "\", not \"" + arg.aboveLayerName +
+                    "\" — the comp changed during the render; " +
+                    "relit placed as before)";
+            } else {
+                placeComp = activeComp;
+                placeTarget = activeComp.layer(
+                    arg.aboveLayerIndex);
+                placeName = String(placeTarget.name || "");
+                placeStart = amvfxStageNum(
+                    placeTarget.startTime, 0);
+                placeIn = amvfxStageNum(placeTarget.inPoint, 0);
+                placeOut = amvfxStageNum(
+                    placeTarget.outPoint, placeIn);
+                placeStretch = amvfxStageNum(
+                    placeTarget.stretch, 100) || 100;
+            }
+        } else if (arg.compName) {
+            placeNote = " (compName given without " +
+                "aboveLayerIndex; relit placed as before)";
+        }
         /* Relight output follows relight_settings.json when it
          * declares a mode: sequence = relit/ in the declared
          * format only, video = relit.<declared container> only.
@@ -2546,7 +3505,8 @@ function amvfxImportRelitJson(json) {
                 ? amvfxImportFile(files[0], files.length > 1,
                                   "AMVFX_relit", fpsRecord)
                 : amvfxImportFile(movie, false, "AMVFX_relit", null);
-            var comp = app.project.activeItem;
+            var comp = placeTarget ? placeComp
+                : app.project.activeItem;
             if (!(comp instanceof CompItem))
                 comp = amvfxBuildPassComp(arg.jobDir, "_Relight");
             /* Host audit #4: the relit layer landed at comp
@@ -2559,8 +3519,20 @@ function amvfxImportRelitJson(json) {
                 if (comp.layer(li2).name === "AMVFX_source")
                     sourceLayer = comp.layer(li2);
             var layer = comp.layers.add(item);
-            layer.name = "AMVFX Relit (all passes)";
-            layer.moveToBeginning();
+            layer.name = placeTarget
+                ? "AMVFX Relit (" + placeName + ")"
+                : "AMVFX Relit (all passes)";
+            if (placeTarget) {
+                try { layer.moveBefore(placeTarget); }
+                catch (ePlace) {
+                    placeNote = " (moveBefore the character " +
+                        "layer failed: " + ePlace.toString() +
+                        "; relit left at the top)";
+                    try { layer.moveToBeginning(); } catch (ePb) {}
+                }
+            } else {
+                layer.moveToBeginning();
+            }
             var alignNote = "";
             var baseIn = (sourceLayer &&
                     isFinite(sourceLayer.inPoint) &&
@@ -2586,7 +3558,33 @@ function amvfxImportRelitJson(json) {
                           isFinite(fr.end) && fr.end >= fr.start)))
                     waStart = fr.start;
             } catch (eWa) { waStart = 0; }
-            if (waStart > 0 && relitFps > 0) {
+            if (placeTarget) {
+                var waOffset = (waStart > 0 && relitFps > 0)
+                    ? waStart / relitFps : 0;
+                try { layer.stretch = placeStretch; }
+                catch (eStretch) {}
+                try {
+                    layer.startTime = placeStart + waOffset;
+                } catch (eStart) {}
+                try { layer.outPoint = placeOut; }
+                catch (eOut) {}
+                try { layer.inPoint = placeIn; }
+                catch (eIn) {}
+                alignNote = " (relit directly above layer \"" +
+                    placeName + "\"; in/out copied from it (" +
+                    Math.round(placeIn * 1000) / 1000 + "s.." +
+                    Math.round(placeOut * 1000) / 1000 +
+                    "s), startTime = its startTime " +
+                    Math.round(placeStart * 1000) / 1000 + "s" +
+                    (waOffset > 0
+                        ? " + work-area offset " + waStart +
+                          " frame(s) at " + relitFps + " fps"
+                        : (waStart > 0
+                            ? " (work-area offset " + waStart +
+                              " frame(s) not applied: fps " +
+                              "unknown)"
+                            : "")) + ")";
+            } else if (waStart > 0 && relitFps > 0) {
                 layer.startTime = baseIn + waStart / relitFps;
                 alignNote = " (relit aligned to source in-point " +
                     Math.round(baseIn * 1000) / 1000 +
@@ -2600,7 +3598,7 @@ function amvfxImportRelitJson(json) {
             amvfxRelightControls(comp, arg.settings);
             comp.openInViewer();
             app.endUndoGroup();
-            return "OK:" + comp.name + alignNote +
+            return "OK:" + comp.name + alignNote + placeNote +
                    " (controls null is record only)";
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Import relit failed"); }

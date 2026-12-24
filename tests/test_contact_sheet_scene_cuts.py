@@ -296,16 +296,16 @@ def test_desktop_and_cep_display_sheet_and_cut_count():
 
 def test_version_0_239_0_everywhere():
     assert open(os.path.join(ROOT, "VERSION")).read().strip() == \
-        "0.300.0"
+        "0.305.0"
     from amvfx import __version__
-    assert __version__ == "0.300.0"
+    assert __version__ == "0.305.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.300.0" in open(os.path.join(ROOT, rel)).read(), rel
-    assert "(0, 300, 0)" in open(os.path.join(
+        assert "0.305.0" in open(os.path.join(ROOT, rel)).read(), rel
+    assert "(0, 305, 0)" in open(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/"
               "__init__.py")).read()
     assert "## v0.238.0" in open(

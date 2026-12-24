@@ -98,6 +98,27 @@
       <button class="ghost slim" id="frameNext" aria-label="Next frame">›</button>
       <span id="frameLabel" class="pill">frame –</span>
     </div>
+    <details class="group" open><summary>Use selected comp layer</summary>
+    <p class="hint">Layers sync from the active comp in After
+      Effects (polled every 3s while this tab is open and the
+      panel is visible). Pick a layer, then relight it: its
+      source is resolved, passes generate, and when you press
+      <b>Render relight + import to AE</b> the relit frames import
+      directly above that layer in the same comp, keeping its
+      timing. The relight engine works from generated passes:
+      video layers use their file, comp layers are rendered to a
+      temp movie first (mask/rotobrush alpha baked into that
+      render, not kept live), and shape/text/solid layers need
+      precomposing first — the panel names that instead of
+      guessing.</p>
+    <label for="relCompLayer">Comp layer to relight</label>
+    <div class="row">
+      <select id="relCompLayer" class="grow"></select>
+      <button class="ghost slim" id="relCompRefresh">Refresh layers</button>
+    </div>
+    <button id="relCompRelight" class="primary">Relight selected layer (imports above source)</button>
+    <p class="hint" id="relCompNote" role="status">No comp layers read yet — open a comp in After Effects.</p>
+    </details>
     <div class="row">
       <div><label for="relPreset">Preset (previews on your clip)</label>
         <select id="relPreset">
@@ -265,6 +286,44 @@
       background plate — auto contact/cast shadow behind and under them,
       rim light auto-matched to the plate. The composite is imported
       into After Effects.</p>
+    <details class="group" open><summary>Stage from AE timeline</summary>
+    <div class="row center">
+      <p class="hint grow" id="stageCompName" role="status">No comp read yet — open a comp in After Effects.</p>
+      <button class="ghost slim" id="stageCompRefresh">Refresh layers</button>
+    </div>
+    <div id="stageCompLayers" class="compLayerList"><p class="hint emptyState">No layers read yet.</p></div>
+    <label for="stageCharLayer">Character layer</label>
+    <select id="stageCharLayer"></select>
+    <label for="stagePlateLayer">Background plate layer</label>
+    <select id="stagePlateLayer"></select>
+    <label for="stageLightSource">Shadow light source</label>
+    <select id="stageLightSource">
+      <option value="rig" selected>Relight rig key light</option>
+      <option value="ae">AE 3D light layer</option>
+    </select>
+    <label for="stageLightLayer">AE 3D light layer</label>
+    <select id="stageLightLayer" disabled></select>
+    <p class="hint">Shadow opacity and softness use the
+      <b>Shadow opacity %</b> and <b>Shadow softness</b> sliders
+      below. Creating the shadow adds a shadow layer in the comp
+      from the character layer's alpha, cast away from the chosen
+      light, between the character and the plate.</p>
+    <button id="stageCreateShadow" class="primary">Create shadow layer</button>
+    <p class="hint">The layer list syncs from the active comp —
+      polled every 3s while this tab is open and the panel is
+      visible, or use Refresh layers. Every layer is listed:
+      video, comp, shape, text, light, camera, solid, adjustment
+      and null, with mask/rotobrush badges where present. Select
+      two layers in AE (character first, plate second) and they
+      are picked here for you. The shadow duplicates the
+      character layer, so masks and rotobrush carry over and
+      follow your edits; shape characters cast from their shape
+      alpha. An AE-light shadow updates live by expression; a
+      rig-light shadow bakes the rig direction (re-create after
+      moving rig lights, or Build rig and use the AE light).
+      Relighting a layer (Relight tab) needs generated passes
+      first.</p>
+    </details>
     <label for="stageChar">Character cut-out (RGBA)</label>
     <div class="row"><input type="text" id="stageChar" placeholder="Pick a character…" spellcheck="false">
       <button class="ghost slim" id="pickStageChar">Browse…</button></div>

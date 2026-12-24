@@ -33,12 +33,10 @@ def _nav_sections():
 
 def test_nav_grouped_work_library_system_order():
     nav, sections = _nav_sections()
-    assert sections == ["home", "generate", "relight", "color",
-                        "timeline", "stage", "presets", "models",
+    # v0.305.0 Unified Workspace supersedes studio nav peers:
+    # Workspace is the Work home, modes live inside it.
+    assert sections == ["workspace", "home", "presets", "models",
                         "extensions", "updates", "settings"]
-    # Timeline directly under Color Correction (John's order).
-    assert sections.index("timeline") == \
-        sections.index("color") + 1
     for group in ("Work", "Library", "System"):
         assert f'class="nav-group" aria-hidden="true">{group}<' \
             in nav
@@ -51,7 +49,7 @@ def test_nav_grouped_work_library_system_order():
 
 def test_nav_drawn_svg_icons_no_emoji_glyphs():
     nav, _ = _nav_sections()
-    assert nav.count('class="nav-icon"') == 11
+    assert nav.count('class="nav-icon"') == 7
     for glyph in ("◆", "✦", "☀", "◐", "◑", "▦", "⬇", "⧉",
                   "↻", "★", "☰", "⚙"):
         assert glyph not in nav
@@ -113,8 +111,8 @@ def test_stage_and_presets_renamed():
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.300.0"
-    assert '__version__ = "0.300.0"' in _read(
+    assert _read("VERSION").strip() == "0.305.0"
+    assert '__version__ = "0.305.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.300.0"' in _read(
+    assert '"version": "0.305.0"' in _read(
         "desktop", "package.json")

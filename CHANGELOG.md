@@ -1,5 +1,117 @@
 # AMVFX Changelog
 
+## v0.305.0 — Unified Workspace Phase 4: export all pieces
+
+- **Export mode in the Workspace** (top tab + Export layers…):
+  piece-group checkboxes (composite / layers / overlays & lights /
+  passes / clean plate + bg depth / relit / graded / stage
+  character + shadow), exclusive sequence-or-video format,
+  destination, progress in the timeline status strip. Preview +
+  timeline never unmount; centre stays [preview, transport].
+- **`amvfx/export_pieces.py`:** each enabled layer renders solo
+  RGBA (job alpha for source/relight, overlay alpha; blend/
+  opacity/transition live in the manifest, never double-baked),
+  passes as stored, clean plate + background depth solved into
+  the export when absent, graded composite carrying effect/
+  adjustment layers (named-skipped when no grade), stage
+  character straight-alpha + cast-shadow piece from the rig key.
+  Effect/adjustment layers cannot solo — named in `skipped`.
+  Video is exclusive per piece (temp sequence removed; alpha
+  flattening named for codecs without alpha).
+- **`manifest.json`** lists every piece: path/kind/layer/blend/
+  opacity/start/in/duration/trim/fps/dimensions/alpha/notes.
+  Fusion/Nuke layouts are written beside it from the manifest
+  (`host_layout.manifest_chain_plan`); AE/Blender/Resolve read
+  the same pieces preserving order/blends/timing.
+- CLI `python -m amvfx timeline export-pieces`, async API
+  `POST /api/timeline/export-pieces` (cancellable job kind).
+
+## v0.304.0 — AE panel: relight drag fix + timeline-synced Stage/Relight
+
+- **Drag fix (root cause):** the relative drag applied
+  `dAz = dx/width*360` while handle x = `50 + 42*sin(azimuth)`%,
+  so circles moved ~2.64*cos(azimuth) times the mouse — racing
+  away at the front, backwards for back lights. Now absolute
+  1:1 tracking: grab offset preserved (no jump), target handle
+  centre = pointer percent minus grab offset, azimuth inverted
+  by continuity branch so back lights drag correctly. Tested
+  handle-centre == pointer at 4 panel sizes, front/back lights.
+- **Comp layer sync:** Stage + Relight tabs list the active
+  comp's layers (video/comp/shape/text/light/camera/solid/
+  adjustment/null, mask/rotobrush/3D/selected badges), polled
+  every 3s while the tab is open and panel visible, selections
+  preserved, defaults from AE selection (character, plate).
+- **Stage from timeline:** pick character + background plate,
+  Create shadow layer duplicates the character (masks/rotobrush
+  carry), black Fill + blur, inserted between character and
+  plate, cast away from either an AE 3D light layer (live
+  expressions — move the light/character and the shadow
+  follows) or the Relight rig key (direction baked, named).
+- **Relight selected layer:** video/comp layers resolve to a
+  source (precomp rendered to temp movie, alpha baked named;
+  shape/text/solid name the precompose step), passes generate,
+  and Render relight imports directly above that layer keeping
+  its timing. Stale index/name/comp mismatches fall back with
+  the reason named. Mock-AE tested only — John's AE is the gate.
+
+## v0.303.0 — Unified Workspace Phase 3: Stage + Color modes + flow wiring
+
+- **Stage mode**: sources (character/plate/clean-plate) left,
+  placement/shadow/rim/XYZ inspector right, stage chain as a
+  timeline lane group. Composite is always in the programme
+  preview; before it exists the plate/source frame shows by
+  default — never a void. Job alpha auto-offered as the
+  character; clean-plate background replace stays one click.
+- **Color mode**: looks browser left, Tools/Inspector right,
+  CC chain as a timeline lane group, scopes in a collapsed
+  dock, history/gallery/snapshots/draft-recovery as collapsed
+  left-rail decks — never stacked in the centre again.
+  Hold-before in the inspector head; grade previews over the
+  composite/relit frame.
+- **Flow wiring**: the Relight rig key light azimuth/elevation
+  drives stage shadow geometry (`rig_key_light_position` ->
+  `light_shadow_geometry`): right key = shadow left, back key
+  = shadow toward camera, higher key = shorter shadow. The
+  XYZ pad is the named override (Follow rig key toggle).
+- Mode tour preserves playhead/selection/job; centre children
+  remain [preview, transport].
+
+## v0.302.0 — Unified Workspace Phase 2: Generate + Relight modes
+
+- **Generate mode splits rails**: source clip + pass cards left,
+  profile/speed/output-module inspector right, primary Generate
+  action in the top bar, progress in the timeline status area.
+  Internal generate player hidden; programme preview is the only
+  preview. No page scroll; rails scroll internally.
+- **Relight mode**: looks browser left, light/tools inspector
+  right, rig chain as a timeline lane group above the lanes
+  (lanes never evicted), drag-light handles overlay the
+  programme preview (drag math reads its rect), hold-before in
+  inspector head, scopes in a collapsed dock.
+- Programme preview mirrors preset/look/stage renders immediately
+  (MutationObserver); centre children remain [preview, transport].
+
+## v0.301.0 — Unified Workspace Phase 1: one AE-like frame
+
+- **Workspace is the Work home** (John 2026-12-24 photos: CC
+  preview zero-height, Relight strip, Stage void, Generate
+  scroll, Timeline good). One fixed frame: mode tabs
+  Generate/Relight/Stage/Color swap rail panels only; big centre
+  programme preview + transport and full-width bottom timeline
+  mount once and never unmount, so playhead/selection survive
+  mode switches. Old studio links route into Workspace modes.
+- **Centre column children are exactly [preview, transport]** —
+  history/gallery/snapshots/scopes can never stack above the
+  preview again; internal studio centres are hidden so there is
+  one preview. Preview area asserted >=55% width / >=50% height
+  at 1920x1080, 1440x900 and 1280x720 (150% scaling equivalent);
+  left rail collapses to 48px instead of stacking into scroll.
+- Existing studio subtrees moved, never rebuilt: ids, handlers,
+  settings and custom data preserved. Research log
+  docs/RESEARCH_2026-12-24-workspace.md; plan
+  docs/UNIFIED_WORKSPACE_PLAN_2026-12-24.md. John's photos are
+  the visual gate — not claimed polished.
+
 ## v0.300.0 — UI redesign Phase 6: background depth mesh + Blender Cycles + AE Z-Stack v2 (WIP)
 
 - **WIP - experimental, may not work yet** until verified in

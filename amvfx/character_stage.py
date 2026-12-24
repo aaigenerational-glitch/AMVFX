@@ -302,6 +302,29 @@ def validate_light_position(light_position, adjustments=None):
             _finite(z, "light_z", -2.0, 2.0, adjustments))
 
 
+def rig_key_light_position(azimuth_deg, elevation_deg,
+                           distance=1.6):
+    """Stage XYZ light position from the Relight rig key light.
+
+    One light drives both (John 2026-12-24 unified workspace):
+    azimuth convention matches amvfx.relight (0 front, 90 right,
+    180 back, 270 left), elevation -90..90. The stage XYZ pad is
+    an override view of this same light. Shadow geometry then
+    follows via light_shadow_geometry: right key -> shadow falls
+    left, back key -> shadow toward camera, front key -> shadow
+    away behind, higher key -> shorter shadow.
+    """
+    az = math.radians(float(azimuth_deg) % 360.0)
+    el = math.radians(max(-80.0, min(85.0, float(elevation_deg))))
+    horiz = float(distance) * math.cos(el)
+    x = horiz * math.sin(az)
+    z = horiz * math.cos(az)
+    # Height: elevation -80..85 maps into the pad's 0.1..2.5 range
+    # so a low key throws a long shadow and a high key a short one.
+    y = 0.35 + (math.sin(el) + 0.5) * 1.1
+    return validate_light_position((x, y, z))
+
+
 def light_shadow_geometry(light_position):
     """Floor-shadow geometry from an XYZ light position.
 

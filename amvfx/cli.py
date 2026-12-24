@@ -235,6 +235,24 @@ def timeline_main(argv):
     validate = sub.add_parser(
         "validate", help="validate a timeline JSON")
     validate.add_argument("timeline_json")
+    pieces = sub.add_parser(
+        "export-pieces",
+        help="export composite + every layer/overlay/pass piece "
+             "+ manifest.json for host sends")
+    pieces.add_argument("timeline_json")
+    pieces.add_argument("-o", "--out", required=True,
+                        help="output folder (outside the job)")
+    pieces.add_argument("--groups", default="",
+                        help="comma list: composite,layers,"
+                             "overlays,passes,clean_plate,relit,"
+                             "graded,stage (default: all)")
+    pieces.add_argument("--output-mode", default="sequence",
+                        choices=("sequence", "video"),
+                        help="exclusive per piece group")
+    pieces.add_argument("--video-container", default="mp4")
+    pieces.add_argument("--video-codec", default="h264")
+    pieces.add_argument("--start", type=int, default=0)
+    pieces.add_argument("--end", type=int, default=None)
     args = ap.parse_args(argv)
     try:
         if args.action == "build":
@@ -276,6 +294,18 @@ def timeline_main(argv):
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 1
         tl = timeline_mod.load_timeline(args.timeline_json)
+        if args.action == "export-pieces":
+            from . import export_pieces as pieces_mod
+            groups = [g.strip() for g in args.groups.split(",")
+                      if g.strip()] or None
+            report = pieces_mod.export_pieces(
+                tl, args.out, groups=groups,
+                output_mode=args.output_mode,
+                video_container=args.video_container,
+                video_codec=args.video_codec,
+                start_frame=args.start, end_frame=args.end)
+            print(json.dumps(report))
+            return 0
         report = timeline_mod.render_timeline(
             tl, args.out, start_frame=args.start,
             end_frame=args.end)

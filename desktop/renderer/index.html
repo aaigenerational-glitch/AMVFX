@@ -24,12 +24,8 @@
     </div>
     <nav id="nav-items" aria-label="Sections">
       <div class="nav-group" aria-hidden="true">Work</div>
-      <button data-section="home" class="active" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>Home</button>
-      <button data-section="generate"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 10h4M3 15h4M17 10h4M17 15h4"/></svg>Generate</button>
-      <button data-section="relight"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>Relight</button>
-      <button data-section="color"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 010 18z" fill="currentColor" stroke="none"/></svg>Color Correction</button>
-      <button data-section="timeline"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h15"/><path d="M8 3v18" stroke-dasharray="2 2"/></svg>Timeline</button>
-      <button data-section="stage"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>Stage</button>
+      <button data-section="workspace" class="active" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M8 16v4M16 16v4"/></svg>Workspace</button>
+      <button data-section="home"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>Home</button>
       <div class="nav-group" aria-hidden="true">Library</div>
       <button data-section="presets"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>Looks &amp; Presets</button>
       <button data-section="models"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>Models</button>
@@ -70,8 +66,74 @@
       <button type="button" id="ctx-pick">Browse…</button>
       <span id="ctx-passes" class="ctx-passes" role="status"></span>
     </div>
+    <!-- UNIFIED WORKSPACE: one frame, preview + timeline never unmount;
+         Generate/Relight/Stage/Color are modes swapping rails only. -->
+    <section id="section-workspace" class="section ws-section active" aria-label="Workspace">
+      <div class="ws-top" role="tablist" aria-label="Workspace mode">
+        <button type="button" role="tab" data-ws-mode="generate" aria-selected="false">Generate</button>
+        <button type="button" role="tab" data-ws-mode="relight" aria-selected="true" class="on">Relight</button>
+        <button type="button" role="tab" data-ws-mode="stage" aria-selected="false">Stage</button>
+        <button type="button" role="tab" data-ws-mode="color" aria-selected="false">Color</button>
+        <button type="button" role="tab" data-ws-mode="export" aria-selected="false">Export</button>
+        <span class="ws-top-spacer"></span>
+        <button type="button" id="ws-gen-run" class="primary" hidden>Generate passes</button>
+        <button type="button" id="ws-export">Export layers…</button>
+      </div>
+      <div class="ws-main">
+        <aside id="ws-left" aria-label="Sources and layers">
+          <div class="ws-left-panel" data-ws-left="generate" hidden></div>
+          <div class="ws-left-panel" data-ws-left="relight" hidden></div>
+          <div class="ws-left-panel" data-ws-left="stage" hidden></div>
+          <div class="ws-left-panel" data-ws-left="color" hidden></div>
+          <div class="ws-left-panel" data-ws-left="export" hidden>
+            <h3>Export all pieces</h3>
+            <p>Every layer, overlay and pass as its own piece, plus manifest.json so AE / Blender / Resolve / Fusion / Nuke rebuild order, blends and timing.</p>
+            <div id="ws-export-summary" role="status">Load a job — pieces come from the timeline below.</div>
+          </div>
+        </aside>
+        <div id="ws-centre"><div id="ws-preview" aria-label="Programme preview"></div><div id="ws-transport" aria-label="Transport"></div></div>
+        <aside id="ws-right" aria-label="Mode inspector">
+          <div class="ws-mode-panel" data-ws-panel="generate" hidden></div>
+          <div class="ws-mode-panel" data-ws-panel="relight"></div>
+          <div class="ws-mode-panel" data-ws-panel="stage" hidden></div>
+          <div class="ws-mode-panel" data-ws-panel="color" hidden></div>
+          <div class="ws-mode-panel" data-ws-panel="export" hidden>
+            <h3>Pieces</h3>
+            <div id="ws-export-groups">
+              <label><input type="checkbox" data-ws-piece="composite" checked> Composite</label>
+              <label><input type="checkbox" data-ws-piece="layers" checked> Layers (solo, alpha)</label>
+              <label><input type="checkbox" data-ws-piece="overlays" checked> Overlays &amp; lights</label>
+              <label><input type="checkbox" data-ws-piece="passes" checked> Passes</label>
+              <label><input type="checkbox" data-ws-piece="clean_plate" checked> Clean plate + bg depth</label>
+              <label><input type="checkbox" data-ws-piece="relit" checked> Relit</label>
+              <label><input type="checkbox" data-ws-piece="graded" checked> Graded</label>
+              <label><input type="checkbox" data-ws-piece="stage" checked> Stage character + shadow</label>
+            </div>
+            <label>Format
+              <select id="ws-export-mode">
+                <option value="sequence" selected>Image sequence (PNG, alpha)</option>
+                <option value="video">Video (one movie per piece)</option>
+              </select>
+            </label>
+            <label>Destination (blank = beside job)
+              <input id="ws-export-dest" placeholder="…_pieces">
+            </label>
+            <button type="button" id="ws-export-run" class="primary">Export pieces</button>
+            <div id="ws-export-result" role="status"></div>
+          </div>
+        </aside>
+      </div>
+      <div id="ws-timeline" aria-label="Timeline">
+        <div id="ws-gen-status" hidden></div>
+        <div id="ws-export-status" role="status" hidden></div>
+        <div id="ws-rig-lanes" aria-label="Relight rig lanes" hidden></div>
+        <div id="ws-stage-lanes" aria-label="Stage chain lanes" hidden></div>
+        <div id="ws-cc-lanes" aria-label="Color chain lanes" hidden></div>
+      </div>
+    </section>
+
     <!-- HOME -->
-    <section id="section-home" class="section active" aria-label="Home">
+    <section id="section-home" class="section" aria-label="Home">
       <div class="hero">
         <canvas id="hero-canvas"></canvas>
         <img id="hero-media" alt="" hidden>
