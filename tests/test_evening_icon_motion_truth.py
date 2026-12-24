@@ -41,9 +41,9 @@ def test_cep_manifest_declares_panel_icons():
              for el in root.iter("Icon")}
     assert icons == {
         "Normal": "./images/IconLight.png",
-        "RollOver": "./images/IconLight.png",
+        "RollOver": "./images/IconLightRollOver.png",
         "DarkNormal": "./images/IconDark.png",
-        "DarkRollOver": "./images/IconDark.png",
+        "DarkRollOver": "./images/IconDarkRollOver.png",
     }
 
 

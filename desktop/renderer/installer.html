@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>AMVFX Installer</title>
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" type="image/svg+xml" sizes="any" href="../assets/icon-small.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0b0b14">
+<meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="styles.css">
 <style>
   body{overflow:auto}
@@ -198,7 +200,10 @@ async function runApplyJob(updateExtensions) {
     const pct = Number(job.percent);
     if (Number.isFinite(pct))
       shown = Math.max(shown, Math.min(100, Math.max(0, pct)));
-    progress(shown);
+    // The engine's real stage, not the generic milestone words:
+    // an extension-sync-only or already-current run still read
+    // "Downloading / applying…" for its whole life.
+    progress(shown, job.stage || undefined);
     if (job.stage && job.stage !== lastStage &&
         job.status === "running") {
       lastStage = job.stage;
@@ -299,8 +304,11 @@ $("check").addEventListener("click", async () => {
     }
     progress(100);
     $("status").textContent = info.update_available
-      ? `Update available: v${info.latest} — Install / Update now ` +
-        "to apply it."
+      ? (info.apply_blocked
+        ? `Update available: v${info.latest}, but ` +
+          `${info.apply_blocked}.`
+        : `Update available: v${info.latest} — Install / Update ` +
+          "now to apply it.")
       : `Already up to date (v${info.current}).`;
     log(info.update_available
       ? `Update available: v${info.current} → v${info.latest}`
@@ -403,7 +411,11 @@ $("install").addEventListener("click", async () => {
               autoNote(autoUpdate);
       return;
     }
-    log(`Downloading v${info.latest}…`);
+    log(info.apply_blocked
+      ? `Update v${info.latest} is waiting, but ` +
+        `${info.apply_blocked}. Syncing host extensions to ` +
+        `v${info.current} instead…`
+      : `Downloading v${info.latest}…`);
     const r = await runApplyJob(updateExtensions);
     if (r && r.updated) {
       progress(100);
@@ -428,6 +440,26 @@ $("install").addEventListener("click", async () => {
             "sync (see log) — close the host app and use Sync " +
             "host extensions in the app."
           : "");
+    } else if (r && !r.error && r.updated === false &&
+               r.apply_blocked) {
+      // Packaged build: the job synced host extensions only.
+      // "Already up to date" here hid a waiting update.
+      (r.extension_sync || []).forEach((e) =>
+        log(`${e.name}: ${e.status}` +
+            (e.detail ? ` — ${e.detail}` : "")));
+      const syncBad = (r.extension_sync || [])
+        .filter((e) => e.status === "error" ||
+                       e.status === "skipped");
+      progress(0, "Packaged release needed");
+      log(`Update v${r.latest} not installed: ${r.apply_blocked}.`);
+      $("status").textContent =
+        `Update v${r.latest} needs the packaged release — ` +
+        "download and install it to update. " +
+        (syncBad.length
+          ? `⚠ ${syncBad.length} host extension(s) could not ` +
+            "sync (see log) — close the host app and retry. "
+          : "Host extensions were synced to this version. ") +
+        autoNote(autoUpdate);
     } else if (r && !r.error && r.updated === false) {
       // The job re-checks: already current by the time it ran
       // (another window updated first) is not a failure.

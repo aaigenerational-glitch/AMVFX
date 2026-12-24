@@ -76,7 +76,7 @@ PAYLOAD_ITEMS = ["app.py", "launch_amvfx.py", "amvfx", "requirements.txt",
 # release's models.json replaces/retires it, with user notification
 # (amvfx.updater.model_changes).
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
-                                "*.zip", ".DS_Store")
+                                "*.zip", ".DS_Store", "node_modules")
 
 
 def log(msg):
@@ -513,6 +513,18 @@ def install_app(target, dry):
                 os.replace(saved, dst)
         shutil.rmtree(backup, ignore_errors=True)
         raise
+    # Preserve the locally installed Electron (updater parity):
+    # the wholesale desktop/ swap deleted desktop/node_modules,
+    # so the next launch fell back to an npx network download.
+    _saved_modules = os.path.join(backup, "desktop", "node_modules")
+    _live_modules = os.path.join(target, "desktop", "node_modules")
+    if os.path.isdir(_saved_modules) and \
+            not os.path.lexists(_live_modules):
+        try:
+            os.replace(_saved_modules, _live_modules)
+        except OSError as exc:
+            log(f"Could not restore desktop/node_modules ({exc}); "
+                "the next launch will fetch Electron again.")
     shutil.rmtree(backup, ignore_errors=True)
     # App icon binaries are generated from desktop/assets/icon.svg
     # (they cannot ride the text-only update channel).

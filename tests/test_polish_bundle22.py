@@ -1,4 +1,4 @@
-"""Overnight bundle 22 (v0.283.0): history panels (CC +
+"""Overnight bundle 22 (v0.289.0): history panels (CC +
 Relight undo), Relight snapshot compare, favourite/recent
 tools, numeric chain-card strength, export presets.
 
@@ -231,8 +231,8 @@ def test_export_presets_ui_both_output_modules():
 
 def test_bundle22_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.283.0"
-    assert __version__ == "0.283.0"
-    assert '"version": "0.283.0"' in _read(
+    assert _read("VERSION").strip() == "0.292.0"
+    assert __version__ == "0.292.0"
+    assert '"version": "0.292.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.283.0" in _read("CHANGELOG.md")
+    assert "## v0.292.0" in _read("CHANGELOG.md")

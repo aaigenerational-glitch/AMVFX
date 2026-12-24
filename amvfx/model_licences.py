@@ -45,7 +45,9 @@ RESTRICTED_WIRED_ACKNOWLEDGEMENTS = {
            "since before this manifest; no permissive "
            "replacement is benchmarked yet (Material Anything "
            "keeps an SD2.1 RAIL base, Marigold V2 has no "
-           "roughness/metallic head).",
+           "roughness/metallic head, PRISM-Flux is an "
+           "Apache-2.0 candidate with no published "
+           "benchmark yet).",
 }
 
 MANIFEST_MD = os.path.join("docs", "MODEL_LICENCES.md")

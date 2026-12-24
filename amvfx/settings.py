@@ -108,6 +108,11 @@ DEFAULT_SETTINGS = {
     "panel_states": {},
     "onboarding_done": False,
     "cc_draft": {},
+    # Drafts the user kept for later instead of restoring or
+    # discarding at the recovery banner (max 4, oldest first).
+    # Their own slot, so declining to restore never pauses
+    # autosave of the current chain or overwrites the kept one.
+    "cc_draft_parked": [],
     # Studio view prefs (bundle 15): chain cards vs node graph,
     # scope layout, vectorscope skin-tone line. Renderer-owned,
     # validated as enums/bool below.
@@ -614,6 +619,20 @@ def validate_settings(data, warnings=None):
                 warn("panel_states was not an object -- ignored")
         elif key == "cc_draft":
             out[key] = _validate_cc_draft(value, warn)
+        elif key == "cc_draft_parked":
+            if not isinstance(value, list):
+                warn(f"cc_draft_parked={value!r} is not a list "
+                     "-- kept drafts dropped")
+                out[key] = []
+            else:
+                kept = [d for d in
+                        (_validate_cc_draft(v, warn)
+                         for v in value) if d]
+                if len(kept) > 4:
+                    warn(f"cc_draft_parked has {len(kept)} "
+                         "drafts (max 4) -- oldest four kept")
+                    kept = kept[:4]
+                out[key] = kept
         elif key == "studio_layout":
             out[key] = _validate_studio_layout(value, warn)
         elif key == "cc_tool_favourites":

@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld("amvfx", {
   saveFile: (defaultName) => ipcRenderer.invoke("save-file", defaultName),
   openPath: (p) => ipcRenderer.invoke("open-path", p),
   openInstaller: () => ipcRenderer.invoke("open-installer"),
+  rescheduleAutoUpdate: () =>
+    ipcRenderer.invoke("reschedule-auto-update"),
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),
   relaunch: () => ipcRenderer.invoke("relaunch"),
   // Electron >=32 removed File.path; dropped-file paths come from here.

@@ -1,4 +1,4 @@
-"""Overnight bundle 21 (v0.283.0): resizable studio panels,
+"""Overnight bundle 21 (v0.289.0): resizable studio panels,
 focus preview, preview guides, Relight reference frame.
 
 DOM behaviour verified in a jsdom harness during the build
@@ -177,9 +177,9 @@ def test_forced_colors_bundle21():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.283.0"
-    assert '__version__ = "0.283.0"' in _read(
+    assert _read("VERSION").strip() == "0.292.0"
+    assert '__version__ = "0.292.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.283.0"' in _read(
+    assert '"version": "0.292.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.283.0" in _read("CHANGELOG.md")
+    assert "## v0.292.0" in _read("CHANGELOG.md")

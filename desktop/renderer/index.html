@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>AMVFX</title>
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" type="image/svg+xml" sizes="any" href="../assets/icon-small.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0b0b14">
+<meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -371,7 +373,7 @@
           <option value="video">Video</option>
           <option value="exr">OpenEXR Sequence (multi-layer)</option></select>
         <label class="check"><input type="checkbox" id="gen-exr-companion">
-          Also export EXR with all passes</label>
+          Also export EXR with all passes (relit_exr/)</label>
         <div class="sliders">
           <label data-om="sequence">Image sequence format
             <select id="gen-imgfmt"><option value="png">PNG</option>
@@ -988,12 +990,14 @@
               <div class="cc-draft-main">
                 <b>Recover autosaved chain?</b>
                 <span id="cc-draft-name"></span>
-                <span class="hint">Autosave is paused until you
-                  choose, so this draft cannot be overwritten.</span>
+                <span class="hint" id="cc-draft-hint">Autosave is
+                  paused until you choose, so this draft cannot
+                  be overwritten.</span>
               </div>
               <div class="cc-draft-actions">
                 <button type="button" id="cc-draft-restore"
                   class="primary">Restore draft</button>
+                <button type="button" id="cc-draft-park">Keep for later</button>
                 <button type="button" id="cc-draft-discard">Discard draft</button>
               </div>
             </div>

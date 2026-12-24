@@ -61,7 +61,25 @@ CORE_ITEMS = ["app.py", "launch_amvfx.py", "amvfx/__init__.py",
 USER_DATA_NOTE = ("settings, custom presets, extensions, models and "
                   "the venv are preserved")
 IGNORE = shutil.ignore_patterns(".git", ".venv", "__pycache__", "*.pyc",
-                                "*.zip", ".DS_Store")
+                                "*.zip", ".DS_Store", "node_modules")
+# Packaged Electron (electron-builder): main.js/preload/renderer
+# load from the asar archive, while this updater swaps the
+# extraResources copy under process.resourcesPath -- a copy the
+# shell never loads. An in-app "update" therefore bumped VERSION
+# and the engine while the shell/renderer stayed at the packaged
+# version forever (or failed outright on read-only AppImage /
+# /Applications layouts). Packaged builds must update by
+# installing a fresh packaged release (electron-builder's
+# auto-update route), never by swapping payload files. The shell
+# passes AMVFX_PACKAGED=1 to the engine; apply refuses by name.
+PACKAGED_NOTE = ("this is a packaged AMVFX build: in-app update "
+                 "cannot replace the packaged shell/renderer, so "
+                 "download and install the new packaged release "
+                 "instead (settings, models and presets are kept)")
+
+
+def is_packaged():
+    return os.environ.get("AMVFX_PACKAGED") == "1"
 TIMEOUT = 30
 
 
@@ -329,6 +347,9 @@ def check_for_update(app_dir):
             "update_available": available, "error": None,
             "model_changes": changes,
             "preserves": USER_DATA_NOTE,
+            "packaged": is_packaged(),
+            "apply_blocked": PACKAGED_NOTE if is_packaged()
+            else None,
             "recent_commits": recent_commits() if available else []}
 
 
@@ -345,6 +366,7 @@ _GENERATED_ICONS = (
     os.path.join("desktop", "assets", "icon-256.png"),
     os.path.join("desktop", "assets", "icon-128.png"),
     os.path.join("desktop", "assets", "icon.ico"),
+    os.path.join("desktop", "assets", "icon-mac.png"),
     os.path.join("desktop", "renderer", "favicon.ico"),
     os.path.join("desktop", "renderer", "favicon.png"),
     os.path.join("desktop", "renderer", "apple-touch-icon.png"),
@@ -352,6 +374,14 @@ _GENERATED_ICONS = (
     os.path.join("AE", "cep-extension", "images", "IconLight@2X.png"),
     os.path.join("AE", "cep-extension", "images", "IconDark.png"),
     os.path.join("AE", "cep-extension", "images", "IconDark@2X.png"),
+    os.path.join("AE", "cep-extension", "images",
+                 "IconLightRollOver.png"),
+    os.path.join("AE", "cep-extension", "images",
+                 "IconLightRollOver@2X.png"),
+    os.path.join("AE", "cep-extension", "images",
+                 "IconDarkRollOver.png"),
+    os.path.join("AE", "cep-extension", "images",
+                 "IconDarkRollOver@2X.png"),
 )
 
 
@@ -382,12 +412,18 @@ def _restore_generated_icons(app_dir, backup, log):
 
 
 def apply_update(app_dir, source=None, log=print, skip_extensions=False,
-                 result=None):
+                 result=None, packaged=None):
     """Download the latest repo ZIP and overwrite the payload in place.
 
     `source` may be a local .zip path (used by the tests); default is the
     GitHub zipball of the main branch. Returns the new version string.
+    Refuses before downloading when packaged (see PACKAGED_NOTE).
     """
+    if packaged is None:
+        packaged = is_packaged()
+    if packaged:
+        raise RuntimeError(
+            "Update not applied: " + PACKAGED_NOTE + ".")
     app_dir = os.path.abspath(app_dir)
     if source and os.path.isfile(source):
         with open(source, "rb") as f:
@@ -529,6 +565,22 @@ def apply_update(app_dir, source=None, log=print, skip_extensions=False,
             shutil.rmtree(backup, ignore_errors=True)
             raise
         _restore_generated_icons(app_dir, backup, log)
+        # desktop/node_modules is the locally installed Electron
+        # (launch_amvfx.py prefers it; without it launch falls
+        # back to npx --yes electron, a network download). The
+        # wholesale desktop/ swap deleted it on every update.
+        saved_modules = os.path.join(backup, "desktop",
+                                     "node_modules")
+        live_modules = os.path.join(app_dir, "desktop",
+                                    "node_modules")
+        if os.path.isdir(saved_modules) and \
+                not os.path.lexists(live_modules):
+            try:
+                os.replace(saved_modules, live_modules)
+            except OSError as exc:
+                log(f"Could not restore desktop/node_modules "
+                    f"({exc}); the next launch will fetch "
+                    "Electron again.")
         shutil.rmtree(backup, ignore_errors=True)
         # App and host extensions move together: replace the copies
         # inside After Effects / Blender / Resolve too, not just the

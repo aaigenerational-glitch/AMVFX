@@ -1,5 +1,324 @@
 # AMVFX Changelog
 
+## v0.292.0 — Evening bundle: window chrome follows your theme, AE panel can match After Effects, icons get names
+
+- **Chrome matches the theme you picked.** The title/address-bar
+  tint and the Electron window's first-paint background were
+  hardcoded to Midnight, so Sakura/Neon/Forest users got a
+  midnight frame and a midnight flash on every launch. Both now
+  follow the saved theme (a test pins the colour maps to the
+  stylesheet so they cannot drift), and desktop + AE panel
+  declare `color-scheme: dark` so native scrollbars and controls
+  stop rendering light around dark themes.
+- **AE panel: optional "Match After Effects panel colour"**
+  (Customize tab, off by default). On, the panel background
+  follows After Effects' own brightness from `appSkinInfo` and
+  updates live when you change AE's interface brightness;
+  panels/text step and flip for readability at either end, and
+  your accent colours stay yours. Off keeps the AMVFX themes
+  exactly as before.
+- **Icon SVGs carry an accessible name** (`<title>AMVFX</title>`)
+  standalone, in the app, and as the site favicon.
+
+## v0.291.0 — Afternoon bundle: auto-update toggle works live, seeks stop snapping back, timeline render bar tells the truth, installer names its stage
+
+- **Auto-update on/off takes effect now.** Turning it on after
+  booting with it off scheduled no checks until relaunch;
+  turning it off left an already-armed countdown to apply the
+  update you just declined. Both now act immediately (the main
+  process re-arms from saved settings), and a countdown waiting
+  on a running job keeps saying so instead of reverting to a
+  plain "auto-update in 29s".
+- **Waveform, timeline-ruler and Colour-Correction-sync seeks
+  stick during playback.** They moved the frame without
+  re-anchoring deadline playback, so the next tick snapped the
+  playhead back to the pre-seek position.
+- **Timeline render progress bar is honest.** It kept the
+  previous job's done/error styling and live Cancel button,
+  painted unclamped percents, reported failed renders as poll
+  failures, abandoned tracking on one transient poll error
+  while the render kept running, and never hid on completion.
+  All fixed to match the other job bars.
+- **Installer shows the engine's real stage** instead of generic
+  "Downloading / applying…" during extension-sync-only or
+  already-current runs.
+
+## v0.290.0 — Anchor bundle: EXR companion gets its own folder, colour-grading a relit render respects the work area, timeline renders honour it too
+
+- **Also-EXR companion moves to `relit_exr/`.** It used to merge
+  into Generate's `exr/` folder — overwriting that companion
+  frame-for-frame and leaving stale frames outside a work area
+  mixed into one sequence. Now it publishes exclusively into its
+  own folder, a render without it removes the previous companion
+  (kept in the revert snapshot, which now carries it), and
+  Generate's `exr/` is never touched by a relight.
+- **Colour Correction grading the relit pass speaks job frames.**
+  A work-area relight (say frames 49-60) stored from slot 0 made
+  a matching CC work area error ("only 12 frames") or slice the
+  wrong frames with misaligned passes. The grade now validates
+  against the job, keeps original frame numbers, advances passes
+  to the same job frame, grades the overlap with a warning, and
+  refuses a work area that does not overlap the relit render.
+- **Timeline renders honour the work area.** Direct and queued
+  timeline renders dropped `frame_range`, silently rendering the
+  whole timeline; both now pass it, the engine validates it, and
+  the status names the work-area frames rendered.
+
+## v0.289.0 — Morning model discovery: an Apache-2.0 roughness+metallic candidate, and a gated video matte, both catalogued unwired
+
+- **PRISM-Flux joins the Models catalog (unwired).** A Dec 22
+  open-source adaptation of PRISM on the Apache-2.0
+  FLUX.2-klein-base-4B decomposes a photo into albedo, normal,
+  depth, irradiance, roughness and metallic in one 4B model —
+  the first catalogued Apache-2.0 model with the
+  roughness+metallic head Marigold V2 and Comfy Tatami lack
+  (yesterday's trio was all non-commercial). Its card publishes
+  no training data or benchmark, so it stays unwired until it
+  beats Marigold IID on your own clip.
+- **LTX-2.5 Alpha Gen joins the catalog (unwired, gated).**
+  Lightricks' beta IC-LoRA makes a frame-aligned soft alpha
+  matte from ordinary RGB video — no green screen, mask or
+  prompt — on a 22B base. Weights are gated under the LTX-2.x
+  Community License (revenue cap), so the catalog names that
+  before anyone reaches for it.
+- Licence manifest regenerated: 42 models, 6 wired. The wired
+  Marigold IID acknowledgement now names PRISM-Flux as the
+  unbenchmarked permissive candidate.
+
+## v0.288.0 — Evening bundle: manual-install zips stay current, Customize survives an OS motion toggle, AE hold keys hold their own segment
+
+- **Manual-install extension zips rebuild on sync.** The CEP and
+  Blender zips are gitignored (text-only update channel), so no
+  update refreshed them — CEP sat at v0.263.0 and Blender at
+  v0.44.0 against current source, while the installer tells you
+  to Install from Disk with that zip. Extension sync (update,
+  install, startup) now rebuilds all three zips from the payload,
+  leaving byte-identical ones untouched.
+- **Customize controls survive an OS reduced-motion toggle.**
+  A duplicate unguarded listener applied empty settings before
+  first status arrived, consuming the one-time restore so accent,
+  animations, motion and hero controls stayed at defaults over
+  your saved values — and Save customization would write those
+  defaults back. One guarded listener remains.
+- **AE opacity hold keyframes hold only their own segment.**
+  Hold keys set HOLD incoming and outgoing, freezing the previous
+  segment too and turning a fade-in into a pop. Incoming type now
+  comes from the previous key, outgoing from the hold key, in
+  both the ScriptUI panel and CEP host.
+
+## v0.287.0 — Afternoon bundle: preset loads stop leaking, drafts can wait, packaged updates tell the truth
+
+- **Applying a relight look no longer leaks the previous one.**
+  Extra tools are dirty-only, and applying a preset/snapshot/
+  history step/project only set the tools it specified — so
+  preset A's fog/grain stayed dirty and rendered inside preset
+  B. Unspecified extra tools now reset to their defaults and
+  un-dirty, and main controls a partial import omits (gobo,
+  cone, cel, colours…) return to startup defaults instead of
+  keeping the old look's values.
+- **Color Correction draft recovery gains Keep for later.**
+  The banner was Restore-or-Discard, and autosave stayed paused
+  until you chose — declining meant new work went unprotected,
+  and one misclick on Discard destroyed the only copy with no
+  confirm. Keep for later parks the draft in its own slot
+  (up to four, oldest offered first), autosave resumes beside
+  it, restoring a parked draft swaps the current autosave into
+  its place, and Discard now confirms by name.
+- **Packaged builds stop promising auto-update.** The main
+  process armed the auto-update countdown even when
+  `apply_blocked` said the packaged shell cannot self-update;
+  it fired, synced only host extensions, and the app and
+  installer both reported "Already up to date" over a waiting
+  update. The notification now names the packaged-release
+  route with no countdown, and the desktop apply result and
+  installer check/install paths name the blocked update and
+  the extension-sync outcome instead.
+
+## v0.286.0 — Anchor bundle: work area survives everywhere, packaged update honesty
+
+- **Project files keep the render work area.** The renderer has
+  collected `rel-wa-use/in/out` since v0.282.0, but the engine's
+  project field list never got them, so every save dropped all
+  three as "unknown" and a reopened project silently rendered
+  the whole job. They ride the project now, along with which
+  job the range belongs to (Relight and Color Correction can
+  point at different jobs; restore used to guess).
+- **Resolve no longer flags whole-job relits.** Real records
+  carry `"frame_range": null` for whole-job renders; the
+  importer treated present-but-null as invalid and reported a
+  problem on every normal import.
+- **Fusion/Nuke layouts align trimmed relit movies.** Placement
+  was inferred from filenames alone, so a work-area relit movie
+  (frames 0-11 belonging at 48-59) and a `starting_frame`
+  sequence (1049-1060 at 48-59) landed misaligned. Layouts now
+  read the recorded `frame_range`: Fusion Global = timeline
+  frames, Trim = source frames; Nuke keeps first/last as the
+  source range and adds a Read frame expression shifting it
+  onto the timeline.
+- **Packaged builds refuse in-app payload updates.** In a
+  packaged Electron build the shell/renderer load from the asar
+  archive while the updater swapped the resources copy nothing
+  loads — VERSION and engine moved, the UI never did (or the
+  swap failed on read-only layouts). The shell now tells the
+  engine it is packaged; update check names the real route
+  (install the new packaged release) and apply refuses before
+  downloading, while host-extension sync still runs.
+- **`desktop/node_modules` survives update and install.** The
+  wholesale `desktop/` swap deleted the locally installed
+  Electron every time, so the next launch fell back to an npx
+  network download.
+- **Reverting to the oldest relight snapshot no longer destroys
+  it.** With a full snapshot shelf, revert snapshotted the
+  current look first, pruning the target, then failed. The
+  target is staged before any prune can run.
+- **CLI relight honours the work area.** New `--frame-range
+  START-END` (1-based, as shown in the app; `whole` forces the
+  full job), and a `frame_range` recorded in `--settings` is
+  honoured instead of silently discarded — re-running an
+  exported work-area render no longer overwrites it with a
+  whole-job render.
+
+## v0.285.1 — Morning model discovery: the metallic-gap models are all non-commercial
+
+- **Three catalogued licence warnings (40 models, 6 wired).**
+  Morning discovery targeted the metallic head Marigold V2 and
+  Comfy Tatami lack. The three models that fill it are all
+  non-commercial on their official cards, so they are listed
+  unwired so the licence is seen first: Spellcast3D
+  roughness+metallic (Dec 2026, Qwen-Image 2.1 LoRA; Qwen
+  Research License — the card says it cannot be plugged into a
+  commercial tool), Ubisoft CHORD (texture
+  basecolor/normal/roughness/metalness; research-only copyleft,
+  gated checkpoint), and Adobe RGB-to-X (albedo/normal/
+  roughness/metallicity/irradiance, interior scenes; Adobe
+  Research License, noncommercial research only, and the
+  released metallicity checkpoint differs from the paper's).
+  None is wired; the wired Marigold IID Appearance model stays
+  the metallic source until a permissive rival is benchmarked
+  on a user clip.
+- **Lead, not catalogued:** Mike0021/qwen-image-edit-2511-pbr-lora
+  (albedo/roughness/metallic LoRA on the Apache-2.0
+  Qwen-Image-Edit-2511) — repo verified to exist, but its
+  Apache-2.0 licence claim is secondary-source only so far
+  (the official card README fetch was rate-limited), so it
+  stays a lead until the card itself is read, same rule that
+  rejected ShadeNet.
+
+## v0.285.0 — Evening bundle: CEP theme/rollover icons, macOS icon inset, hero particle truth
+
+- **AE CEP panel icons are theme- and state-aware.** IconLight and
+  IconDark were byte-identical dark squares and RollOver reused
+  the Normal file, so the light AE UI got a dark tile and hovering
+  the panel tab changed nothing. Eight generated marks now:
+  light/dark x normal/rollover at 23px + 46px @2X, transparent
+  ground with a punched counter, rollover brightens the A and
+  adds an accent ring. Manifest, CEP zip builder, updater icon
+  restore and the completeness check all name the full set.
+- **macOS icon sits at native Dock size.** electron-builder
+  pointed at the full-bleed master; native macOS icons occupy an
+  ~824/1024 body with transparent margin, so AMVFX rendered
+  oversized beside its neighbours. `icon-mac.png` (generated,
+  completeness-checked, updater-restored) carries the inset
+  artwork; Windows/Linux keep their full-bleed sources.
+- **Hero particles stay on-canvas.** Wrapped particles respawned
+  at `Math.random() * canvas.width` — device pixels, up to 2x the
+  CSS width — so half respawned off-canvas on scaled displays and
+  the field thinned out. Respawn is in CSS pixels now, and a
+  window resize/DPR change scales the existing particles instead
+  of reseeding (reshuffling) the whole field every event.
+
+## v0.284.1 — Afternoon: desktop shell hardening, honest timers
+
+- **Renderer sandbox pinned + CSP added.** Both windows now set
+  `sandbox: true` explicitly (it defaulted on since Electron 20;
+  the preload only uses sandboxed-safe `contextBridge` /
+  `ipcRenderer` / `webUtils`), and both renderer pages carry a
+  restrictive Content-Security-Policy (`script-src 'self'` on the
+  app page; the installer names `'unsafe-inline'` for its inline
+  script) that still allows engine `127.0.0.1` previews and
+  data/blob stills — no remote or eval sources.
+- **Countdown/polling timers stay honest minimized.**
+  `backgroundThrottling: false` on both windows: Chromium
+  throttles timers in background windows by default, so a
+  minimized AMVFX showed a stale auto-update countdown and
+  applied late; job polling and the installer elapsed ticker
+  were throttled the same way.
+- **Clipboard-only renderer permissions.** A session permission
+  handler now allows only clipboard read/write (copy/paste of
+  payloads and paths) and denies camera/microphone/geolocation/
+  notifications — without a handler those requests are granted
+  by default. Update notifications remain main-process.
+
+## v0.284.0 — Anchor bundle: work-area relit alignment in hosts
+
+- **Work-area relit lands at the right time in every host.**
+  Bundle 24's work-area render keeps original frame numbers
+  (sequence) / trims the movie and records `frame_range`
+  {start, end} in `relight_settings.json`, but no host read it,
+  so the relit landed at time 0 against the wrong source
+  frames. Now: AE ScriptUI conforms the relit sequence fps
+  (record fps, else manifest fps — AE otherwise assumes the
+  Sequence Footage preference rate, default 30) and starts the
+  layer at source in-point + `frame_range.start`/fps, named in
+  the status; the CEP host adds the same offset to its
+  source-in-point alignment; Resolve's timeline stack puts the
+  relit track at `record_frame = frame_range.start` (validated,
+  invalid named and ignored; duration accounts offset+frames;
+  the synthesised Fusion timeline starts the relit layer
+  there too); the Blender add-on sets the relit ImageUser
+  `frame_start = 1 + start` with the actual relit frame count
+  instead of the job count; the Fusion pass stack emits
+  GlobalIn/GlobalOut/TrimIn/TrimOut at the relit's original
+  frame numbers (whole-job rows unchanged; a trimmed relit
+  movie still reports first 0 and is not offset there).
+- **Standalone Blender plate loader animates**: material
+  texture nodes load PNG/JPEG/TIFF sequences (most-frame
+  extension wins, natural sort) as SEQUENCE with ImageUser
+  duration/start/offset/auto-refresh instead of a frozen first
+  PNG; a single file stays a still.
+- Research verdicts: Adobe official docs — AE sequence import
+  assumes the Sequence Footage preference fps (default 30)
+  unless conformed (helpx.adobe.com importing/interpreting
+  footage; developer.adobe.com FileSource `conformFrameRate`,
+  which errors on stills, so only sequences are conformed);
+  Blender official API — ImageUser `frame_start`/`frame_offset`
+  semantics (docs.blender.org), scene frame S shows file
+  (S - frame_start) + frame_offset + 1; Blackmagic Fusion
+  Reference Manual (documents.blackmagicdesign.com) + Loader
+  node write-ups agree Global In/Out place a clip in the comp
+  range, Trim selects source frames, and the node produces no
+  image outside its Global range.
+- Real AE/Blender/Resolve/Fusion execution still needs John's
+  machine (JSX syntax-checked, bpy stubbed, plans pure).
+  Local only, no push; queue v0.283.1–v0.284.0 awaits John's
+  exact-range tap (GitHub live v0.283.0).
+
+## v0.283.1 — Morning model discovery: TIPSv2 ONNX + BiRefNet-matting catalogued
+
+- **TIPSv2 L/14 DPT ONNX** (`depth-normal-tipsv2-onnx`,
+  `christianengel/tipsv2-l14-dpt-ONNX`, Apache-2.0):
+  depth + normals in one 448x448 pass with no
+  `trust_remote_code` and no separate backbone fetch,
+  removing the two loading caveats on the catalogued
+  Google entry. Exporter-reported parity vs PyTorch
+  FP32; NYU-only head training and fixed 448px input
+  still apply. Discoverable, not wired.
+- **BiRefNet-matting 1024** (`alpha-birefnet-matting`,
+  `ZhengPeng7/BiRefNet-matting`, MIT): the soft-alpha
+  sibling of the wired BiRefNet 1024. An independent
+  Dec 2026 AIM-500 comparison measured lower soft-edge
+  error on animals/mixed-opacity objects but worse
+  portraits, so it complements rather than replaces
+  the wired alpha. Discoverable, not wired.
+- Discovery rejects, not catalogued: ShadeNet
+  (`singam96/ShadeNet`, no licence stated on the
+  official card; newer ShadeNet-5 Apache-2.0 claims
+  are secondary-source only so far) and Molmo 3
+  (4B/8B VLM, not a dense pass model).
+- Licence manifest regenerated (37 models, 6 wired).
+  Local only, no push; queue now v0.259.0–v0.283.1
+  awaits John's exact-range tap.
+
 ## v0.283.0 — Overnight bundle 25: final human-simulation sweep, timeline-save guard, summary complete
 
 - **Final sweep** (jsdom, real status/effects/looks

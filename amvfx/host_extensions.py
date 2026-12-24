@@ -25,6 +25,7 @@ import platform
 import shutil
 import subprocess
 import threading
+import zipfile
 
 IS_WIN = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
@@ -402,6 +403,117 @@ def _sync_file(name, src, dst, version, log, report, fix_hint=""):
         "(restart the host app to load it)")
 
 
+
+_ZIP_JUNK_SUFFIXES = (".tmp", ".pyc", ".zip")
+_ZIP_JUNK_NAMES = {".DS_Store", "Thumbs.db", STAMP}
+
+
+def _zip_entries(src_dir, prefix=""):
+    """[(path, arcname)] for a manual-install zip, junk excluded
+    (mirrors AE/build_cep.py + Blender Export/build_zip.py)."""
+    out = []
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for fn in sorted(files):
+            if fn in _ZIP_JUNK_NAMES or fn.endswith(
+                    _ZIP_JUNK_SUFFIXES):
+                continue
+            path = os.path.join(root, fn)
+            arc = os.path.relpath(path, src_dir).replace(
+                os.sep, "/")
+            out.append((path, prefix + arc))
+    return sorted(out, key=lambda e: e[1])
+
+
+def _rebuild_manual_zip(name, src_dir, out, version, log, report,
+                        prefix=""):
+    """Rebuild one manual-install zip from the payload source.
+
+    The zips are gitignored (text-only update channel), so the
+    payload swap never refreshed them: the CEP zip sat at v0.263.0
+    and the Blender zips at v0.44.0 while the source was v0.287.0,
+    and the installer tells the user to Install from Disk with
+    exactly that stale zip. Sync is the repair path that runs on
+    update/install/startup, so it rebuilds them here. A zip whose
+    entries already match the source byte-for-byte is left alone
+    (current); a missing source tree is skipped silently (partial
+    payloads in tests / minimal installs). Never raises.
+    """
+    if not os.path.isdir(src_dir):
+        return
+    entries = _zip_entries(src_dir, prefix)
+    if not entries:
+        return
+    try:
+        current = False
+        if os.path.isfile(out):
+            try:
+                with zipfile.ZipFile(out) as z:
+                    current = (
+                        sorted(z.namelist())
+                        == [arc for _p, arc in entries]
+                        and all(
+                            z.read(arc) == open(path, "rb").read()
+                            for path, arc in entries))
+            except Exception:
+                current = False
+        if current:
+            report.append({"name": name, "destination": out,
+                           "status": "current",
+                           "version": version})
+            return
+        tmp = out + ".amvfx-new"
+        try:
+            with zipfile.ZipFile(tmp, "w",
+                                 zipfile.ZIP_DEFLATED) as z:
+                for path, arc in entries:
+                    z.write(path, arc)
+            os.replace(tmp, out)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception as exc:
+        report.append({"name": name, "destination": out,
+                       "status": "error", "detail": str(exc)})
+        log(f"{name}: could not rebuild {out} ({exc}); the "
+            "manual-install zip may be stale.")
+        return
+    report.append({"name": name, "destination": out,
+                   "status": "updated", "version": version})
+    log(f"{name}: rebuilt at v{version} -> {out}")
+
+
+def _rebuild_manual_zips(app_dir, version, log, report, want):
+    if want("ae") and os.path.isdir(
+            os.path.join(app_dir, "AE", "cep-extension")):
+        # Icons are generated, not shipped: ensure them before
+        # zipping or the manual zip's manifest points at missing
+        # panel icons (same reason the CEP tree sync does this).
+        _ensure_cep_icons(app_dir, log)
+        _rebuild_manual_zip(
+            "After Effects CEP manual-install zip",
+            os.path.join(app_dir, "AE", "cep-extension"),
+            os.path.join(app_dir, "AE", "AMVFX_CEP_Source.zip"),
+            version, log, report)
+    if want("blender"):
+        src = os.path.join(app_dir, "Blender Export",
+                           "amvfx_blender_export")
+        _rebuild_manual_zip(
+            "Blender extension manual-install zip", src,
+            os.path.join(app_dir, "Blender Export",
+                         "AMVFX_Blender_Extension.zip"),
+            version, log, report)
+        _rebuild_manual_zip(
+            "Blender legacy add-on manual-install zip", src,
+            os.path.join(app_dir, "Blender Export",
+                         "AMVFX_Blender_Export.zip"),
+            version, log, report,
+            prefix="amvfx_blender_export/")
+
+
 def _cep_debug_mode(log):
     """Unsigned CEP extensions need PlayerDebugMode=1 (per-user)."""
     try:
@@ -452,7 +564,7 @@ def _ensure_cep_icons(app_dir, log):
     # IconLight@2X.png (partial update, interrupted generation) was
     # synced to AE as-is and the panel fell back to a generic icon
     # on that theme/DPI. ensure_icons() itself is the completeness
-    # check (all four CEP icons, decode-verified at exact sizes,
+    # check (all eight CEP icons, decode-verified at exact sizes,
     # plus the desktop set) and is a no-op when everything is intact.
     try:
         import importlib.util
@@ -747,6 +859,8 @@ def _sync_host_extensions(app_dir, log=print, version=None,
                    os.path.join(app_dir, "DaVinci",
                                 "AMVFX_Resolve.py"),
                    resolve_dst, version, log, report)
+
+    _rebuild_manual_zips(app_dir, version, log, report, want)
 
     # One row per (name, destination): a destination synced twice
     # in one run (two app folders falling back to one per-user

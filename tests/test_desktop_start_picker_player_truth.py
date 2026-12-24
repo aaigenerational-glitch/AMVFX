@@ -31,7 +31,8 @@ def test_engine_start_failure_shows_error_with_fix():
     # boot() is the only start path, for first launch and macOS
     # re-activate alike; no bare await startApi() rejection path
     assert MAIN.count("await startApi()") == 1
-    assert "app.whenReady().then(() => {\n    boot();" in MAIN
+    assert ("app.whenReady().then(() => {\n    "
+            "installPermissionHandler();\n    boot();") in MAIN
     # timeout kills the hung engine instead of leaving it behind
     assert "if (apiProc) apiProc.kill()" in MAIN
     # engine stderr tail rides along in the failure message

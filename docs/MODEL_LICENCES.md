@@ -12,7 +12,7 @@ use restrictions); `non-commercial` = weights must not be used
 commercially; `unknown` = no licence stated (silence is not permission).
 The licence named is the *weights* licence, not the code licence.
 
-Models: 35 (6 wired). Wired gate: OK
+Models: 42 (6 wired). Wired gate: OK
 
 | Model | Pass | Repo | Profile | Licence (weights) | Commercial class | Wired |
 |---|---|---|---|---|---|---|
@@ -51,8 +51,15 @@ Models: 35 (6 wired). Wired gate: OK
 | LoFT (video depth + camera pose) (`depth-loft`) | depth | `HorizonRobotics/LoFT` | gpu | Apache-2.0; DINOv3 License (bundled encoder) | restricted | discoverable (not wired) |
 | SAM 3.1 (concept-promptable video mask) (`alpha-sam31`) | alpha | `facebook/sam3.1` | gpu | SAM License (Meta) | restricted | discoverable (not wired) |
 | ViGeo 1.1 (video depth+normals) (`depth-normal-vigeo11`) | depth+normal | `pkqbajng/ViGeo1.1` | gpu | CC-BY-NC-4.0 (non-commercial) | non-commercial | discoverable (not wired) |
+| TIPSv2 L/14 DPT ONNX (depth+normals, one pass) (`depth-normal-tipsv2-onnx`) | depth+normal | `christianengel/tipsv2-l14-dpt-ONNX` | gpu | Apache-2.0 | yes | discoverable (not wired) |
+| BiRefNet-matting 1024 (soft alpha) (`alpha-birefnet-matting`) | alpha | `ZhengPeng7/BiRefNet-matting` | gpu | MIT | yes | discoverable (not wired) |
+| Spellcast3D roughness+metallic (Qwen-Image 2.1 LoRA) (`pbr-spellcast3d-metallic-rough`) | roughness+metallic | `IgorAherne/spellcast3d-marigold-metallic-rough-qwen-image-2.1` | gpu | Qwen Research License Agreement (non-commercial; cannot be plugged into a commercial tool) | non-commercial | discoverable (not wired) |
+| Ubisoft CHORD (texture PBR estimation) (`pbr-ubisoft-chord`) | basecolor+normal+roughness+metallic | `Ubisoft/ubisoft-laforge-chord` | gpu | Ubisoft Machine Learning License (Research-Only - Copyleft; non-commercial) | non-commercial | discoverable (not wired) |
+| RGB-to-X (Adobe intrinsic decomposition) (`iid-rgb-to-x`) | basecolor+normal+roughness+metallic | `zheng95z/rgb-to-x` | gpu | Adobe Research License (noncommercial research purposes only) | non-commercial | discoverable (not wired) |
+| PRISM-Flux (unified RGBX decomposition, 4B) (`iid-prism-flux`) | basecolor+normal+depth+roughness+metallic | `adirik/prism-flux2-klein-4B` | gpu | Apache-2.0 | yes | discoverable (not wired) |
+| LTX-2.5 Alpha Gen IC-LoRA (video matte, beta) (`alpha-ltx-alpha-gen`) | alpha | `Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen` | gpu | LTX-2.x Community License (gated; revenue cap) | restricted | discoverable (not wired) |
 
 ## Wired restricted models (acknowledged)
 
 - **Marigold Normals v1.1** (`normals`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile normal model since before this manifest; an Apache-2.0 normals replacement (Lotus Normal / TIPSv2 / Marigold V2 in the catalog) still needs a user-clip benchmark before it can displace it.
-- **Marigold IID Appearance v1.1** (`iid`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head).
+- **Marigold IID Appearance v1.1** (`iid`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head, PRISM-Flux is an Apache-2.0 candidate with no published benchmark yet).

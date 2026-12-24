@@ -1,5 +1,6 @@
 /* AMVFX CEP panel — ink-black stage, gel accents (desktop identity). */
 :root{
+  color-scheme:dark;
   --bg:#0b0b12; --panel:#151522; --panel2:#1c1c2e; --ink:#f2f2fa;
   --muted:#9a9ab5; --line:#2c2c44; --accent:#ff4d8d; --accent2:#37e0ff;
   --ok:#3ddc97; --warn:#ffb84d; --err:#ff5d5d; --pad:12px; --radius:12px;

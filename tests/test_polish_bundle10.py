@@ -262,7 +262,7 @@ def test_wall_and_overlap_css():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.283.0"
-    assert "## v0.283.0" in _read("CHANGELOG.md")
-    assert '__version__ = "0.283.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.283.0"' in _read("desktop", "package.json")
+    assert _read("VERSION").strip() == "0.292.0"
+    assert "## v0.292.0" in _read("CHANGELOG.md")
+    assert '__version__ = "0.292.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.292.0"' in _read("desktop", "package.json")

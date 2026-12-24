@@ -5,7 +5,8 @@ after generating passes with AMVFX. It builds:
 
 1. A "AMVFX_Plate" material for a plane: Basecolor -> Principled Base Color,
    Roughness -> Roughness, Metallic -> Metallic, Normal -> Normal Map,
-   using the pass PNG sequences (or the first frame).
+   using the pass image sequences (PNG/JPEG/TIFF, animated via
+   ImageUser frame_duration/offset; a single file stays a still).
 2. A compositor node group that loads the multi-layer EXR sequence so all
    passes (Source, Alpha, Normal, Basecolor, Depth, Roughness, Metallic,
    Specular) are available as sockets for relighting/comp.
@@ -26,12 +27,64 @@ def _job_dir():
     return os.path.abspath(".")
 
 
-def _first_png(job, pass_name):
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
+
+
+def _natural_key(name):
+    return [int(t) if t.isdigit() else t
+            for t in re.split(r"(\d+)", name)]
+
+
+def _first_number(name):
+    """Trailing frame number of a file name, or None."""
+    stem = os.path.splitext(os.path.basename(str(name)))[0]
+    digits = ""
+    for ch in reversed(stem):
+        if ch.isdigit():
+            digits = ch + digits
+        else:
+            break
+    return int(digits) if digits else None
+
+
+def _sequence_files(job, pass_name):
+    """Frame files for a pass folder, natural-sorted (v0.284.0).
+
+    One extension per folder: the image extension with the most
+    numbered frame files wins (ties break by _IMAGE_EXTS order),
+    so a JPEG/TIFF job loads instead of only PNG and a stray
+    contact sheet never joins the sequence. No numbered files =
+    the first image by extension priority (a still). [] when the
+    folder is missing/empty."""
     d = os.path.join(job, pass_name)
     if not os.path.isdir(d):
-        return None
-    files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
-    return os.path.join(d, files[0]) if files else None
+        return []
+    by_ext = {}
+    stills = {}
+    for fn in os.listdir(d):
+        ext = os.path.splitext(fn)[1].lower()
+        if ext not in _IMAGE_EXTS:
+            continue
+        if _first_number(fn) is not None:
+            by_ext.setdefault(ext, []).append(fn)
+        else:
+            stills.setdefault(ext, []).append(fn)
+    if by_ext:
+        chosen = max(_IMAGE_EXTS,
+                     key=lambda e: (len(by_ext.get(e, ())),
+                                    -_IMAGE_EXTS.index(e)))
+        names = sorted(by_ext[chosen], key=_natural_key)
+    elif stills:
+        chosen = next(e for e in _IMAGE_EXTS if e in stills)
+        names = sorted(stills[chosen], key=_natural_key)[:1]
+    else:
+        return []
+    return [os.path.join(d, f) for f in names]
+
+
+def _first_png(job, pass_name):
+    files = _sequence_files(job, pass_name)
+    return files[0] if files else None
 
 
 def build_material(job):
@@ -41,12 +94,34 @@ def build_material(job):
     bsdf = nt.nodes["Principled BSDF"]
 
     def tex(pass_name, colorspace):
-        path = _first_png(job, pass_name)
-        if not path:
+        files = _sequence_files(job, pass_name)
+        if not files:
             return None
         node = nt.nodes.new("ShaderNodeTexImage")
-        node.image = bpy.data.images.load(path)
+        node.image = bpy.data.images.load(files[0])
         node.image.colorspace_settings.name = colorspace
+        if len(files) > 1:
+            # Animate (v0.284.0): without SEQUENCE + ImageUser
+            # timing every pass was a frozen first frame. Scene
+            # frame 1 shows the first file (offset = its number
+            # - 1, so frame_0000 plays from scene frame 1).
+            try:
+                node.image.source = "SEQUENCE"
+            except Exception:
+                pass
+            user = getattr(node, "image_user", None)
+            if user is not None:
+                first = _first_number(files[0])
+                for attr, value in (
+                        ("frame_duration", len(files)),
+                        ("frame_start", 1),
+                        ("frame_offset",
+                         first - 1 if first is not None else 0),
+                        ("use_auto_refresh", True)):
+                    try:
+                        setattr(user, attr, value)
+                    except Exception:
+                        pass
         return node
 
     bc = tex("basecolor", "sRGB")

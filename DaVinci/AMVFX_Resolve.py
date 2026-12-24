@@ -12,7 +12,9 @@ project. Opt in to the timeline stack (research #20) with
 ``--timeline`` (or AMVFX_RESOLVE_TIMELINE=1, or
 main(job, build_timeline=True)) and it also creates a new timeline
 AMVFX_<job folder>_passes with every imported pass clip stacked on
-its own video track, all aligned at the timeline start, source on
+its own video track, all aligned at the timeline start (a
+work-area relit render starts at its frame_range.start offset
+instead, v0.284.0), source on
 the top track (guides below, canonical pass order). The stack is
 always a NEW timeline — an existing timeline is never edited, and
 a name clash gets a _2/_3 suffix. Declared passes that are
@@ -56,7 +58,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.283.0"
+__version__ = "0.292.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
@@ -201,13 +203,52 @@ def _manifest_fps(manifest, relight=None):
     return None
 
 
+def _relit_start_frame(relight, problems=None):
+    """Work-area start frame from relight_settings.json (v0.284.0).
+
+    A work-area relight render keeps original frame numbers
+    (sequence) or is trimmed (video), so it must land at
+    frame_range.start on the timeline, not at 0. Returns that
+    start when frame_range is a dict whose start is a real int
+    >= 0 (bool rejected) and whose end, when present, is an int
+    >= start. Absent frame_range = whole-job render = 0.
+    Present-but-invalid = 0 plus a named problem, never a crash
+    and never a guessed offset."""
+    if not isinstance(relight, dict) or "frame_range" not in relight:
+        return 0
+    fr = relight.get("frame_range")
+    if fr is None:
+        # Whole-job records always carry "frame_range": null
+        # (relight.py); that is the normal case, not invalid.
+        return 0
+    start = fr.get("start") if isinstance(fr, dict) else None
+    end = fr.get("end") if isinstance(fr, dict) else None
+    valid = (isinstance(start, int) and not isinstance(start, bool)
+             and start >= 0
+             and (end is None or (isinstance(end, int)
+                                  and not isinstance(end, bool)
+                                  and end >= start)))
+    if valid:
+        return start
+    if problems is not None:
+        problems.append(
+            f"relit: relight_settings.json frame_range {fr!r} is "
+            "invalid -- work-area offset ignored, relit aligned "
+            "at the timeline start")
+    return 0
+
+
 def job_import_plan(job_dir):
-    """{'items': [(name, path, kind, frames)], 'problems': [str]}.
+    """{'items': [(name, path, kind, frames)], 'problems': [str],
+    'fps', 'relit_start_frame'}.
 
     kind is 'sequence', 'video' or 'exr'; frames is the sequence
     length (None for a movie). Manifest-declared passes that are
     missing/empty on disk land in problems by name instead of being
     silently dropped or replaced by stale files of another format.
+    relit_start_frame is the validated work-area offset for the
+    relit track (frame_range.start, 0 for a whole-job render or
+    when no relit was imported); item tuples keep their shape.
     """
     job_dir = os.path.normpath(str(job_dir))
     manifest = _read_json(os.path.join(job_dir, "manifest.json")) or {}
@@ -360,8 +401,11 @@ def job_import_plan(job_dir):
     # Canonical pass order regardless of discovery order.
     rank = {name: i for i, name in enumerate(PASSES)}
     items.sort(key=lambda it: rank.get(it[0], len(PASSES)))
+    relit_start = _relit_start_frame(relight, problems) \
+        if any(name == "relit" for name, _p, _k, _f in items) else 0
     return {"items": items, "problems": problems,
-            "fps": _manifest_fps(manifest, relight)}
+            "fps": _manifest_fps(manifest, relight),
+            "relit_start_frame": relit_start}
 
 
 def job_sequences(job_dir):
@@ -417,26 +461,38 @@ def timeline_stack_plan(job_dir, import_plan=None):
     {'timeline_name', 'fps', 'duration_frames', 'tracks',
     'problems'} where tracks are bottom-to-top:
     [{'track': 1-based index, 'name', 'path', 'kind', 'frames',
-    'record_frame': 0}] — every clip aligned at the timeline
+    'record_frame'}] — every clip aligned at the timeline
     start (record_frame is an offset; the builder adds the new
-    timeline's start frame), canonical pass order with the source
-    on the TOP track and guides below it, exactly as the AE pass
-    comp stacks. frames is the sequence length (None for a movie,
-    whose whole clip is appended); duration_frames is the longest
-    known sequence, or None when only movies are stacked.
-    Problems are the import plan's, carried through unchanged.
+    timeline's start frame), except a work-area relit render,
+    whose record_frame is the import plan's validated
+    relit_start_frame (frame_range.start; a plan without that
+    key, or an invalid value, means 0). Canonical pass order
+    with the source on the TOP track and guides below it,
+    exactly as the AE pass comp stacks. frames is the sequence
+    length (None for a movie, whose whole clip is appended);
+    duration_frames is the longest record_frame + frames, or
+    None when only movies are stacked. Problems are the import
+    plan's, carried through unchanged.
     """
     plan = import_plan if import_plan is not None \
         else job_import_plan(job_dir)
     base = os.path.basename(
         os.path.abspath(os.path.normpath(str(job_dir)))) or "job"
+    relit_start = plan.get("relit_start_frame")
+    if not (isinstance(relit_start, int)
+            and not isinstance(relit_start, bool)
+            and relit_start >= 0):
+        relit_start = 0
     tracks = []
     for index, (name, path, kind, frames) in enumerate(
             reversed(plan["items"])):
         tracks.append({"track": index + 1, "name": name,
                        "path": path, "kind": kind,
-                       "frames": frames, "record_frame": 0})
-    known = [t["frames"] for t in tracks if t["frames"]]
+                       "frames": frames,
+                       "record_frame": relit_start
+                       if name == "relit" else 0})
+    known = [t["record_frame"] + t["frames"]
+             for t in tracks if t["frames"]]
     return {"timeline_name": f"AMVFX_{base}_passes",
             "fps": plan.get("fps"),
             "duration_frames": max(known) if known else None,
@@ -1218,7 +1274,9 @@ def _synth_timeline_from_job(job_dir):
     """amvfx-timeline dict from a job's passes (for --fusion
     without a timeline JSON): guides below, source on top."""
     plan = job_import_plan(job_dir)
-    known = [f for _n, _p, _k, f in plan["items"] if f]
+    relit_start = plan.get("relit_start_frame") or 0
+    known = [(relit_start if n == "relit" else 0) + f
+             for n, _p, _k, f in plan["items"] if f]
     frames = max(known) if known else 1
     layers = []
     for name, path, kind, count in reversed(plan["items"]):
@@ -1227,9 +1285,15 @@ def _synth_timeline_from_job(job_dir):
                                                  "exr") else rel
         layers.append({
             "id": f"pass-{name}", "name": name, "kind": "pass",
-            "media": media, "pass": name, "start_frame": 0,
+            "media": media, "pass": name,
+            # Work-area relit starts at frame_range.start; its
+            # source in-point stays 0 (clip frames, not the
+            # original file numbers).
+            "start_frame": relit_start if name == "relit" else 0,
             "in_frame": 0,
-            "duration_frames": count or frames,
+            "duration_frames": count or max(
+                1, frames - (relit_start if name == "relit"
+                             else 0)),
             "enabled": True, "guide": name != "source",
             "blend": "normal", "opacity": 100,
             "effects": [], "keyframes": []})

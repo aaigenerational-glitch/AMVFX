@@ -110,7 +110,9 @@ def test_resume_success_and_undo_and_preset_sync():
                   "import relit"):
         seg = PANEL[PANEL.index('app.beginUndoGroup("AMVFX: %s")'
                                  % label):]
-        seg = seg[:2200]
+        # v0.289.0: relit import grew (fps conform +
+        # work-area offset) before its catch.
+        seg = seg[:4600]
         assert "try {" in seg and "catch (e)" in seg, label
         assert "app.endUndoGroup();" in seg, label
     # Preset sliders sync their edittexts.

@@ -10,10 +10,17 @@ and Electron build call this to (re)create:
   desktop/assets/icon.ico      Windows multi-size (shortcut + exe)
   desktop/renderer/favicon.ico browser/Electron favicon
   desktop/renderer/favicon.png 64px
-  AE/cep-extension/images/IconLight.png / IconDark.png (+ @2X)
+  desktop/assets/icon-mac.png  1024px macOS icon (artwork inset to
+      the ~824px body macOS expects; a full-bleed icon renders
+      oversized beside native Dock icons)
+  AE/cep-extension/images/Icon{Light,Dark}{,RollOver}.png (+ @2X)
       After Effects CEP panel-tab icons (23px + 46px hi-DPI, per
       Adobe's CEP cookbook); the manifest's <Icons> entries point
-      here, so without generation AE shows a generic panel icon
+      here, so without generation AE shows a generic panel icon.
+      Light/Dark are distinct theme-appropriate marks on a
+      transparent ground (they used to be byte-identical dark
+      squares) and RollOver is its own brighter ringed variant,
+      so hovering the panel tab gives visible feedback.
 
 Pure Pillow drawing, no font dependency: gradient rounded square,
 speedlines, crescent moon, gel-gradient "A" with a play-triangle
@@ -33,7 +40,23 @@ S = 1024  # master canvas
 # manifest names IconLight/IconDark and the host picks the @2X file
 # on hi-DPI displays. 23px is the panel-tab size.
 CEP_ICONS = (("IconLight.png", 23), ("IconLight@2X.png", 46),
-             ("IconDark.png", 23), ("IconDark@2X.png", 46))
+             ("IconLightRollOver.png", 23),
+             ("IconLightRollOver@2X.png", 46),
+             ("IconDark.png", 23), ("IconDark@2X.png", 46),
+             ("IconDarkRollOver.png", 23),
+             ("IconDarkRollOver@2X.png", 46))
+# filename -> (theme, rollover): Normal/RollOver serve the light AE
+# UI, DarkNormal/DarkRollOver the dark UI (CEP cookbook <Icons>).
+CEP_VARIANTS = {
+    "IconLight.png": ("light", False),
+    "IconLight@2X.png": ("light", False),
+    "IconLightRollOver.png": ("light", True),
+    "IconLightRollOver@2X.png": ("light", True),
+    "IconDark.png": ("dark", False),
+    "IconDark@2X.png": ("dark", False),
+    "IconDarkRollOver.png": ("dark", True),
+    "IconDarkRollOver@2X.png": ("dark", True),
+}
 
 
 def cep_images_dir():
@@ -145,6 +168,49 @@ def draw_icon_small(size=256):
     return img.resize((size, size), Image.LANCZOS)
 
 
+def draw_cep_icon(size=23, theme="dark", rollover=False):
+    """CEP panel-tab mark: transparent ground, theme-appropriate A.
+
+    The old set reused the dark rounded-square small mark for both
+    themes and for rollover, so the light AE UI got a dark tile and
+    hovering the tab changed nothing. Light theme: deep-violet A
+    with a gel-pink play triangle; dark theme: gel-pink A with a
+    white triangle. Rollover brightens the A and adds an accent
+    ring. The counter is truly transparent (mask-punched), so the
+    host's own tab colour shows through.
+    """
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    k = S / 512.0
+
+    def P(*pts):
+        return [(x * k, y * k) for x, y in pts]
+
+    if theme == "light":
+        a_fill = (123, 47, 247, 255) if rollover else (59, 17, 85, 255)
+        play_fill = (255, 46, 99, 255)
+        ring = (255, 46, 99, 255)
+    else:
+        a_fill = (255, 126, 182, 255) if rollover else (255, 46, 99, 255)
+        play_fill = (255, 255, 255, 255)
+        ring = (8, 217, 214, 255)
+    # A with a transparent counter, via an alpha mask.
+    mask = Image.new("L", (S, S), 0)
+    md = ImageDraw.Draw(mask)
+    md.polygon(P((256, 56), (456, 456), (348, 456), (256, 224),
+                 (164, 456), (56, 456)), fill=255)
+    md.polygon(P((214, 356), (298, 356), (256, 252)), fill=0)
+    layer = Image.new("RGBA", (S, S), a_fill)
+    img.paste(layer, (0, 0), mask)
+    d = ImageDraw.Draw(img, "RGBA")
+    d.polygon(P((236, 318), (280, 356), (236, 394)), fill=play_fill)
+    if rollover:
+        d.rounded_rectangle([18 * k, 18 * k, 494 * k, 494 * k],
+                            radius=96 * k, outline=ring,
+                            width=max(2, int(22 * k)))
+    return img.resize((size, size), Image.LANCZOS)
+
+
 def _save_atomic(img, path, **kwargs):
     """Write via a temp sibling + replace: an interrupted generation
     (update, power loss) must not leave a half-written icon that the
@@ -188,24 +254,36 @@ def make_icons():
     _save_atomic(master.resize((180, 180), Image.LANCZOS), touch,
                  format="PNG")
     paths["apple-touch-icon.png"] = touch
-    # AE CEP panel-tab icons: the simplified small mark (legible at
-    # 23px); the same artwork serves light and dark AE UI themes --
-    # its dark rounded square reads on both.
+    # macOS icon: native icons sit in an ~824/1024 rounded body
+    # with transparent margin; the full-bleed master rendered
+    # noticeably larger than every neighbour in the Dock.
+    mac = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    body = master.resize((824, 824), Image.LANCZOS)
+    mac.alpha_composite(body, (100, 100))
+    mac_path = os.path.join(ASSETS, "icon-mac.png")
+    _save_atomic(mac, mac_path, format="PNG")
+    paths["icon-mac.png"] = mac_path
+    # AE CEP panel-tab icons: distinct light/dark/rollover marks
+    # (draw_cep_icon), legible at 23px on either AE UI theme.
     cep_dir = cep_images_dir()
     os.makedirs(cep_dir, exist_ok=True)
     for name, size in CEP_ICONS:
+        theme, rollover = CEP_VARIANTS[name]
         path = os.path.join(cep_dir, name)
-        _save_atomic(draw_icon_small(size), path, format="PNG")
+        _save_atomic(draw_cep_icon(size, theme, rollover), path,
+                     format="PNG")
         paths[name] = path
     return paths
 
 
 _EXPECTED = (("icon.png", b"\x89PNG"), ("icon-512.png", b"\x89PNG"),
              ("icon-256.png", b"\x89PNG"), ("icon-128.png", b"\x89PNG"),
+             ("icon-mac.png", b"\x89PNG"),
              ("icon.ico", b"\x00\x00\x01\x00"))
 # Exact pixel sizes / ICO entries a complete set must carry.
 _EXPECTED_PNG = (("icon.png", 1024), ("icon-512.png", 512),
-                 ("icon-256.png", 256), ("icon-128.png", 128))
+                 ("icon-256.png", 256), ("icon-128.png", 128),
+                 ("icon-mac.png", 1024))
 _EXPECTED_ICO_SIZES = {(16, 16), (24, 24), (32, 32), (48, 48),
                        (64, 64), (128, 128), (256, 256)}
 _EXPECTED_FAVICON_SIZES = {(16, 16), (32, 32), (48, 48)}

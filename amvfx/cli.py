@@ -264,6 +264,16 @@ def relight_main(argv):
     ap.add_argument("--video-crf", type=int, default=18,
                     help="quality for crf codecs (0-51, lower = "
                          "better; ignored by ProRes profile)")
+    ap.add_argument("--frame-range", default="", metavar="START-END",
+                    help="render work area, 1-based inclusive "
+                         "frame numbers as shown in the app "
+                         "(e.g. --frame-range 49-60 renders job "
+                         "frames 49 to 60, keeping their original "
+                         "numbers); default: the frame_range "
+                         "recorded in --settings when it carries "
+                         "one, else the whole job; "
+                         "--frame-range whole forces the whole "
+                         "job")
     ap.add_argument("--preset-previews", action="store_true",
                     help="render every preset on frame 1 of this clip "
                          "(preset picker thumbnails) and exit")
@@ -334,6 +344,7 @@ def relight_main(argv):
         return 0
     settings = (relight.preset_settings(args.preset) if args.preset
                 else relight.RelightSettings())
+    recorded_range = None
     if args.settings:
         try:
             with open(args.settings) as f:
@@ -344,6 +355,13 @@ def relight_main(argv):
             ap.error(f"--settings {args.settings} must contain a JSON "
                      "object of relight settings")
         settings = relight.merged_settings(args.preset, data)
+        # A full relight_settings.json record carries the work
+        # area it was rendered with; merged_settings reads only
+        # the settings subdict, so the range used to be silently
+        # discarded and re-running an exported work-area render
+        # re-rendered (and overwrote) the whole job.
+        if isinstance(data.get("frame_range"), dict):
+            recorded_range = data["frame_range"]
     try:
         relight.apply_overrides(settings, args.overrides)
     except ValueError as exc:
@@ -385,10 +403,39 @@ def relight_main(argv):
     elif args.loop == "pingpong":
         ap.error("--loop pingpong needs --end-set or --mid-set "
                  "keyframes to play")
+    # Work area: explicit flag wins, then the recorded range,
+    # else whole job. Flag numbers are 1-based inclusive (app
+    # display); the engine range is 0-based inclusive.
+    frame_range = recorded_range
+    if args.frame_range:
+        text = args.frame_range.strip().lower()
+        if text in ("whole", "all", "none"):
+            frame_range = None
+        else:
+            parts = text.replace("..", "-").split("-")
+            try:
+                if len(parts) != 2:
+                    raise ValueError
+                lo, hi = int(parts[0]), int(parts[1])
+            except ValueError:
+                ap.error("--frame-range needs START-END in "
+                         "1-based frame numbers (e.g. 49-60) or "
+                         f"'whole', got {args.frame_range!r}")
+            if lo < 1 or hi < lo:
+                ap.error("--frame-range needs 1 <= START <= END, "
+                         f"got {args.frame_range!r}")
+            frame_range = {"start": lo - 1, "end": hi - 1}
+    if frame_range is not None:
+        print(f"[amvfx] work area: frames "
+              f"{frame_range.get('start', 0) + 1}-"
+              f"{(frame_range.get('end') or 0) + 1} "
+              f"({'--frame-range' if args.frame_range else 'recorded in --settings'})",
+              file=sys.stderr, flush=True)
     try:
         record = relight.relight_job(
             args.job_dir, out_dir=args.out or None, settings=settings,
             preset=args.preset or None, output_mode=args.output_mode,
+            frame_range=frame_range,
             image_format=args.image_format,
             video_container=args.video_container,
             video_codec=args.video_codec, video_crf=args.video_crf,

@@ -1768,6 +1768,7 @@ def render_timeline(tl, out_dir, start_frame=0, end_frame=None,
             progress(frame - start + 1, end - start)
     return {"out_dir": out, "frames": len(files), "files": files,
             "start_frame": start, "end_frame": end,
+            "frame_range": {"start": start, "end": end - 1},
             "fps": tl.get("fps"),
             # Audio truth (bundle 18): the timeline renders a
             # PNG sequence, which cannot carry audio; the

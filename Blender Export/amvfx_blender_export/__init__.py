@@ -131,7 +131,7 @@ _persistent = bpy.app.handlers.persistent if bpy is not None \
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 283, 0),
+    "version": (0, 292, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -1266,11 +1266,62 @@ def _sequence_frame_offset(image):
     return int(digits) - 1 if digits else 0
 
 
-def _apply_image_user(image_user, image, frame_count):
-    """Duration/start/offset/refresh for a sequence or movie user."""
+def _relit_timing(job, frame_count=None):
+    """(scene start frame, duration) for the relit pass (v0.284.0).
+
+    A work-area relight render keeps original frame numbers
+    (sequence: first file frame_<start>) or is trimmed (video),
+    so its ImageUser must start at scene frame 1 + frame_range
+    .start -- with _sequence_frame_offset (first file number
+    - 1) scene frame S then shows file S - 1, aligned with the
+    source passes; a movie (offset 0) shows its first frame at
+    1 + start. Duration is the actual relit frame count: the
+    record's frames, else the relit sequence files on disk,
+    else the frame_range length, else the job count minus the
+    offset. Invalid/absent frame_range = whole job (start 1).
+    """
+    record = _relight_record(job)
+    start = 0
+    fr = record.get("frame_range")
+    if isinstance(fr, dict):
+        cand = fr.get("start")
+        end = fr.get("end")
+        if (isinstance(cand, int) and not isinstance(cand, bool)
+                and cand >= 0
+                and (end is None
+                     or (isinstance(end, int)
+                         and not isinstance(end, bool)
+                         and end >= cand))):
+            start = cand
+    frames = record.get("frames")
+    if isinstance(frames, int) and not isinstance(frames, bool) \
+            and frames > 0:
+        duration = frames
+    else:
+        duration = len(_pass_files(job, "relit"))
+    if not duration and isinstance(fr, dict) and start:
+        end = fr.get("end")
+        if isinstance(end, int) and not isinstance(end, bool) \
+                and end >= start:
+            duration = end - start + 1
+    if not duration:
+        job_frames = frame_count if (isinstance(frame_count, int)
+                                     and not isinstance(
+                                         frame_count, bool)
+                                     and frame_count > 0) else 1
+        duration = max(1, job_frames - start)
+    return 1 + start, max(1, duration)
+
+
+def _apply_image_user(image_user, image, frame_count, start_frame=1):
+    """Duration/start/offset/refresh for a sequence or movie user.
+
+    start_frame is the scene frame the first image frame shows
+    at (1 for whole-job passes; 1 + frame_range.start for a
+    work-area relit, see _relit_timing)."""
     image_user.frame_duration = max(1, frame_count)
     try:
-        image_user.frame_start = 1
+        image_user.frame_start = max(1, int(start_frame))
     except Exception:
         pass
     try:
@@ -2095,7 +2146,17 @@ def build_group(job, frame_count, props, manifest=None):
         node.name = "AMVFX_" + pass_name
         node.location = (-820, y)
         if img.source in ("SEQUENCE", "MOVIE"):
-            _apply_image_user(node.image_user, img, frame_count)
+            if pass_name == "relit":
+                # Work-area relit lands at 1 + frame_range.start
+                # with its actual frame count, not the job count
+                # at frame 1 (v0.284.0).
+                relit_start, relit_frames = _relit_timing(
+                    job, frame_count)
+                _apply_image_user(node.image_user, img,
+                                  relit_frames,
+                                  start_frame=relit_start)
+            else:
+                _apply_image_user(node.image_user, img, frame_count)
         links.new(texcoord.outputs["Generated"], node.inputs["Vector"])
         tex_nodes[pass_name] = node
         y -= 260

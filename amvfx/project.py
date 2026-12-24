@@ -40,14 +40,25 @@ FIELD_IDS = frozenset({
     "rel-container", "rel-codec", "rel-crf", "rel-also-exr",
     "rel-custom-name", "cc-export-mode", "cc-match-strength",
     "cc-frame",
+    # Bundle 24 render work area (the renderer has collected
+    # these since v0.282.0; without them here the engine dropped
+    # all three as unknown and a reopened project silently
+    # rendered the whole job).
+    "rel-wa-use", "rel-wa-in", "rel-wa-out",
 })
 _JOB_KEYS = ("generate_input", "relight_job", "cc_job",
-             "stage_character", "stage_background")
+             "stage_character", "stage_background",
+             # Which job the work area belongs to: Relight and CC
+             # can point at different jobs, and guessing
+             # cc-else-relight applied one job's range to the other.
+             "work_area_job")
 
 
 def _scalar(value):
     return isinstance(value, (str, int, float, bool)) and \
-        not (isinstance(value, float) and value != value)
+        not (isinstance(value, float)
+             and (value != value or value in
+                  (float("inf"), float("-inf"))))
 
 
 def _clean_fields(fields, warnings):
@@ -88,7 +99,8 @@ def _clean_settings(settings_in, warnings):
         # Recent-project snapshots likewise belong to the live
         # session: carrying them inside a project would recurse
         # (recents of recents) and bloat every saved file.
-        if key in ("cc_draft", "recent_projects"):
+        if key in ("cc_draft", "cc_draft_parked",
+                   "recent_projects"):
             continue
         default = user_settings.DEFAULT_SETTINGS[key]
         # Type must match the default's shape (bool is not int):

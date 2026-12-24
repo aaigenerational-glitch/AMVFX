@@ -32,7 +32,11 @@ REQUIRED = ("CSXS/manifest.xml", "client/index.html", "client/main.js",
             # before make_icons ran shipped without them and AE
             # showed a generic panel icon with no build error.
             "images/IconLight.png", "images/IconLight@2X.png",
-            "images/IconDark.png", "images/IconDark@2X.png")
+            "images/IconLightRollOver.png",
+            "images/IconLightRollOver@2X.png",
+            "images/IconDark.png", "images/IconDark@2X.png",
+            "images/IconDarkRollOver.png",
+            "images/IconDarkRollOver@2X.png")
 # Never package: interrupted atomic icon writes leave *.tmp beside
 # the icons, and editor/OS junk must not ride into the extension.
 _JUNK_SUFFIXES = (".tmp", ".pyc", ".zip")

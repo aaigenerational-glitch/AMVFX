@@ -408,6 +408,177 @@ CATALOG = [
               "the v1 card also flagged a known loss-implementation "
               "issue (pose/distant-region artefacts). Official HF "
               "card + paper verified 2026-12-20."},
+    {"id": "depth-normal-tipsv2-onnx", "pass": "depth+normal",
+     "name": "TIPSv2 L/14 DPT ONNX (depth+normals, one pass)",
+     "repo": "christianengel/tipsv2-l14-dpt-ONNX",
+     "profile": "gpu", "license": "Apache-2.0",
+     "wired": False, "media": "video+image",
+     "notes": "Community ONNX export of the catalogued "
+              "google/tipsv2-l14-dpt (Apache-2.0): depth + "
+              "surface normals (+ ADE20K segmentation) in one "
+              "448x448 forward pass, and it removes that "
+              "entry's two loading caveats - no "
+              "trust_remote_code and no separate backbone "
+              "fetch, the whole model is in the graph. The "
+              "exporter reports parity against the PyTorch "
+              "FP32 reference (depth/normals r=1.000000, "
+              "fp16 file 879.7 MB, ~3.3 s/image CPU on a "
+              "Ryzen 9 5950X; those numbers are the "
+              "exporter's, not AMVFX-measured). Caveats "
+              "before wiring: the NYU-Depth-V2-only training "
+              "of the heads still applies, so AMV/anime "
+              "generalisation is unproven; fixed 448x448 "
+              "input is below AMVFX pass resolution; and a "
+              "community export must be checked against the "
+              "official checkpoint plus benchmarked on a "
+              "user clip against DA2 Small depth / Marigold "
+              "normals. HF card verified 2026-12-21."},
+    {"id": "alpha-birefnet-matting", "pass": "alpha",
+     "name": "BiRefNet-matting 1024 (soft alpha)",
+     "repo": "ZhengPeng7/BiRefNet-matting", "profile": "gpu",
+     "license": "MIT", "wired": False,
+     "media": "video+image",
+     "notes": "The 1024px matting sibling of the wired "
+              "BiRefNet 1024 and the catalogued HR-matting "
+              "2048: trained for soft alpha (hair, fur, "
+              "partially transparent edges) rather than a "
+              "hard dichotomous mask. An independent "
+              "Dec 2026 AIM-500 comparison (strangelab's "
+              "FP16 conversion of this checkpoint, MIT) "
+              "measured lower soft-edge error than the "
+              "general BiRefNet blueprint file on animals "
+              "and mixed-opacity objects, but worse on "
+              "portraits - so it complements, not replaces, "
+              "the wired alpha. Caveats before wiring: "
+              "safetensors + trust_remote_code loading (no "
+              "official ONNX), per-frame with no temporal "
+              "consistency, and it needs a user-clip "
+              "benchmark against BiRefNet 1024 / HR-matting. "
+              "Official HF card (MIT) + comparison verified "
+              "2026-12-21."},
+    {"id": "pbr-spellcast3d-metallic-rough",
+     "pass": "roughness+metallic",
+     "name": "Spellcast3D roughness+metallic (Qwen-Image 2.1 LoRA)",
+     "repo": "IgorAherne/spellcast3d-marigold-metallic-rough-qwen-image-2.1",
+     "profile": "gpu",
+     "license": "Qwen Research License Agreement (non-commercial; "
+                "cannot be plugged into a commercial tool)",
+     "wired": False, "media": "image",
+     "notes": "Dec 2026 Marigold-V2-recipe LoRA + fine-tuned VAE "
+              "decoder on Qwen-Image 2.1 Turbo: roughness (R) and "
+              "metallic (G) from one lit picture in one pass - "
+              "exactly the metallic head Marigold V2 and Comfy "
+              "Tatami lack. Listed so the licence is seen before "
+              "anyone reaches for it: the card states the model "
+              "cannot be resold, lent or plugged into a "
+              "commercial tool (renders may be used "
+              "commercially), so it can never be an AMVFX "
+              "default. Also object-centric (single objects on "
+              "black, up to 1024px, background unsupervised, "
+              "per-picture levels drift), and it needs the "
+              "Qwen-Image 2.1 base fetched separately. Author "
+              "validation (200 held-out pictures): roughness "
+              "MAE 0.098, metallic MAE 0.112 - the author's "
+              "numbers, not AMVFX-measured. Official HF card "
+              "verified 2026-12-22."},
+    {"id": "pbr-ubisoft-chord",
+     "pass": "basecolor+normal+roughness+metallic",
+     "name": "Ubisoft CHORD (texture PBR estimation)",
+     "repo": "Ubisoft/ubisoft-laforge-chord", "profile": "gpu",
+     "license": "Ubisoft Machine Learning License "
+                "(Research-Only - Copyleft; non-commercial)",
+     "wired": False, "media": "image",
+     "notes": "SIGGRAPH Asia 2025 chain-of-rendering "
+              "decomposition: basecolor, normal, height, "
+              "roughness and metalness from one generated/flat "
+              "texture image - the texture-mode rival to the "
+              "catalogued Comfy Tatami, with the metalness "
+              "Tatami skips. Listed so the licence is seen "
+              "before anyone reaches for it: research-only "
+              "copyleft, commercial use prohibited, and the "
+              "checkpoint is gated (agree terms + sign in), so "
+              "Install fails until that is done on Hugging "
+              "Face and it can never be a commercial default. "
+              "Texture input, not footage. Official HF card + "
+              "Ubisoft La Forge page verified 2026-12-22."},
+    {"id": "iid-rgb-to-x",
+     "pass": "basecolor+normal+roughness+metallic",
+     "name": "RGB-to-X (Adobe intrinsic decomposition)",
+     "repo": "zheng95z/rgb-to-x", "profile": "gpu",
+     "license": "Adobe Research License (noncommercial "
+                "research purposes only)",
+     "wired": False, "media": "image",
+     "notes": "SIGGRAPH 2024 material- and lighting-aware "
+              "diffusion decomposition (Adobe Research): "
+              "albedo, normal, roughness, metallicity and "
+              "irradiance from one image, interior-scene "
+              "domain - a rival shape to the wired Marigold "
+              "IID Appearance model. Listed so the licence is "
+              "seen before anyone reaches for it: the LICENSE "
+              "in the repo grants noncommercial research "
+              "purposes only and excludes development of "
+              "commercial products, so it can never be an "
+              "AMVFX default. Caveats: NVIDIA-only environment "
+              "per the official repo, and the released "
+              "checkpoint predicts roughness/metallicity "
+              "separately from the paper's combined checkpoint "
+              "(lost, per the authors), so paper metallicity "
+              "numbers do not describe this download. Official "
+              "HF repo LICENSE + authors' repo verified "
+              "2026-12-22."},
+    {"id": "iid-prism-flux",
+     "pass": "basecolor+normal+depth+roughness+metallic",
+     "name": "PRISM-Flux (unified RGBX decomposition, 4B)",
+     "repo": "adirik/prism-flux2-klein-4B", "profile": "gpu",
+     "license": "Apache-2.0", "wired": False, "media": "image",
+     "notes": "Dec 2026 open-source adaptation of PRISM on the "
+              "Apache-2.0 FLUX.2-klein-base-4B: one 4B "
+              "rectified-flow DiT decomposes a photo (RGB->X) "
+              "into pixel-aligned albedo, normal, depth, "
+              "irradiance, roughness and metallic - the first "
+              "catalogued Apache-2.0 model covering the "
+              "roughness+metallic head Marigold V2 and Comfy "
+              "Tatami lack, without the non-commercial terms "
+              "of Spellcast3D/CHORD/RGB-to-X. Caveats before "
+              "wiring: it is an adaptation, not the original "
+              "PRISM weights, and the card publishes no "
+              "training data, benchmark, VRAM or resolution "
+              "limits (example: 688x512, 30 steps; zero "
+              "downloads when checked), so quality on AMV/anime "
+              "footage is unproven; it needs the authors' "
+              "diffsynth pipeline from GitHub, not stock "
+              "diffusers; no AO, specular or alpha head; "
+              "per-frame, no temporal consistency. Unwired "
+              "until benchmarked on a user clip against the "
+              "wired Marigold IID Appearance + normals. "
+              "Official HF card verified 2026-12-23."},
+    {"id": "alpha-ltx-alpha-gen", "pass": "alpha",
+     "name": "LTX-2.5 Alpha Gen IC-LoRA (video matte, beta)",
+     "repo": "Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen",
+     "profile": "gpu",
+     "license": "LTX-2.x Community License (gated; revenue cap)",
+     "wired": False, "media": "video",
+     "notes": "In-context LoRA on the 22B LTX-2.5 distilled "
+              "base: frame-aligned grayscale alpha matte from "
+              "ordinary RGB video with no green screen, mask "
+              "or prompt, holding soft detail (hair, smoke, "
+              "glass, water) per Lightricks - the temporally "
+              "consistent soft-matte shape the wired per-frame "
+              "BiRefNet lacks. Listed with its terms in front: "
+              "weights are gated under the LTX-2.x Community "
+              "License (free commercially only under the "
+              "revenue cap, use bans and a non-compete in the "
+              "agreement), so Install fails until the terms "
+              "are accepted on Hugging Face and the user signs "
+              "in, and the 22B base plus text encoder/VAEs are "
+              "fetched separately (secondary reports put the "
+              "full stack near 66 GiB - unverified). Beta; no "
+              "prompt or mask means no subject choice when "
+              "several candidates share the frame (secondary "
+              "user report). Unwired until benchmarked on a "
+              "user clip against BiRefNet 1024/HR-matting. "
+              "Official LTX model page + HF listing verified "
+              "2026-12-23."},
 ]
 
 PROFILE_MODELS = {

@@ -264,6 +264,29 @@ def test_catalog_licence_truth_and_commercial_classes():
         {"license": "SAM License"}) == "restricted"
     assert ml.commercial_use(
         {"license": "LicenseRef-SAM-License"}) == "restricted"
+    # Discovery 2026-12-21: the TIPSv2 ONNX export removes
+    # the google entry's trust_remote_code + backbone-fetch
+    # caveats but keeps its NYU-only training caveat and is
+    # a community export, so the official-checkpoint check
+    # must stay in the notes; BiRefNet-matting 1024 is the
+    # soft-alpha sibling of the wired BiRefNet, with
+    # measured soft-edge gains on animals/mixed opacity but
+    # worse portraits, so it must never read as a straight
+    # replacement. Neither is wired without a user-clip
+    # benchmark.
+    tips_onnx = ml.catalog_entry("depth-normal-tipsv2-onnx")
+    assert tips_onnx["repo"] == \
+        "christianengel/tipsv2-l14-dpt-ONNX"
+    assert tips_onnx["wired"] is False
+    assert ml.commercial_use(tips_onnx) == "yes"
+    assert "trust_remote_code" in tips_onnx["notes"]
+    assert "NYU" in tips_onnx["notes"]
+    matting = ml.catalog_entry("alpha-birefnet-matting")
+    assert matting["repo"] == "ZhengPeng7/BiRefNet-matting"
+    assert matting["wired"] is False
+    assert ml.commercial_use(matting) == "yes"
+    assert "soft" in matting["notes"]
+    assert "portraits" in matting["notes"]
 
 
 def test_commercial_use_never_reads_silence_or_research_only_as_yes():
@@ -361,3 +384,75 @@ def test_verify_repo_reads_house_licence_name(monkeypatch):
     info = ml.verify_repo("a/b")
     assert info["license"] == "ltx-2.x-community-license"
     assert ml.commercial_use(info) == "restricted"
+
+
+def test_morning_discovery_metallic_gap_models_are_licence_warnings():
+    # 2026-12-22 morning discovery: the three models that fill
+    # the metallic head Marigold V2 / Comfy Tatami lack are all
+    # non-commercial on their official cards/LICENSE, so they
+    # are catalogued unwired as licence warnings, never wired.
+    expected = {
+        "pbr-spellcast3d-metallic-rough":
+            "IgorAherne/spellcast3d-marigold-metallic-rough-qwen-image-2.1",
+        "pbr-ubisoft-chord": "Ubisoft/ubisoft-laforge-chord",
+        "iid-rgb-to-x": "zheng95z/rgb-to-x",
+    }
+    for model_id, repo in expected.items():
+        entry = ml.catalog_entry(model_id)
+        assert entry is not None, model_id
+        assert entry["repo"] == repo
+        assert entry["wired"] is False
+        assert entry["media"] == "image"
+        assert "metallic" in entry["pass"]
+        assert ml.commercial_use(entry) == "non-commercial", model_id
+        assert "2026-12-22" in entry["notes"]
+    spell = ml.catalog_entry("pbr-spellcast3d-metallic-rough")
+    assert "cannot be" in spell["notes"]
+    assert "commercial tool" in spell["notes"]
+    chord = ml.catalog_entry("pbr-ubisoft-chord")
+    assert "gated" in chord["notes"]
+    rgbx = ml.catalog_entry("iid-rgb-to-x")
+    assert "interior" in rgbx["notes"]
+    # The house licence names alone (as HF license_name tags
+    # would carry them) must also read non-commercial, not
+    # "unknown" or "yes".
+    for licence in ("qwen-research-license",
+                    "ubisoft-machine-learning-license-research-only",
+                    "adobe-research-license"):
+        assert ml.commercial_use({"license": licence}) == \
+            "non-commercial", licence
+
+
+def test_morning_discovery_prism_flux_and_ltx_alpha_unwired():
+    # 2026-12-23 morning discovery: PRISM-Flux is the first
+    # catalogued Apache-2.0 roughness+metallic candidate (the
+    # Dec 22 trio was all non-commercial) but publishes no
+    # benchmark, and LTX Alpha Gen is a gated, revenue-capped
+    # video matte - both unwired until a user-clip benchmark.
+    prism = ml.catalog_entry("iid-prism-flux")
+    assert prism is not None
+    assert prism["repo"] == "adirik/prism-flux2-klein-4B"
+    assert prism["wired"] is False
+    assert prism["media"] == "image"
+    for head in ("basecolor", "normal", "depth", "roughness",
+                 "metallic"):
+        assert head in prism["pass"], head
+    assert ml.commercial_use(prism) == "yes"
+    assert "benchmark" in prism["notes"]
+    assert "2026-12-23" in prism["notes"]
+    ltx = ml.catalog_entry("alpha-ltx-alpha-gen")
+    assert ltx is not None
+    assert ltx["repo"] == "Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen"
+    assert ltx["wired"] is False
+    assert ltx["media"] == "video"
+    assert ml.commercial_use(ltx) == "restricted"
+    assert "gated" in ltx["notes"]
+    assert "revenue cap" in ltx["notes"]
+    assert "2026-12-23" in ltx["notes"]
+    # The LTX house licence name alone (as an HF license_name
+    # tag would carry it) must read restricted, not unknown.
+    assert ml.commercial_use(
+        {"license": "ltx-2.x-community-license"}) == "restricted"
+    # Catalog grew by exactly these two; wired set unchanged.
+    assert len(ml.CATALOG) == 42
+    assert sum(1 for e in ml.CATALOG if e["wired"]) == 6

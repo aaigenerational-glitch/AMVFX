@@ -58,7 +58,8 @@ def test_packaged_extra_resources_cover_runtime_payload():
 def test_sync_skipped_is_not_success():
     assert 'e.status === "error" || e.status === "skipped"' in APP_JS
     assert APP_JS.count('"skipped"') >= 2  # sync button + update apply
-    assert INSTALLER.count('e.status === "skipped"') == 2
+    # v0.289.0: + packaged-blocked branch in installer install
+    assert INSTALLER.count('e.status === "skipped"') == 3
 
 
 def test_cep_icons_regenerate_when_any_of_four_missing(tmp_path):

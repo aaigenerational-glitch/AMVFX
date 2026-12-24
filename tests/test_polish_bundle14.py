@@ -328,10 +328,10 @@ def test_relight_curve_editor_contract():
 
 
 def test_version_0_272_0_everywhere():
-    assert _read("VERSION").strip() == "0.283.0"
-    assert '__version__ = "0.283.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.283.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.292.0"
+    assert '__version__ = "0.292.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.292.0"' in _read("desktop",
                                            "package.json")
-    assert "## v0.283.0" in _read("CHANGELOG.md")
-    assert "(0, 283, 0)" in _read(
+    assert "## v0.292.0" in _read("CHANGELOG.md")
+    assert "(0, 292, 0)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

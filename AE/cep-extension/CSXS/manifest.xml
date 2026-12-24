@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0" ExtensionBundleId="com.amvfx.panel"
-                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.283.0"
+                   ExtensionBundleName="AMVFX" ExtensionBundleVersion="0.292.0"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.amvfx.panel.main" Version="0.283.0"/>
+    <Extension Id="com.amvfx.panel.main" Version="0.292.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -49,9 +49,9 @@
                Without these AE shows a generic panel icon. -->
           <Icons>
             <Icon Type="Normal">./images/IconLight.png</Icon>
-            <Icon Type="RollOver">./images/IconLight.png</Icon>
+            <Icon Type="RollOver">./images/IconLightRollOver.png</Icon>
             <Icon Type="DarkNormal">./images/IconDark.png</Icon>
-            <Icon Type="DarkRollOver">./images/IconDark.png</Icon>
+            <Icon Type="DarkRollOver">./images/IconDarkRollOver.png</Icon>
           </Icons>
         </UI>
       </DispatchInfo>

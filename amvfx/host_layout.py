@@ -237,6 +237,21 @@ def layout_plan(job_dir):
                 if relit_entry:
                     break
     if relit_entry:
+        # Work-area truth (v0.286.0): first/last are the SOURCE
+        # frames on disk (sequence filename numbers, or 0..n-1
+        # for a trimmed movie); timeline_first is where frame
+        # one of the relit belongs against the source passes --
+        # frame_range.start from the record. The two differ for
+        # a trimmed relit movie (source 0, timeline 48) and for
+        # a starting_frame sequence (source 1049, timeline 48);
+        # layouts used to infer placement from filenames alone,
+        # so both landed misaligned. Absent/null/invalid
+        # frame_range = whole job = timeline_first is first.
+        fr = relight.get("frame_range") if relight else None
+        start = fr.get("start") if isinstance(fr, dict) else None
+        if isinstance(start, int) and not isinstance(start, bool) \
+                and start >= 0:
+            relit_entry["timeline_first"] = start
         entries["relit"] = relit_entry
 
     ordered = [entries[name] for name in PASSES if name in entries]
@@ -481,7 +496,13 @@ def merge_chain_plan(job_dir, plan=None):
             "color": None, "blend": "normal", "opacity": 1.0,
             "guide": guide, "enabled": True,
             "passthrough": guide,
-            "start_frame": 0, "in_frame": entry["first"] or 0,
+            # Pass-stack start is where the entry belongs on the
+            # timeline: frame_range.start for a work-area relit
+            # (movie or sequence), else its first frame. in_frame
+            # stays the source frame on disk (Trim / Read range).
+            "start_frame": entry.get("timeline_first",
+                                     entry["first"]) or 0,
+            "in_frame": entry["first"] or 0,
             "duration_frames": entry["frames"] or 0,
             "notes": []})
     return {"rows": rows, "warnings": warnings,
@@ -533,6 +554,32 @@ def fusion_setting(job_dir):
                     f"{row['in_frame']} }},\n"
                     f"\t\t\t\tTrimOut = Input {{ Value = "
                     f"{row['in_frame'] + row['duration_frames'] - 1} }},\n")
+            elif (not chain["timeline"]
+                    and row["first"] is not None
+                    and row["last"] is not None
+                    and row["duration_frames"] > 0
+                    and (row["start_frame"] > 0
+                         or row["start_frame"] != row["first"])):
+                # Work-area relit (v0.284.0 sequence, v0.286.0
+                # movie + starting_frame): Global In/Out place
+                # the clip at its original timeline frames and
+                # Trim selects the source frames on disk, so the
+                # relit only exists where it belongs and aligns
+                # with the source passes. Sequence keeping
+                # original numbers: Global == Trim. Trimmed
+                # movie: Global 48-59, Trim 0-11. starting_frame
+                # sequence: Global 48-59, Trim 1049-1060.
+                # Whole-job rows (start == first == 0) emit
+                # nothing, as before.
+                extra = (
+                    f"\t\t\t\tGlobalIn = Input {{ Value = "
+                    f"{row['start_frame']} }},\n"
+                    f"\t\t\t\tGlobalOut = Input {{ Value = "
+                    f"{row['start_frame'] + row['duration_frames'] - 1} }},\n"
+                    f"\t\t\t\tTrimIn = Input {{ Value = "
+                    f"{row['first']} }},\n"
+                    f"\t\t\t\tTrimOut = Input {{ Value = "
+                    f"{row['last']} }},\n")
             tools.append(
                 f"\t\t{row['node']} = Loader {{\n"
                 f"\t\t\tInputs = {{\n"
@@ -629,6 +676,22 @@ def nuke_script(job_dir):
             if row["first"] is not None:
                 lines.append(f" first {row['first']}")
                 lines.append(f" last {row['last']}")
+                if not chain["timeline"] and \
+                        row["start_frame"] != row["first"]:
+                    # Work-area relit whose source frames are
+                    # not its timeline frames (trimmed movie
+                    # 0-11 at 48-59, starting_frame sequence
+                    # 1049-1060 at 48-59): Foundry Read docs --
+                    # frame_mode expression changes the relation
+                    # between current frame and frame read in
+                    # (frame+499 reads image.0500 at frame 1).
+                    # first/last stay the source range; the
+                    # expression shifts it onto the timeline.
+                    delta = row["first"] - row["start_frame"]
+                    sign = "+" if delta >= 0 else "-"
+                    lines.append(" frame_mode expression")
+                    lines.append(
+                        f' frame "frame{sign}{abs(delta)}"')
             lines += [f" name {row['node']}",
                       f" label {_lua_str(label)}",
                       f" xpos {i * 220}",

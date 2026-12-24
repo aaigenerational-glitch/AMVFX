@@ -601,7 +601,7 @@ function restoreWorkspace(s, forceAll) {
   lastSectionSaved = s.last_section || "home";
   // A recovered CC draft is offered, never silently applied over
   // whatever chain the user builds first.
-  offerCcDraft(s.cc_draft);
+  offerNextCcDraft(s);
   if (typeof applyCcViewPrefs === "function")
     applyCcViewPrefs(s);
   if (typeof applyStudioLayout === "function")
@@ -914,6 +914,7 @@ function clearJobFailure(bar) {
 let ccDraftTimer = null;
 let ccDraftSignature = "";
 let ccDraftPending = null;   // recovered draft awaiting choice
+let ccDraftPendingSource = "cc_draft";  // or "parked" (kept for later)
 function ccDraftName(job, stack, when) {
   const base = String(job || "").replace(/[\\/]+$/, "")
     .split(/[\\/]/).pop();
@@ -926,13 +927,29 @@ function ccDraftStatus(msg) {
   const el = $("cc-draft-status");
   if (el) el.textContent = msg;
 }
+function ccDraftValid(draft) {
+  return !!(draft && Array.isArray(draft.stack) &&
+            draft.stack.length);
+}
+function ccParkedDrafts(settings) {
+  const v = (settings || (state && state.settings) || {})
+    .cc_draft_parked;
+  return Array.isArray(v) ? v.filter(ccDraftValid) : [];
+}
 function queueCcDraftAutosave() {
-  if (!workspaceReady || ccDraftPending) return;
+  // Only an unresolved recovered draft pauses autosave (it is
+  // the live cc_draft slot). A parked draft lives in its own
+  // slot, so the current chain keeps autosaving beside it --
+  // declining to restore right now must not leave new work
+  // unprotected until the user discards the old chain.
+  if (!workspaceReady || (ccDraftPending &&
+      ccDraftPendingSource === "cc_draft")) return;
   clearTimeout(ccDraftTimer);
   ccDraftTimer = setTimeout(saveCcDraft, 800);
 }
 async function saveCcDraft() {
-  if (!workspaceReady || ccDraftPending) return;
+  if (!workspaceReady || (ccDraftPending &&
+      ccDraftPendingSource === "cc_draft")) return;
   const stack = ccSerializeStack();
   const job = ccJob();
   const signature = JSON.stringify(
@@ -969,23 +986,85 @@ async function saveCcDraft() {
       " — save the stack to the job folder to keep this chain.");
   }
 }
-function offerCcDraft(draft) {
+function offerCcDraft(draft, source) {
   const banner = $("cc-draft-banner");
-  if (!banner) return;
-  if (!draft || !Array.isArray(draft.stack) ||
-      !draft.stack.length) {
+  if (!banner) return false;
+  if (!ccDraftValid(draft)) {
     banner.hidden = true;
     ccDraftPending = null;
-    return;
+    return false;
   }
   ccDraftPending = draft;
+  ccDraftPendingSource = source === "parked" ? "parked"
+                                             : "cc_draft";
   $("cc-draft-name").textContent =
     (draft.name || "Autosave draft") +
     (draft.job_dir ? " · job " + draft.job_dir : "") +
     " · frame " + (draft.frame || 0) + ".";
+  const hint = $("cc-draft-hint");
+  if (hint) hint.textContent =
+    ccDraftPendingSource === "parked"
+      ? "Kept for later earlier — autosave of your current " +
+        "chain keeps running beside it. Restore swaps it in; " +
+        "the current autosave is parked in its place."
+      : "Autosave is paused until you choose, so this draft " +
+        "cannot be overwritten. Keep for later parks it and " +
+        "autosave resumes for your current chain.";
   banner.hidden = false;
   ccDraftStatus("An autosaved chain from before the restart " +
-    "is waiting above — Restore or Discard it.");
+    "is waiting above — Restore, Keep for later, or Discard it.");
+  return true;
+}
+function offerParkedCcDraft(settings) {
+  const parked = ccParkedDrafts(settings);
+  if (parked.length) return offerCcDraft(parked[0], "parked");
+  $("cc-draft-banner").hidden = true;
+  ccDraftPending = null;
+  return false;
+}
+function offerNextCcDraft(settings) {
+  const s = settings || (state && state.settings) || {};
+  if (ccDraftValid(s.cc_draft))
+    return offerCcDraft(s.cc_draft, "cc_draft");
+  return offerParkedCcDraft(s);
+}
+async function parkCcDraft() {
+  const draft = ccDraftPending;
+  if (!draft) return;
+  if (ccDraftPendingSource === "parked") {
+    // Already parked: just put the banner away. It is offered
+    // again next restart; autosave never paused for it.
+    ccDraftPending = null;
+    $("cc-draft-banner").hidden = true;
+    ccDraftStatus("Draft kept for later — it will be offered " +
+      "again next restart, and autosave keeps running.");
+    return;
+  }
+  const parked = ccParkedDrafts();
+  if (parked.length >= 4) {
+    ccDraftStatus("Four drafts are already kept for later — " +
+      "Restore or Discard this one first, then resolve a kept " +
+      "draft before parking another.");
+    return;
+  }
+  ccDraftPending = null;
+  $("cc-draft-banner").hidden = true;
+  try {
+    await saveSettings({ cc_draft: {},
+      cc_draft_parked: [...parked, draft] });
+    ccDraftSignature = "";
+    ccDraftStatus("Draft kept for later" +
+      (draft.name ? " \u201c" + draft.name + "\u201d" : "") +
+      " — autosave resumes for your current chain, and the " +
+      "kept draft is offered again next restart.");
+    queueCcDraftAutosave();
+  } catch (e) {
+    ccDraftPending = draft;
+    ccDraftPendingSource = "cc_draft";
+    $("cc-draft-banner").hidden = false;
+    ccDraftStatus("Keep for later failed: " + e.message +
+      " — the draft is still saved and autosave stays paused.");
+  }
 }
 async function restoreCcDraft() {
   const draft = ccDraftPending;
@@ -997,6 +1076,20 @@ async function restoreCcDraft() {
       "the engine answers.");
     return;
   }
+  const source = ccDraftPendingSource;
+  let keptAfter = ccParkedDrafts().length;
+  if (source === "parked") {
+    // Swap, never overwrite: the current chain's autosave takes
+    // the parked slot this draft vacates.
+    const remaining = ccParkedDrafts()
+      .filter((d) => d !== draft);
+    const current = state.settings && state.settings.cc_draft;
+    if (ccDraftValid(current)) remaining.push(current);
+    keptAfter = remaining.length;
+    saveSettings({ cc_draft_parked: remaining }).catch((e) =>
+      ccDraftStatus("Restored, but parking the previous " +
+        "autosave failed: " + e.message));
+  }
   if (draft.job_dir) {
     $("cc-job").value = draft.job_dir;
     $("rel-job").value = draft.job_dir;
@@ -1005,34 +1098,55 @@ async function restoreCcDraft() {
   ccDraftPending = null;
   $("cc-draft-banner").hidden = true;
   ccApplyStackEntries(ccClone(draft.stack),
-    "recovered draft “" + (draft.name || "Autosave") + "”",
+    "recovered draft \u201c" + (draft.name || "Autosave") + "\u201d",
     false);
   ccDraftSignature = "";
   queueCcDraftAutosave();
   goto("color");
   showToast("Recovered draft: " + (draft.name || "Autosave"),
     "success");
+  if (keptAfter) ccDraftStatus(keptAfter +
+    " kept draft(s) still parked " +
+    "— offered again next restart.");
 }
 async function discardCcDraft() {
   const draft = ccDraftPending;
+  if (!draft) return;
+  // The draft may be the only copy of that chain: one misclick
+  // used to destroy it with no confirm (every other delete in
+  // the app confirms by name).
+  if (!confirm("Discard autosaved draft \u201c" +
+      (draft.name || "Autosave") + "\u201d? This deletes the " +
+      "only autosaved copy of that chain; a stack saved to the " +
+      "job folder or as a preset is untouched.")) {
+    ccDraftStatus("Draft kept — Restore or Keep for later " +
+      "when you are ready.");
+    return;
+  }
+  const source = ccDraftPendingSource;
   ccDraftPending = null;
   $("cc-draft-banner").hidden = true;
   try {
-    await saveSettings({ cc_draft: {} });
-    if (state.settings) state.settings.cc_draft = {};
+    await saveSettings(source === "parked"
+      ? { cc_draft_parked: ccParkedDrafts()
+            .filter((d) => d !== draft) }
+      : { cc_draft: {} });
     ccDraftSignature = "";
     ccDraftStatus("Discarded draft" +
-      (draft && draft.name ? " “" + draft.name + "”" : "") +
+      (draft.name ? " \u201c" + draft.name + "\u201d" : "") +
       " — autosave resumes with your next chain edit.");
     queueCcDraftAutosave();
+    offerParkedCcDraft();
   } catch (e) {
     ccDraftPending = draft;
+    ccDraftPendingSource = source;
     $("cc-draft-banner").hidden = false;
     ccDraftStatus("Discard failed: " + e.message +
       " — the draft is still saved.");
   }
 }
 $("cc-draft-restore").addEventListener("click", restoreCcDraft);
+$("cc-draft-park").addEventListener("click", parkCcDraft);
 $("cc-draft-discard").addEventListener("click", discardCcDraft);
 $("tour-replay").addEventListener("click", () => startTour());
 $("workspace-reset").addEventListener("click",
@@ -1096,6 +1210,18 @@ const THEME_ACCENTS = {
   neon: ["#00e5ff", "#ff2e63"], mono: ["#f4f1ff", "#8a8a8a"],
   sunset: ["#ff7b00", "#ff2e63"], forest: ["#2ee66b", "#08d9d6"],
 };
+// Theme background per theme, mirroring styles.css --bg (a test
+// pins the two equal). The <meta name="theme-color"> chrome tint
+// was hardcoded midnight, so every other theme kept a midnight
+// title/address bar around a differently-coloured app; MDN: the
+// UA re-reads theme-color when its content attribute changes.
+const THEME_BG = {
+  midnight: "#0b0b14", sakura: "#1d0f1e", neon: "#050a18",
+  mono: "#101010", sunset: "#1c0f14", forest: "#0a1712",
+};
+function themeBgColor(theme) {
+  return THEME_BG[theme] || THEME_BG.midnight;
+}
 // Pure helpers (node-tested): which element a hero path belongs in,
 // and frame-rate-independent particle motion. The file picker offers
 // mkv/m4v clips, but the old regex sent them to <img> (broken icon);
@@ -1168,6 +1294,10 @@ function applySettings(s, forceKeys) {
     (forceKeys instanceof Set && forceKeys.has(key));
   settingsAppliedOnce = true;
   document.body.dataset.theme = s.theme || "midnight";
+  const themeMeta = document.querySelector(
+    'meta[name="theme-color"]');
+  if (themeMeta)
+    themeMeta.setAttribute("content", themeBgColor(s.theme));
   document.body.dataset.density = s.density || "comfortable";
   document.body.classList.toggle("no-anim", motionReduced(s));
   // Explicit Full motion must also win over the OS-level CSS
@@ -4465,21 +4595,33 @@ function applySettingsToSliders(st, label, presetId) {
     if (st[name] && typeof st[name] === "object")
       lights[name] = { ...(lights[name] || {}), ...st[name] };
   const key = lights.key || {};
-  const set = (id, v) => { if (v !== undefined && $(id)) $(id).value = v; };
-  set("rel-az", key.azimuth); set("rel-el", key.elevation);
-  set("rel-int", key.intensity); set("rel-color", key.color);
-  set("rel-cel", st.cel_steps); set("rel-spec", st.specular_strength);
-  set("rel-shadow", st.shadow_strength); set("rel-glow", st.glow_strength);
-  set("rel-style", st.style); set("rel-gobo", st.gobo_pattern);
-  set("rel-gobo-strength", st.gobo_strength);
-  set("rel-gobo-angle", st.gobo_angle); set("rel-gobo-scale", st.gobo_scale);
-  set("rel-gobo-softness", st.gobo_softness);
-  set("rel-gobo-image", st.gobo_image || "");
-  set("rel-rays", st.god_rays_strength);
-  set("rel-rays-falloff", st.god_rays_falloff);
-  set("rel-cone", st.volumetric_cone_strength || 0);
-  set("rel-shadow-tint", st.shadow_tint);
-  set("rel-shadow-tint-strength", st.shadow_tint_strength);
+  // A preset / snapshot / history / project load is a complete
+  // document, not a patch (animation and overlays below already
+  // reset when absent): a control the incoming settings omit
+  // returns to its startup default instead of leaking the
+  // previous look's value into this one. Partial imports used to
+  // keep e.g. the old gobo/cone/shadow-tint silently.
+  const set = (id, v, dflt) => {
+    if ($(id)) $(id).value = v !== undefined ? v : dflt; };
+  set("rel-az", key.azimuth, 315); set("rel-el", key.elevation, 35);
+  set("rel-int", key.intensity, 1.4);
+  set("rel-color", key.color, "#ffd9a0");
+  set("rel-cel", st.cel_steps, 3);
+  set("rel-spec", st.specular_strength, 0.7);
+  set("rel-shadow", st.shadow_strength, 0.55);
+  set("rel-glow", st.glow_strength, 0.25);
+  set("rel-style", st.style, "anime");
+  set("rel-gobo", st.gobo_pattern, "none");
+  set("rel-gobo-strength", st.gobo_strength, 0);
+  set("rel-gobo-angle", st.gobo_angle, 0);
+  set("rel-gobo-scale", st.gobo_scale, 1);
+  set("rel-gobo-softness", st.gobo_softness, 0.35);
+  set("rel-gobo-image", st.gobo_image || "", "");
+  set("rel-rays", st.god_rays_strength, 0);
+  set("rel-rays-falloff", st.god_rays_falloff, 1);
+  set("rel-cone", st.volumetric_cone_strength, 0);
+  set("rel-shadow-tint", st.shadow_tint, "#3355aa");
+  set("rel-shadow-tint-strength", st.shadow_tint_strength, 0);
   $("rel-alpha-bypass").checked = st.alpha_bypass === true ||
     st.composite_alpha === false;
   // Animation controls: a preset without animation turns it off,
@@ -4497,6 +4639,15 @@ function applySettingsToSliders(st, label, presetId) {
   relightFillEnabled = !lights.fill || lights.fill.enabled !== false;
   relightRimEnabled = !lights.rim || lights.rim.enabled !== false;
   relightBackEnabled = !!(lights.back && lights.back.enabled === true);
+  // Extra tools are dirty-only in sliderSettings(), so a tool the
+  // incoming look omits must be reset AND un-dirtied: preset A
+  // setting fog/grain then preset B (no fog/grain) used to render
+  // B with A's fog/grain still dirty and sent to the engine.
+  relightExtraDirty.clear();
+  for (const t of RELIGHT_EXTRA_TOOLS) {
+    const el0 = $("rel-x-" + t.key);
+    if (el0) { el0.value = t.def; syncExtraToolValue(t.key); }
+  }
   for (const t of RELIGHT_EXTRA_TOOLS) {
     let v;
     const nested = /^(fill|rim|back)_(intensity|color)$/.exec(t.key);
@@ -4853,7 +5004,9 @@ async function checkUpdates() {
   }
   $("update-status").textContent = info.update_available
     ? `Update available: v${info.current} → v${info.latest}. ` +
-      `Settings, custom presets, models and venv are preserved.`
+      (info.apply_blocked
+        ? `Note: ${info.apply_blocked}.`
+        : `Settings, custom presets, models and venv are preserved.`)
     : `AMVFX v${info.current} is up to date.`;
   $("update-notes").innerHTML = labelledRowsHtml(
     updateNotesRows(info),
@@ -5049,6 +5202,17 @@ $("update-apply").addEventListener("click", async () => {
       setTimeout(tick, 1000);
     };
     tick();
+  } else if (r.apply_blocked) {
+    // Packaged build with an update waiting: the job synced
+    // host extensions only. Calling that "Already up to date"
+    // hid the waiting update behind a success message.
+    $("update-status").textContent =
+      `Update available: v${r.current} \u2192 v${r.latest}, but ` +
+      `${r.apply_blocked}.` +
+      (syncBad.length
+        ? ` \u26a0 ${syncBad.length} host extension(s) could ` +
+          "not sync — see Sync host extensions."
+        : " Host extensions were synced to this version.");
   } else {
     $("update-status").textContent = r.error ||
       (syncBad.length
@@ -5079,10 +5243,25 @@ $("open-installer").addEventListener("click", () => {
         "countdown 0-3600 seconds — that change was not saved.";
       return;
     }
+    const autoOn = $("upd-auto").checked;
+    // Turning auto-update off must stop an already-armed
+    // countdown too, not just future checks: the box kept
+    // counting and applied the update the user just declined.
+    if (!autoOn && !$("update-countdown").hidden) {
+      clearInterval(countdownTimer);
+      $("update-countdown").hidden = true;
+      $("update-status").textContent =
+        "Auto-update off — the pending countdown was cancelled.";
+    }
     saveSettings({
-      auto_update: $("upd-auto").checked,
+      auto_update: autoOn,
       update_interval_hours: Number(interval),
       update_countdown_seconds: Number(countdown),
+    }).then(() => {
+      // Main only scheduled checks at boot: enabling here (or
+      // changing the interval) did nothing until relaunch.
+      if (window.amvfx && window.amvfx.rescheduleAutoUpdate)
+        return window.amvfx.rescheduleAutoUpdate();
     }).catch((e) => {
       $("update-status").textContent =
         "Could not save auto-update settings: " + e.message;
@@ -5110,11 +5289,19 @@ function startCountdown(seconds, latest) {
   const box = $("update-countdown");
   box.hidden = false; goto("updates");
   let checking = false;
+  let waitingFor = null;
   const tick = async () => {
     if (left > 0) {
-      $("countdown-text").textContent =
-        `AMVFX ${latest} will auto-update in ${left}s — your ` +
-        `settings, custom presets, models and venv are preserved.`;
+      // A deferral set left=30 with a "waiting for <job>" note,
+      // but the next tick painted the generic countdown over it
+      // while the job still ran -- claiming a plain 29s to an
+      // update that was actually blocked.
+      $("countdown-text").textContent = waitingFor
+        ? `AMVFX ${latest} update waiting — a ${waitingFor} ` +
+          `job is running; it will apply when that finishes ` +
+          `(checking again in ${left}s), or cancel to skip it.`
+        : `AMVFX ${latest} will auto-update in ${left}s — your ` +
+          `settings, custom presets, models and venv are preserved.`;
       left--;
       return;
     }
@@ -5128,6 +5315,7 @@ function startCountdown(seconds, latest) {
     checking = false;
     if (box.hidden) return; // cancelled while checking
     if (defer) {
+      waitingFor = defer;
       left = 30;
       $("countdown-text").textContent =
         `AMVFX ${latest} update waiting — a ${defer} job is ` +
@@ -5172,8 +5360,11 @@ document.querySelectorAll("button[data-theme]").forEach((b) =>
 document.querySelectorAll("button[data-accent]").forEach((b) =>
   b.addEventListener("click", () => customizeSave(
     { accent: b.dataset.accent, accent2: b.dataset.accent2 })));
-reducedMotionQuery.addEventListener("change", () =>
-  applySettings(state.settings));
+// (OS reduced-motion change is handled once, guarded, beside
+// syncHeroVideo above; a duplicate unguarded listener here used to
+// applySettings({}) before first status arrived, consuming the
+// one-time force-all and leaving Customize controls at HTML
+// defaults over the saved values.)
 document.querySelectorAll("button[data-nav]").forEach((b) =>
   b.addEventListener("click", () =>
     customizeSave({ nav_layout: b.dataset.nav })));
@@ -5345,7 +5536,7 @@ $("set-import-file").addEventListener("change", async (e) => {
   const canvas = $("hero-canvas");
   const ctx = canvas.getContext("2d");
   let parts = [], last = 0, wasDrawing = false, accentRgb = null;
-  let accentKey = null, cssW = 0, cssH = 0;
+  let accentKey = null, cssW = 0, cssH = 0, prevW = 0, prevH = 0;
   function refreshAccents() {
     // applySettings writes the accents inline on <body>, so the
     // inline pair is a cheap change key: getComputedStyle every
@@ -5368,11 +5559,21 @@ $("set-import-file").addEventListener("change", async (e) => {
     // Draw in CSS pixels; the transform maps to device pixels.
     // (Setting canvas.width resets the transform, so set it after.)
     ctx.setTransform(size.scale, 0, 0, size.scale, 0, 0);
-    parts = Array.from({ length: 70 }, () => ({
-      x: Math.random() * cssW, y: Math.random() * cssH,
-      r: Math.random() * 2.4 + .6,
-      s: (Math.random() * .9 + .25) * 60, // px/second (was px/frame)
-      accent: Math.random() < .5 ? 0 : 1 }));
+    if (parts.length && prevW && prevH) {
+      // Keep the same particles across a resize (window drag, DPR
+      // change): reseeding reshuffled the whole field every resize
+      // event. Scale positions into the new CSS box instead.
+      for (const p of parts) {
+        p.x *= cssW / prevW; p.y *= cssH / prevH;
+      }
+    } else {
+      parts = Array.from({ length: 70 }, () => ({
+        x: Math.random() * cssW, y: Math.random() * cssH,
+        r: Math.random() * 2.4 + .6,
+        s: (Math.random() * .9 + .25) * 60, // px/second
+        accent: Math.random() < .5 ? 0 : 1 }));
+    }
+    prevW = cssW; prevH = cssH;
     refreshAccents();
   }
   resize(); addEventListener("resize", resize);
@@ -5408,7 +5609,10 @@ $("set-import-file").addEventListener("change", async (e) => {
     ctx.clearRect(0, 0, cssW, cssH);
     for (const p of parts) {
       particleAdvance(p, dt, cssW, cssH);
-      if (p.wrapped) { p.x = Math.random() * canvas.width; p.wrapped = false; }
+      // Respawn across the CSS width: canvas.width is device
+      // pixels (up to 2x), so half the wrapped particles used to
+      // respawn off-canvas and the field thinned out on Retina.
+      if (p.wrapped) { p.x = Math.random() * cssW; p.wrapped = false; }
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7);
       ctx.fillStyle = `rgba(${accentRgb[p.accent]},.75)`; ctx.fill();
     }
@@ -5574,7 +5778,7 @@ class Player {
         this.video.currentTime =
           videoSeekTime(frac, this.video.duration, this.fps);
       else if (this.mode === "sequence" && this.frames.length)
-        this.showFrame(Math.round(frac *
+        this.seekFrame(Math.round(frac *
           (this.frames.length - 1)));
     });
     $(p + "-full").addEventListener("click", () => this.fullscreen());
@@ -5883,6 +6087,16 @@ class Player {
     this.img.hidden = false;
     $(this.pre + "-empty").hidden = this.frames.length > 0;
     await this.showFrame(0);
+  }
+  // External seeks (waveform, timeline ruler/markers, CC frame
+  // sync) called showFrame directly: deadline playback kept its
+  // old anchor, so the next tick computed the due frame from
+  // before the seek and snapped the playhead back -- the seek
+  // looked broken. Seek = show + re-anchor when playing.
+  seekFrame(i) {
+    const pending = this.showFrame(i);
+    if (this.playing && this.mode === "sequence") this.playSeq();
+    return pending;
   }
   async showFrame(i) {
     if (!this.frames.length) return;
@@ -7480,7 +7694,7 @@ function drawTimelineWaveform() {
 function seekRelPlayer(frame) {
   const target = Math.max(0, Math.floor(Number(frame) || 0));
   if (relPlayer.mode === "sequence")
-    relPlayer.showFrame(target);
+    relPlayer.seekFrame(target);
   else if (relPlayer.mode === "video")
     relPlayer.video.currentTime = target / relPlayer.fps;
   syncTimelinePlayhead(target);
@@ -8256,7 +8470,8 @@ async function renderTimelineJob() {
   try {
     timelineStatus("Rendering timeline…");
     const started = await api("POST", "/api/timeline/render",
-      { timeline: relTimeline, job_dir: job })
+      { timeline: relTimeline, job_dir: job,
+        frame_range: workAreaPayload(job) })
       .catch((e) => ({ error: e.message }));
     if (!started || started.error || !started.job_id) {
       // Older engine without the route: save + say so, never
@@ -8270,42 +8485,94 @@ async function renderTimelineJob() {
       return;
     }
     const bar = $("rel-progress");
+    // Hand-polled, unlike runJob: it kept the previous job's
+    // done/error class and its live Cancel button (old closure),
+    // painted unclamped/non-monotonic percents, and a single
+    // transient poll failure abandoned a still-running render.
     bar.hidden = false;
+    bar.classList.remove("done", "error");
+    if (typeof clearJobFailure === "function")
+      clearJobFailure(bar);
+    const staleCancel = bar.querySelector(".progress-cancel");
+    if (staleCancel) { staleCancel.hidden = true;
+                       staleCancel.disabled = true;
+                       staleCancel.onclick = null; }
+    const barSeq = (bar._jobSeq = (bar._jobSeq || 0) + 1);
+    let shownPercent = 0, pollFails = 0;
+    const paintBar = (percent, stageText) => {
+      const n = Number(percent);
+      if (Number.isFinite(n))
+        shownPercent = Math.max(shownPercent,
+          Math.min(100, Math.max(0, Math.round(n))));
+      bar.querySelector(".progress-fill").style.width =
+        shownPercent + "%";
+      bar.querySelector(".progress-pct").textContent =
+        shownPercent + "%";
+      if (stageText)
+        bar.querySelector(".progress-stage").textContent = stageText;
+      bar.setAttribute("aria-valuenow", String(shownPercent));
+    };
+    paintBar(2, "Rendering timeline…");
     for (;;) {
-      const poll = await api("GET",
-        "/api/job?id=" + encodeURIComponent(started.job_id))
-        .catch((e) => ({ error: e.message }));
-      if (!poll || poll.error) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      let poll;
+      try {
+        poll = await api("GET",
+          "/api/job?id=" + encodeURIComponent(started.job_id));
+        pollFails = 0;
+      } catch (e) {
+        if (++pollFails >= 20) {
+          bar.classList.add("error");
+          paintBar(shownPercent, "Lost contact with the engine");
+          timelineStatus("Timeline render — lost contact with " +
+            "the AMVFX engine; the render may still be running, " +
+            "so check the output folder before rendering again.");
+          return;
+        }
+        continue;
+      }
+      // Errored jobs carry `error` AND status: checking error
+      // first reported every failure as a poll failure and
+      // never reached the status branch below.
+      if (!poll || (poll.error && !poll.status)) {
+        bar.classList.add("error");
         timelineStatus("Timeline render poll failed: " +
           ((poll && poll.error) || "no reply"));
         return;
       }
-      bar.querySelector(".progress-fill").style.width =
-        `${poll.percent || 0}%`;
-      bar.querySelector(".progress-pct").textContent =
-        `${poll.percent || 0}%`;
-      bar.querySelector(".progress-stage").textContent =
-        poll.stage || "Rendering timeline…";
-      bar.setAttribute("aria-valuenow",
-        String(poll.percent || 0));
+      paintBar(poll.percent, poll.stage || "Rendering timeline…");
       if (poll.status === "done") {
         const result = poll.result || {};
         timelineStatus(`Timeline rendered: ${result.frames} ` +
-          `frame(s) in ${result.out_dir}` +
+          `frame(s)` +
+          (result.frame_range &&
+           (result.frame_range.start > 0 ||
+            result.frame_range.end + 1 < relTimeline.frames)
+            ? ` (work area frames ` +
+              `${result.frame_range.start + 1}-` +
+              `${result.frame_range.end + 1})` : "") +
+          ` in ${result.out_dir}` +
           (result.audio ? ` · audio: ${result.audio.note}` : "") +
           ((result.warnings || []).length
             ? ` · ⚠ ${result.warnings.join("; ")}` : ""));
         $("rel-status").textContent =
           `Timeline rendered to ${result.out_dir}.`;
+        bar.classList.add("done");
+        paintBar(100, "Done");
+        setTimeout(() => {
+          if (bar._jobSeq === barSeq) bar.hidden = true;
+        }, 1600);
         return;
       }
       if (poll.status === "error" ||
           poll.status === "cancelled") {
+        bar.classList.add("error");
+        paintBar(poll.percent,
+          poll.status === "cancelled" ? "Cancelled" : "Error");
         timelineStatus("Timeline render failed: " +
           (poll.error || poll.status));
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 400));
     }
   } finally { setRelJobBusy(false); }
 }
@@ -17426,7 +17693,7 @@ function queueTimelineRender() {
     relTimeline.job_dir || "";
   const timeline = JSON.parse(JSON.stringify(relTimeline));
   enqueueRender("timeline-render",
-    { timeline, job_dir: job },
+    { timeline, job_dir: job, frame_range: workAreaPayload(job) },
     `Timeline — ${timeline.name || rqJobBase(job) || "timeline"}`,
     timelineStatus);
 }
@@ -17671,6 +17938,8 @@ async function collectProject() {
         cc_job: $("cc-job").value.trim(),
         stage_character: ($("stage-char") || {}).value || "",
         stage_background: ($("stage-plate") || {}).value || "",
+        work_area_job: (bundle24.workArea &&
+          bundle24.workArea.job) || "",
       },
       fields,
       relight: { settings: sliderSettings(),
@@ -17681,7 +17950,8 @@ async function collectProject() {
         ? JSON.parse(JSON.stringify(relTimeline)) : null,
       settings: Object.fromEntries(Object.entries(
         (state && state.settings) || {}).filter(([k]) =>
-        k !== "recent_projects" && k !== "cc_draft")),
+        k !== "recent_projects" && k !== "cc_draft" &&
+        k !== "cc_draft_parked")),
       render_queue: queued,
     },
   };
@@ -17752,7 +18022,10 @@ async function applyProject(project, warnings) {
     const end = Math.max(start,
       (Math.floor(Number(ws.fields["rel-wa-out"])) || 1) - 1);
     bundle24.workArea = {
-      job: jobs.cc_job || jobs.relight_job || "",
+      // The job the range was set on; older projects without
+      // work_area_job keep the previous cc-else-relight guess.
+      job: jobs.work_area_job || jobs.cc_job ||
+        jobs.relight_job || "",
       use: ws.fields["rel-wa-use"] === true,
       start, end };
     if (typeof syncWorkAreaUi === "function")
@@ -18622,7 +18895,7 @@ function seekRelightToFrame(frame) {
     bundle23.suppressRelightRender = false;
   };
   if (relPlayer.mode === "sequence") {
-    const pending = relPlayer.showFrame(frame);
+    const pending = relPlayer.seekFrame(frame);
     if (pending && pending.then) pending.then(done, done);
     else done();
   } else if (relPlayer.mode === "video" &&

@@ -54,7 +54,7 @@ def test_custom_preset_settings_in_status_and_applied(user_dir):
     # Renderer applies custom settings incl. gobo image,
     # alpha-bypass, animation, and syncs every readout.
     assert "state.custom_preset_settings" in JS
-    assert 'set("rel-gobo-image", st.gobo_image || "");' in JS
+    assert 'set("rel-gobo-image", st.gobo_image || "", "");' in JS
     assert '$("rel-alpha-bypass").checked' in JS
     assert '$("rel-anim").checked' in JS
     assert "RELIGHT_SLIDERS.forEach((id) => syncSliderValue(id));" in JS

@@ -1332,13 +1332,30 @@ def _run_job(kind, body, progress, cancel_event=None):
             # refuses output inside the job whose passes it reads.
             out_dir = os.path.normpath(str(job_dir).rstrip(
                 "/\\")) + "_timeline"
+        # Work area governs the timeline render too (AE renders
+        # Work Area Only when set): direct + queued renders pass
+        # frame_range; it used to be dropped here, so a set work
+        # area silently rendered the whole timeline (v0.290.0).
+        from . import relight as _relight
+        _frames = tl.get("frames")
+        _start, _end, _warn = _relight.clean_frame_range(
+            body.get("frame_range"),
+            _frames if isinstance(_frames, int)
+            and not isinstance(_frames, bool) and _frames > 0
+            else None)
         progress("Rendering timeline…", 0.02)
-        return timeline_mod.render_timeline(
-            tl, out_dir, job_dir=job_dir or None,
+        report = timeline_mod.render_timeline(
+            tl, out_dir, start_frame=_start,
+            end_frame=(_end + 1 if _end is not None else None),
+            job_dir=job_dir or None,
             cancel_event=cancel_event,
             progress=lambda done, total: progress(
                 f"Rendering timeline frame {done}/{total}…",
                 done / total if total else None))
+        if _warn:
+            report["warnings"] = _warn + list(
+                report.get("warnings") or [])
+        return report
     if kind == "update-apply":
         progress("Checking for updates…", 0.1)
         info = updater.check_for_update(APP_DIR)
@@ -1347,6 +1364,20 @@ def _run_job(kind, body, progress, cancel_event=None):
         # Installer GUI opt-out only: anything but an explicit
         # False updates the host extensions as before.
         update_extensions = body.get("update_extensions") is not False
+        if info.get("packaged") and info["update_available"]:
+            # Packaged build: payload swap cannot update the
+            # asar shell/renderer (updater.PACKAGED_NOTE). Still
+            # sync host extensions to this version, and name the
+            # real update route instead of claiming an update.
+            sync_report = []
+            if update_extensions:
+                from . import host_extensions
+                progress("Syncing host extensions…", 0.8)
+                sync_report = host_extensions.sync_host_extensions(
+                    APP_DIR, log=lambda m: progress(m, 0.9))
+            return {"updated": False, **info,
+                    "extensions_updated": update_extensions,
+                    "extension_sync": sync_report}
         if not info["update_available"]:
             # App current != host copies current. The installer GUI
             # used to stop here, leaving AE/Blender/Resolve running

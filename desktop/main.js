@@ -4,7 +4,7 @@
 // schedules auto-update checks, and can open as the installer GUI
 // (`AMVFX --installer`, also from Updates > Open installer).
 const { app, BrowserWindow, ipcMain, dialog, Notification, shell,
-        screen } =
+        screen, session } =
   require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
@@ -15,6 +15,26 @@ const path = require("path");
 const { fileURLToPath } = require("url");
 
 const INSTALLER_MODE = process.argv.includes("--installer");
+// Window background before first paint, per saved theme (mirrors
+// renderer styles.css --bg; a test pins them equal). It was
+// hardcoded midnight, so sakura/neon/forest users got a midnight
+// flash on every launch and around every resize repaint.
+const THEME_BG = {
+  midnight: "#0b0b14", sakura: "#1d0f1e", neon: "#050a18",
+  mono: "#101010", sunset: "#1c0f14", forest: "#0a1712",
+};
+function themeBgColor(theme) {
+  return THEME_BG[theme] || THEME_BG.midnight;
+}
+function savedThemeBg() {
+  // Settings live in ~/.amvfx/settings.json (amvfx/settings.py);
+  // read-only here, any failure falls back to midnight.
+  try {
+    const saved = JSON.parse(fs.readFileSync(
+      path.join(os.homedir(), ".amvfx", "settings.json"), "utf8"));
+    return themeBgColor(saved && saved.theme);
+  } catch (e) { return THEME_BG.midnight; }
+}
 const APP_DIR = app.isPackaged
   ? process.resourcesPath
   : path.join(__dirname, "..");
@@ -58,7 +78,12 @@ function startApiOnce() {
     apiProc = spawn(pythonCmd(),
       ["-m", "amvfx.desktop_api", "--port", "0"],
       { cwd: APP_DIR,
-        env: { ...process.env, AMVFX_API_TOKEN: apiToken } });
+        // AMVFX_PACKAGED: the engine must refuse in-app payload
+        // updates in a packaged build (shell/renderer load from
+        // the asar; the updater would swap the resources copy
+        // nothing loads). See amvfx/updater.py PACKAGED_NOTE.
+        env: { ...process.env, AMVFX_API_TOKEN: apiToken,
+               AMVFX_PACKAGED: app.isPackaged ? "1" : "0" } });
     let buf = "", errTail = "";
     apiProc.stdout.on("data", (chunk) => {
       buf += chunk.toString();
@@ -207,11 +232,20 @@ async function scheduleAutoUpdate() {
       // mode (or with the main window closed on macOS) nobody
       // receives it, so "Auto-updating in Xs" was a false promise
       // and the update silently never applied.
-      const canCountdown = !!mainWindow && !INSTALLER_MODE;
+      // Packaged build: in-app apply cannot replace the asar
+      // shell/renderer (info.apply_blocked), so a countdown
+      // promising "Auto-updating in Xs" would fire, sync only
+      // host extensions, and report up-to-date. Notify with
+      // the real route instead; no countdown is armed.
+      const canCountdown = !!mainWindow && !INSTALLER_MODE &&
+        !info.apply_blocked;
       if (Notification.isSupported()) {
         const note = new Notification({
           title: `AMVFX ${info.latest} available`,
-          body: (canCountdown
+          body: (info.apply_blocked
+            ? `Download and install the new packaged release ` +
+              `to update. `
+            : canCountdown
             ? `Auto-updating in ${countdown}s. `
             : "Open AMVFX (Updates tab) to install it. ") +
             `Settings, custom presets, models and venv are ` +
@@ -272,6 +306,27 @@ function guardWindow(win) {
     return { action: "deny" };
   });
   win.webContents.on("will-attach-webview", (e) => e.preventDefault());
+}
+
+// Renderer permissions (Electron security checklist item 5):
+// with no handler, Chromium permission requests from the renderer
+// are granted by default. AMVFX needs exactly one capability —
+// clipboard read/write for copy/paste of payloads and paths —
+// and never camera, microphone, geolocation or notifications
+// (update notifications are main-process). Allow only clipboard;
+// deny everything else, including for any page that somehow
+// loads in this session. Pure helper so tests can run it.
+function rendererPermissionAllowed(permission) {
+  return permission === "clipboard-read" ||
+         permission === "clipboard-sanitized-write";
+}
+function installPermissionHandler() {
+  session.defaultSession.setPermissionRequestHandler(
+    (_wc, permission, callback) =>
+      callback(rendererPermissionAllowed(permission)));
+  if (session.defaultSession.setPermissionCheckHandler)
+    session.defaultSession.setPermissionCheckHandler(
+      (_wc, permission) => rendererPermissionAllowed(permission));
 }
 
 // ---- window state: remember size/position/maximized per window ----
@@ -372,7 +427,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     x: state.x, y: state.y, width: state.width,
     height: state.height, minWidth: 900, minHeight: 600,
-    backgroundColor: "#0b0b14",
+    backgroundColor: savedThemeBg(),
     title: INSTALLER_MODE ? "AMVFX Installer" : "AMVFX",
     icon: path.join(__dirname, "assets",
       process.platform === "win32" ? "icon.ico" : "icon.png"),
@@ -380,6 +435,18 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true, nodeIntegration: false,
+      // Explicit, not default-reliant (Electron security checklist
+      // items 3/4/7): sandbox has defaulted on since Electron 20
+      // and the preload only uses sandboxed-safe modules
+      // (contextBridge/ipcRenderer/webUtils), so pin it — a future
+      // edit must not silently drop the OS-level renderer sandbox.
+      sandbox: true,
+      // The renderer owns the auto-update countdown tick, job
+      // polling and player transport timers; Chromium throttles
+      // timers in background/minimized windows by default, so a
+      // minimized AMVFX showed a stale countdown and applied the
+      // update late. Keep its timers honest while minimized.
+      backgroundThrottling: false,
     },
   });
   if (state.maximized) mainWindow.maximize();
@@ -476,12 +543,13 @@ function openInstallerWindow() {
     { width: 880, height: 640, minWidth: 640, minHeight: 480 });
   const win = new BrowserWindow({
     x: state.x, y: state.y, width: state.width, height: state.height,
-    minWidth: 640, minHeight: 480, backgroundColor: "#0b0b14",
+    minWidth: 640, minHeight: 480, backgroundColor: savedThemeBg(),
     title: "AMVFX Installer", autoHideMenuBar: true,
     icon: path.join(__dirname, "assets",
       process.platform === "win32" ? "icon.ico" : "icon.png"),
     webPreferences: { preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true, nodeIntegration: false },
+      contextIsolation: true, nodeIntegration: false,
+      sandbox: true, backgroundThrottling: false },
   });
   installerWindow = win;
   if (state.maximized) win.maximize();
@@ -492,6 +560,16 @@ function openInstallerWindow() {
   return true;
 }
 ipcMain.handle("open-installer", () => openInstallerWindow());
+// The Updates-tab toggle only saved settings: turning auto-update
+// ON after booting with it off scheduled nothing until relaunch,
+// and turning it off left the armed timer to fire (its handler
+// re-reads settings, so it would not apply -- but the next check
+// was still scheduled against the user's new choice). Re-arm
+// from the saved settings on every change.
+ipcMain.handle("reschedule-auto-update", () => {
+  scheduleAutoUpdate();
+  return true;
+});
 ipcMain.handle("relaunch", () => {
   // Auto restart + reopen after updating: relaunch the app (new
   // payload) and quit this instance; user data is untouched.
@@ -545,6 +623,7 @@ if (!app.requestSingleInstanceLock()) {
     booting = false;
   }
   app.whenReady().then(() => {
+    installPermissionHandler();
     boot();
     app.on("activate", () => {
       // window-all-closed killed the engine (macOS): boot restarts it

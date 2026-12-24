@@ -63,7 +63,8 @@ def test_open_path_validates_input():
 
 
 def test_countdown_not_promised_without_main_renderer():
-    assert "const canCountdown = !!mainWindow && !INSTALLER_MODE;" in MAIN
+    assert "const canCountdown = !!mainWindow && !INSTALLER_MODE &&" in MAIN
+    assert "!info.apply_blocked" in MAIN  # v0.290.0 packaged
     assert "Open AMVFX (Updates tab) to install it. " in MAIN
     # the countdown IPC is only sent when someone can receive it
     assert re.search(r"if \(canCountdown\) \{\s*"

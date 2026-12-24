@@ -9,12 +9,12 @@
     "unknown": "no licence stated -- silence is not permission"
   },
   "summary": {
-    "models": 35,
+    "models": 42,
     "wired": 6,
     "by_commercial_class": {
-      "non-commercial": 6,
-      "restricted": 8,
-      "yes": 21
+      "non-commercial": 9,
+      "restricted": 9,
+      "yes": 24
     }
   },
   "wired_gate": {
@@ -111,7 +111,7 @@
       "commercial_class": "restricted",
       "wired": true,
       "wired_state": "wired",
-      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head)."
+      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head, PRISM-Flux is an Apache-2.0 candidate with no published benchmark yet)."
     },
     {
       "id": "depth-da3-small",
@@ -407,6 +407,83 @@
       "profile": "gpu",
       "license": "CC-BY-NC-4.0 (non-commercial)",
       "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "depth-normal-tipsv2-onnx",
+      "name": "TIPSv2 L/14 DPT ONNX (depth+normals, one pass)",
+      "pass": "depth+normal",
+      "repo": "christianengel/tipsv2-l14-dpt-ONNX",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-birefnet-matting",
+      "name": "BiRefNet-matting 1024 (soft alpha)",
+      "pass": "alpha",
+      "repo": "ZhengPeng7/BiRefNet-matting",
+      "profile": "gpu",
+      "license": "MIT",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "pbr-spellcast3d-metallic-rough",
+      "name": "Spellcast3D roughness+metallic (Qwen-Image 2.1 LoRA)",
+      "pass": "roughness+metallic",
+      "repo": "IgorAherne/spellcast3d-marigold-metallic-rough-qwen-image-2.1",
+      "profile": "gpu",
+      "license": "Qwen Research License Agreement (non-commercial; cannot be plugged into a commercial tool)",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "pbr-ubisoft-chord",
+      "name": "Ubisoft CHORD (texture PBR estimation)",
+      "pass": "basecolor+normal+roughness+metallic",
+      "repo": "Ubisoft/ubisoft-laforge-chord",
+      "profile": "gpu",
+      "license": "Ubisoft Machine Learning License (Research-Only - Copyleft; non-commercial)",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "iid-rgb-to-x",
+      "name": "RGB-to-X (Adobe intrinsic decomposition)",
+      "pass": "basecolor+normal+roughness+metallic",
+      "repo": "zheng95z/rgb-to-x",
+      "profile": "gpu",
+      "license": "Adobe Research License (noncommercial research purposes only)",
+      "commercial_class": "non-commercial",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "iid-prism-flux",
+      "name": "PRISM-Flux (unified RGBX decomposition, 4B)",
+      "pass": "basecolor+normal+depth+roughness+metallic",
+      "repo": "adirik/prism-flux2-klein-4B",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-ltx-alpha-gen",
+      "name": "LTX-2.5 Alpha Gen IC-LoRA (video matte, beta)",
+      "pass": "alpha",
+      "repo": "Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen",
+      "profile": "gpu",
+      "license": "LTX-2.x Community License (gated; revenue cap)",
+      "commercial_class": "restricted",
       "wired": false,
       "wired_state": "discoverable (not wired)"
     }

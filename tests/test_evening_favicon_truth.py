@@ -52,10 +52,10 @@ def test_svg_favicon_is_the_small_mark_not_full_artwork():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.283.0"
-    assert '__version__ = "0.283.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.283.0"' in _read("desktop", "package.json")
-    assert "## v0.283.0" in _read("CHANGELOG.md")
+    assert _read("VERSION").strip() == "0.292.0"
+    assert '__version__ = "0.292.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.292.0"' in _read("desktop", "package.json")
+    assert "## v0.292.0" in _read("CHANGELOG.md")
 
 
 if __name__ == "__main__":

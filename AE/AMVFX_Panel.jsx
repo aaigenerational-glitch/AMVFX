@@ -1255,14 +1255,23 @@ function amvfxTlSetCommon(layer, spec, fps, notes) {
                 opacityProp.setValueAtTime(at / fps,
                     amvfxTlClamp(amvfxTlNum(kf.value, 100),
                                  0, 100));
-                if (kf.easing === "hold") {
-                    try {
-                        opacityProp.setInterpolationTypeAtKey(
-                            i + 1,
-                            KeyframeInterpolationType.HOLD,
-                            KeyframeInterpolationType.HOLD);
-                    } catch (e2) {}
-                } else if (kf.easing &&
+                // AMVFX easing governs the segment STARTING at its
+                // keyframe (timeline.evaluate_keyframes): incoming
+                // type comes from the PREVIOUS key, outgoing from
+                // this one. HOLD/HOLD froze the previous segment
+                // too, turning a fade-in into a pop at the hold key.
+                try {
+                    var prevHold = i > 0 &&
+                        opacityKeys[i - 1].easing === "hold";
+                    opacityProp.setInterpolationTypeAtKey(
+                        i + 1,
+                        prevHold ? KeyframeInterpolationType.HOLD
+                                 : KeyframeInterpolationType.LINEAR,
+                        kf.easing === "hold"
+                            ? KeyframeInterpolationType.HOLD
+                            : KeyframeInterpolationType.LINEAR);
+                } catch (e2) {}
+                if (kf.easing && kf.easing !== "hold" &&
                         kf.easing !== "linear") {
                     notes.push(spec.name + ": opacity keyframe " +
                         "easing '" + kf.easing + "' approximated " +
@@ -2811,6 +2820,7 @@ function amvfxSafeJobName(stem) {
                     " was written.";
                 return;
             }
+            var waNote = "";
             app.beginUndoGroup("AMVFX: import relit");
             try {
                 var io = new ImportOptions(
@@ -2818,6 +2828,36 @@ function amvfxSafeJobName(stem) {
                 if (files.length > 1) io.sequence = true;
                 var item = app.project.importFile(io);
                 item.name = "AMVFX_relit";
+                /* Work-area alignment (v0.284.0): AE imports a
+                 * sequence at the Sequence Footage preference
+                 * fps (default 30) unless conformed, and a
+                 * work-area render (frame_range.start > 0,
+                 * original frame numbers kept) must start that
+                 * many frames after the source layer's in-point
+                 * or it plays against the wrong source frames.
+                 * conformFrameRate errors on stills, so only a
+                 * real sequence (>1 file) is conformed. Invalid
+                 * or missing frame_range/fps keeps the old
+                 * behaviour; nothing here may crash the import. */
+                var relitFps = amvfxSaneFps(record && record.fps) ||
+                    amvfxManifestFps(amvfxReadManifest(out.fsName));
+                var waStart = 0;
+                try {
+                    var fr = record && record.frame_range;
+                    if (fr && typeof fr.start === "number" &&
+                            isFinite(fr.start) && fr.start >= 0 &&
+                            Math.floor(fr.start) === fr.start &&
+                            (fr.end === undefined || fr.end === null ||
+                             (typeof fr.end === "number" &&
+                              isFinite(fr.end) && fr.end >= fr.start)))
+                        waStart = fr.start;
+                } catch (eWa) { waStart = 0; }
+                if (files.length > 1 && relitFps > 0) {
+                    try {
+                        if (item.mainSource)
+                            item.mainSource.conformFrameRate = relitFps;
+                    } catch (eConf) {}
+                }
                 var comp = app.project.activeItem;
                 if (comp instanceof CompItem) {
                     /* Align relit frame 0 to the source layer's
@@ -2830,10 +2870,17 @@ function amvfxSafeJobName(stem) {
                     var layer = comp.layers.add(item);
                     layer.name = "AMVFX Relit (all passes)";
                     layer.moveToBeginning();
-                    if (sourceLayer &&
+                    var baseIn = (sourceLayer &&
                             isFinite(sourceLayer.inPoint) &&
                             sourceLayer.inPoint > 0)
-                        layer.startTime = sourceLayer.inPoint;
+                        ? sourceLayer.inPoint : 0;
+                    if (waStart > 0 && relitFps > 0) {
+                        layer.startTime = baseIn + waStart / relitFps;
+                        waNote = " (work-area offset +" + waStart +
+                            " frame(s) at " + relitFps + " fps)";
+                    } else if (baseIn > 0) {
+                        layer.startTime = baseIn;
+                    }
                     addRelightControls(comp);
                 }
             } catch (e) {
@@ -2847,7 +2894,7 @@ function amvfxSafeJobName(stem) {
                 (files.length ? files.length + " frame(s)"
                               : relitMovie.name) +
                 ", settings in relight_settings.json; " +
-                "controls null is record only)";
+                "controls null is record only)" + waNote;
         };
 
         var btnReadLights = relPanel.add("button", undefined,

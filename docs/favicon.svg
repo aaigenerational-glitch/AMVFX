@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="amvfx-title">
+  <title id="amvfx-title">AMVFX</title>
   <!-- Small-size variant (16-48px favicon / taskbar): one bold shape,
        no speedlines/moon/sparkle, flat high-contrast colours so the
        mark stays legible where the full icon would turn to mush. -->

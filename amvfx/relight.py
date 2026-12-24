@@ -3339,7 +3339,7 @@ def _relit_output_files(out_dir):
     relit output in out_dir. Frame files only -- notes the user
     keeps in relit/ are not output and are never snapshotted,
     moved or deleted. Symlinked files/folders are not followed."""
-    frames, videos = [], []
+    frames, videos, exr_frames = [], [], []
     relit_dir = os.path.join(out_dir, "relit")
     if os.path.isdir(relit_dir) and not os.path.islink(relit_dir):
         for fn in sorted(os.listdir(relit_dir), key=natural_key):
@@ -3352,7 +3352,19 @@ def _relit_output_files(out_dir):
         path = os.path.join(out_dir, "relit" + ext)
         if os.path.isfile(path) and not os.path.islink(path):
             videos.append("relit" + ext)
-    return frames, videos
+    # The also-EXR companion lives in relit_exr/, NOT Generate's
+    # exr/: sharing that folder overwrote the Generate companion
+    # frame-for-frame and left stale frames outside a work area
+    # mixed into one sequence (v0.290.0).
+    exr_dir = os.path.join(out_dir, "relit_exr")
+    if os.path.isdir(exr_dir) and not os.path.islink(exr_dir):
+        for fn in sorted(os.listdir(exr_dir), key=natural_key):
+            path = os.path.join(exr_dir, fn)
+            if fn.startswith("frame_") and \
+                    fn.lower().endswith(".exr") and \
+                    os.path.isfile(path) and not os.path.islink(path):
+                exr_frames.append(fn)
+    return frames, videos, exr_frames
 
 
 def _snapshot_root(out_dir, create=False):
@@ -3388,12 +3400,13 @@ def list_relight_snapshots(out_dir):
                 meta = {}
         except (OSError, ValueError):
             meta = {}
-        frames, videos = _relit_output_files(path)
+        frames, videos, exr_frames = _relit_output_files(path)
         out.append({
             "version": int(m.group(1)), "dir": path,
             "output_mode": meta.get("output_mode") or (
                 "video" if videos and not frames else "sequence"),
             "frames": len(frames), "videos": videos,
+            "exr_frames": len(exr_frames),
             "has_settings": os.path.isfile(
                 os.path.join(path, "relight_settings.json")),
         })
@@ -3412,11 +3425,12 @@ def snapshot_previous_relight(out_dir, keep=_SNAPSHOT_KEEP):
     """
     import shutil
     import tempfile
-    frames, videos = _relit_output_files(out_dir)
+    frames, videos, exr_frames = _relit_output_files(out_dir)
     settings_path = os.path.join(out_dir, "relight_settings.json")
     has_settings = os.path.isfile(settings_path) and \
         not os.path.islink(settings_path)
-    if not frames and not videos and not has_settings:
+    if not frames and not videos and not exr_frames \
+            and not has_settings:
         return None
     root = _snapshot_root(out_dir, create=True)
     existing = list_relight_snapshots(out_dir)
@@ -3431,6 +3445,11 @@ def snapshot_previous_relight(out_dir, keep=_SNAPSHOT_KEEP):
         for fn in videos:
             shutil.copy2(os.path.join(out_dir, fn),
                          os.path.join(tmp, fn))
+        if exr_frames:
+            os.makedirs(os.path.join(tmp, "relit_exr"))
+            for fn in exr_frames:
+                shutil.copy2(os.path.join(out_dir, "relit_exr", fn),
+                             os.path.join(tmp, "relit_exr", fn))
         if has_settings:
             shutil.copy2(settings_path,
                          os.path.join(tmp, "relight_settings.json"))
@@ -3438,6 +3457,7 @@ def snapshot_previous_relight(out_dir, keep=_SNAPSHOT_KEEP):
                 "output_mode": "video" if videos and not frames
                                else "sequence",
                 "frames": len(frames), "videos": videos,
+                "exr_frames": len(exr_frames),
                 "has_settings": has_settings}
         with open(os.path.join(tmp, "snapshot.json"), "w") as f:
             json.dump(meta, f, indent=2)
@@ -3459,6 +3479,7 @@ def snapshot_previous_relight(out_dir, keep=_SNAPSHOT_KEEP):
             "dir": os.path.join(root, f"v{version}"),
             "output_mode": meta["output_mode"],
             "frames": len(frames), "videos": videos,
+            "exr_frames": len(exr_frames),
             "has_settings": has_settings}
 
 
@@ -3492,19 +3513,24 @@ def revert_relight(out_dir, version=None):
             + " - snapshots are taken automatically before a "
               "re-render overwrites the previous relit output")
     target = snaps[-1]
-    frames, videos = _relit_output_files(target["dir"])
+    frames, videos, exr_frames = _relit_output_files(target["dir"])
     settings_src = os.path.join(target["dir"],
                                 "relight_settings.json")
     has_settings = os.path.isfile(settings_src) and \
         not os.path.islink(settings_src)
-    if not frames and not videos and not has_settings:
+    if not frames and not videos and not exr_frames \
+            and not has_settings:
         raise RuntimeError(
             f"relight snapshot v{target['version']} in "
             f"{target['dir']} is empty - nothing to restore")
-    # Snapshot the look being replaced first: revert must never be
-    # the operation that destroys a render.
-    replaced = snapshot_previous_relight(out_dir)
-    # Stage the restore beside the output, then publish.
+    # Stage the restore FIRST, then snapshot the look being
+    # replaced: snapshotting prunes to the newest _SNAPSHOT_KEEP,
+    # so with a full snapshot shelf reverting to the oldest
+    # snapshot created a new one, pruned the target, and then
+    # failed staging from a folder it had just deleted -- the
+    # revert destroyed the very look it was asked to restore.
+    # Staging first makes the target's bytes safe before any
+    # prune can run; revert must never destroy a render.
     stage = tempfile.mkdtemp(prefix=".relit_revert_", dir=out_dir)
     try:
         if frames:
@@ -3515,12 +3541,20 @@ def revert_relight(out_dir, version=None):
         for fn in videos:
             shutil.copy2(os.path.join(target["dir"], fn),
                          os.path.join(stage, fn))
+        if exr_frames:
+            os.makedirs(os.path.join(stage, "relit_exr"))
+            for fn in exr_frames:
+                shutil.copy2(
+                    os.path.join(target["dir"], "relit_exr", fn),
+                    os.path.join(stage, "relit_exr", fn))
         if has_settings:
             shutil.copy2(settings_src,
                          os.path.join(stage, "relight_settings.json"))
+        replaced = snapshot_previous_relight(out_dir)
         # Publish exclusive, like a render: drop current frames /
         # movies the snapshot does not contain.
-        cur_frames, cur_videos = _relit_output_files(out_dir)
+        cur_frames, cur_videos, cur_exr = \
+            _relit_output_files(out_dir)
         relit_dir = os.path.join(out_dir, "relit")
         if frames:
             os.makedirs(relit_dir, exist_ok=True)
@@ -3536,6 +3570,15 @@ def revert_relight(out_dir, version=None):
         for fn in cur_videos:
             if fn not in videos:
                 os.remove(os.path.join(out_dir, fn))
+        exr_dir = os.path.join(out_dir, "relit_exr")
+        if exr_frames:
+            os.makedirs(exr_dir, exist_ok=True)
+            for fn in exr_frames:
+                os.replace(os.path.join(stage, "relit_exr", fn),
+                           os.path.join(exr_dir, fn))
+        for fn in cur_exr:
+            if fn not in exr_frames:
+                os.remove(os.path.join(exr_dir, fn))
         settings_dst = os.path.join(out_dir, "relight_settings.json")
         if has_settings:
             os.replace(os.path.join(stage, "relight_settings.json"),
@@ -3550,6 +3593,7 @@ def revert_relight(out_dir, version=None):
             "output_mode": "video" if videos and not frames
                            else "sequence",
             "frames": len(frames), "videos": videos,
+            "exr_frames": len(exr_frames),
             "has_settings": has_settings,
             "replaced_snapshot": replaced,
             "snapshots": [s["version"] for s in
@@ -3789,6 +3833,7 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
     done = 0
     last_index = None
     published_names = []
+    exr_written = False
     skipped_frames = 0
     skipped_rejected = 0
     try:
@@ -4002,17 +4047,48 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
                 stale = os.path.join(out_dir, "relit" + ext)
                 if os.path.isfile(stale):
                     os.remove(stale)
+        # Also-EXR companion: its OWN relit_exr/ folder, published
+        # exclusively. It used to merge into Generate's exr/,
+        # overwriting that companion and leaving stale frames
+        # outside a work area in the same sequence. A render
+        # without the companion removes the previous one (it
+        # described the previous look; the snapshot above keeps
+        # it recoverable), like the sequence/video exclusivity.
+        exr_dest = os.path.join(out_dir, "relit_exr")
+        exr_written = False
         if also_exr and io_utils.has_exr():
             exr_src = os.path.join(work_dir, "exr")
-            exr_dest = os.path.join(out_dir, "exr")
             if os.path.isdir(exr_src):
                 os.makedirs(exr_dest, exist_ok=True)
+                published_exr = set()
                 for fn in os.listdir(exr_src):
                     os.replace(os.path.join(exr_src, fn),
                                os.path.join(exr_dest, fn))
-        elif also_exr:
-            warnings.append("OpenEXR not available; also-EXR "
-                            "companion was not written")
+                    published_exr.add(fn)
+                for fn in os.listdir(exr_dest):
+                    if fn.startswith("frame_") and \
+                            fn.lower().endswith(".exr") and \
+                            fn not in published_exr:
+                        os.remove(os.path.join(exr_dest, fn))
+                exr_written = bool(published_exr)
+        else:
+            if also_exr:
+                warnings.append("OpenEXR not available; also-EXR "
+                                "companion was not written")
+            stale_exr = 0
+            if os.path.isdir(exr_dest) and \
+                    not os.path.islink(exr_dest):
+                for fn in os.listdir(exr_dest):
+                    if fn.startswith("frame_") and \
+                            fn.lower().endswith(".exr"):
+                        os.remove(os.path.join(exr_dest, fn))
+                        stale_exr += 1
+            if stale_exr:
+                warnings.append(
+                    f"removed {stale_exr} previous also-EXR "
+                    "frame(s) from relit_exr/ (this render wrote "
+                    "no EXR companion; the previous look's "
+                    "companion is in its revert snapshot)")
         if mode == "video":
             note = io_utils.last_encode_note()
             if note and note not in warnings:
@@ -4060,6 +4136,9 @@ def relight_job(job_dir, out_dir=None, settings=None, preset=None,
               "video_container": video_container,
               "video_codec": video_codec, "video_crf": video_crf,
               "output_options": out_opts, "also_exr": also_exr,
+              "also_exr_written": exr_written,
+              "relit_exr_dir": (os.path.join(out_dir, "relit_exr")
+                                if exr_written else None),
               "skipped_frames": skipped_frames,
               "skipped_rejected": skipped_rejected,
               "output_published": True,

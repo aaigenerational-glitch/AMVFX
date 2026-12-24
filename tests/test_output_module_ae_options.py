@@ -64,7 +64,7 @@ def test_relight_also_exr_and_options(tmp_path):
                             output_options={"resize_percent": 50})
     assert r["also_exr"] is True
     if io_utils.has_exr():
-        assert os.path.isfile(os.path.join(job, "exr", "frame_0000.exr"))
+        assert os.path.isfile(os.path.join(job, "relit_exr", "frame_0000.exr"))  # v0.290.0: own folder, not Generate exr/
     import cv2
     img = cv2.imread(r["first_frame"])
     assert img.shape[1] == 30  # 60px at 50%

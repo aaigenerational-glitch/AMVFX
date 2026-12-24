@@ -328,16 +328,16 @@ def test_split_rejoin_host_wiring_static():
 
 def test_version_0_239_0_everywhere():
     assert _read(os.path.join(ROOT, "VERSION")).strip() == \
-        "0.283.0"
+        "0.292.0"
     from amvfx import __version__
-    assert __version__ == "0.283.0"
+    assert __version__ == "0.292.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.283.0" in _read(os.path.join(ROOT, rel)), rel
-    assert "(0, 283, 0)" in _read(os.path.join(
+        assert "0.292.0" in _read(os.path.join(ROOT, rel)), rel
+    assert "(0, 292, 0)" in _read(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/"
               "__init__.py"))
     assert "## v0.238.0" in _read(

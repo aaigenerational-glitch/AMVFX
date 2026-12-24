@@ -2043,11 +2043,60 @@ function motionOff(c) {
   return c.animations === false ||
     !!(reducedMotionQuery && reducedMotionQuery.matches);
 }
+/* Match-host colours from CEP appSkinInfo (Adobe CEP cookbook:
+   panelBackgroundColorSRGB is the sRGB panel colour; RGBColor
+   channels are 0-255 per the bundled CSInterface). Pure +
+   node-tested. Panels step away from the host colour (lighter on
+   a dark AE, darker on a light AE) and ink/muted flip with it,
+   so text stays readable at either AE brightness. Accents are
+   deliberately untouched: they are the user's AMVFX identity. */
+function hostSkinColors(skin) {
+  var src = skin && (skin.panelBackgroundColorSRGB ||
+                     skin.panelBackgroundColor);
+  var c = src && src.color;
+  if (!c) return null;
+  var rgb = [c.red, c.green, c.blue].map(function (v) {
+    v = Number(v);
+    return isFinite(v) ? Math.min(255, Math.max(0, Math.round(v)))
+                       : null; });
+  if (rgb.indexOf(null) >= 0) return null;
+  var lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] +
+             0.0722 * rgb[2]) / 255;
+  var light = lum > 0.5;
+  function shade(t) {  // t>0 steps panel-ward from the host colour
+    var target = light ? 0 : 255;
+    return "#" + rgb.map(function (v) {
+      return Math.round(v + (target - v) * t)
+        .toString(16).padStart(2, "0"); }).join("");
+  }
+  return { "--bg": shade(0), "--panel": shade(0.06),
+           "--panel2": shade(0.12), "--line": shade(0.22),
+           "--ink": light ? "#17171f" : "#f2f2fa",
+           "--muted": light ? "#4c4c5e" : "#9a9ab5" };
+}
+function hostSkin() {
+  try {
+    return cs.getHostEnvironment().appSkinInfo || null;
+  } catch (e) { return null; }
+}
+var HOST_VARS = ["--bg", "--panel", "--panel2", "--line",
+                 "--ink", "--muted"];
+function applyHostSkin(c) {
+  var colors = c.matchHost ? hostSkinColors(hostSkin()) : null;
+  HOST_VARS.forEach(function (name) {
+    if (colors) document.body.style.setProperty(name, colors[name]);
+    else document.body.style.removeProperty(name);
+  });
+  // Native controls/scrollbars follow the host brightness too.
+  document.documentElement.style.colorScheme =
+    colors && colors["--ink"] === "#17171f" ? "light" : "dark";
+}
 var appliedBgPath = null; // last bg value WE wrote into the field
 function applyCustomize(c) {
   document.body.dataset.theme = c.theme || "midnight";
   document.body.dataset.density = c.density || "cozy";
   document.body.classList.toggle("no-anim", motionOff(c));
+  applyHostSkin(c);
   if (c.accent) {
     // On <body>, not <html>: body[data-theme=...] declares --accent
     // on body, which beats a value inherited from documentElement,
@@ -2082,6 +2131,7 @@ function applyCustomize(c) {
   $("theme").value = c.theme || "midnight";
   $("density").value = c.density || "cozy";
   $("animations").checked = c.animations !== false;
+  $("matchHost").checked = c.matchHost === true;
   // Do not clobber a bg path the user typed but has not applied yet
   // when an unrelated customize control saves.
   if (appliedBgPath === null || $("bgPath").value === appliedBgPath) {
@@ -2112,6 +2162,7 @@ function sanitizeCustomize(c) {
     out.density = c.density;
   if (typeof c.animations === "boolean")
     out.animations = c.animations;
+  if (typeof c.matchHost === "boolean") out.matchHost = c.matchHost;
   if (typeof c.bg === "string") out.bg = c.bg;
   if (Array.isArray(c.accent) && c.accent.length === 2 &&
       /^#[0-9a-f]{6}$/i.test(c.accent[0]) &&
@@ -2166,6 +2217,16 @@ $("density").addEventListener("change", function () {
   saveCustomize({density: $("density").value}); });
 $("animations").addEventListener("change", function () {
   saveCustomize({animations: $("animations").checked}); });
+$("matchHost").addEventListener("change", function () {
+  saveCustomize({matchHost: $("matchHost").checked}); });
+// AE brightness changed while the panel is open: CEP fires
+// ThemeColorChanged (com.adobe.csxs.events.ThemeColorChanged);
+// re-read appSkinInfo instead of keeping the launch-time colour
+// until the panel restarts. No-op unless Match-host is on.
+try {
+  cs.addEventListener(CSInterface.THEME_COLOR_CHANGED_EVENT,
+    function () { applyCustomize(loadCustomize()); });
+} catch (e) { /* older host without the event: launch colour */ }
 // OS reduced-motion toggled while the panel is open: motionOff reads
 // the query live but nothing re-applied it, so the background video
 // kept playing (or stayed paused) until the next customize save.

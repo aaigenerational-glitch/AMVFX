@@ -1,4 +1,4 @@
-"""Overnight bundle 25 (v0.283.0): final human-simulation
+"""Overnight bundle 25 (v0.289.0): final human-simulation
 sweep, timeline-save reply guard, overnight summary complete.
 
 DOM behaviour verified in a jsdom harness during the build
@@ -55,8 +55,8 @@ def test_summary_doc_complete_through_bundle25():
 
 
 def test_version_truth():
-    assert _read("VERSION").strip() == "0.283.0"
-    assert '__version__ = "0.283.0"' in _read(
+    assert _read("VERSION").strip() == "0.292.0"
+    assert '__version__ = "0.292.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.283.0"' in _read(
+    assert '"version": "0.292.0"' in _read(
         "desktop", "package.json")

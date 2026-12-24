@@ -3794,20 +3794,71 @@ def render_stack_job(job_dir, stack, out_dir=None,
         raise RuntimeError(
             f"no {source_pass} frames in {job_dir} -- generate "
             "passes first, then render the colour stack")
+    # A work-area relight's frames are job frames offset..end
+    # (relight_settings.json frame_range), stored from slot 0.
+    # Grading that pass must speak job frames: the work area is
+    # validated against the JOB, colour names/animation/audio
+    # keep original numbers, and the grade passes advance to
+    # the same job frame. Counting relit slots from 0 made a
+    # frames-49-60 work area error ("only 12 frames") or slice
+    # the wrong frames with misaligned passes (v0.290.0).
+    source_offset = 0
+    if source_pass == "relit":
+        try:
+            with open(os.path.join(
+                    job_dir, "relight_settings.json")) as fh:
+                _rec = json.load(fh)
+            _fr = _rec.get("frame_range") \
+                if isinstance(_rec, dict) else None
+            _start = _fr.get("start") \
+                if isinstance(_fr, dict) else None
+            if isinstance(_start, int) and \
+                    not isinstance(_start, bool) and _start > 0:
+                source_offset = _start
+        except (OSError, ValueError):
+            pass  # legacy/manual relit: slots are job frames
+    job_count = (relight.pass_frame_count(job_dir, "source")
+                 or (count + source_offset if count else 0))
     # Work area (bundle 24): same contract as relight_job --
     # original indices in sequence names, animation/power
     # windows still keyed to the original frame index.
     range_start, range_end, warnings = \
-        relight.clean_frame_range(frame_range, count or None)
-    range_total = (min(range_end, count - 1) - range_start + 1
-                   if count and range_end is not None else
-                   count - range_start if count else None)
+        relight.clean_frame_range(frame_range, job_count or None)
+    if range_end is None and job_count:
+        range_end = job_count - 1
+    # Intersect with the frames the source pass actually has.
+    eff_start = max(range_start, source_offset)
+    eff_end = range_end
+    if count:
+        eff_end = min(
+            eff_end if eff_end is not None else source_offset + count - 1,
+            source_offset + count - 1)
+    if count and eff_start > eff_end:
+        raise ValueError(
+            f"work area frames {range_start + 1}-"
+            f"{(range_end + 1) if range_end is not None else 'end'} "
+            f"do not overlap the {source_pass} frames "
+            f"{source_offset + 1}-{source_offset + count} in "
+            f"{job_dir} -- move the work area onto the "
+            f"{source_pass} render, or re-render it over the "
+            "work area first")
+    if source_offset and (eff_start != range_start or
+                          (range_end is not None and
+                           eff_end != range_end)):
+        warnings.append(
+            f"{source_pass} render covers job frames "
+            f"{source_offset + 1}-{source_offset + count}; "
+            f"grading the overlap, frames {eff_start + 1}-"
+            f"{eff_end + 1}")
+    range_start, range_end = eff_start, eff_end
+    range_total = (range_end - range_start + 1
+                   if range_end is not None else None)
     if frame_range is not None:
         warnings.append(
             f"work area: rendering frames {range_start + 1}"
             + (f"-{range_end + 1}" if range_end is not None
                else "-end")
-            + (f" of {count}" if count else "")
+            + (f" of {job_count}" if job_count else "")
             + " (sequence names keep original frame numbers)")
     if mode == "video" and (count == 1 or range_total == 1):
         mode = "sequence"
@@ -3833,12 +3884,17 @@ def render_stack_job(job_dir, stack, out_dir=None,
     for name in _COLOR_PASSES:
         if relight.pass_frame_count(job_dir, name):
             holders[name] = relight._HoldLast(job_dir, name)
+    for holder in holders.values():
+        for _ in range(source_offset):
+            holder.frame()
     notes_all, done, last_src = [], 0, None
     last_index = None
     published_names = []
     try:
-        for i, src, src_path in relight.iter_pass_frames_indexed(
-                job_dir, source_pass):
+        for _slot, src, src_path in \
+                relight.iter_pass_frames_indexed(
+                    job_dir, source_pass):
+            i = source_offset + _slot  # job frame number
             if range_end is not None and i > range_end:
                 break
             if i < range_start:
@@ -3908,7 +3964,8 @@ def render_stack_job(job_dir, stack, out_dir=None,
         if not done:
             raise RuntimeError(
                 f"no readable {source_pass} frames in {job_dir}")
-        if count and frame_range is None and done != count:
+        if count and frame_range is None and \
+                done != min(count, range_total or count):
             warnings.append(
                 f"{source_pass} frame count mismatch: header/"
                 f"manifest said {count} frame(s) but {done} were "
@@ -3981,7 +4038,9 @@ def render_stack_job(job_dir, stack, out_dir=None,
               "image_format": image_format,
               "video_container": video_container,
               "video_codec": video_codec, "video_crf": video_crf,
-              "source_pass": source_pass, "layers": len(stack),
+              "source_pass": source_pass,
+              "source_offset": source_offset,
+              "layers": len(stack),
               "stack": stack, "notes": notes_all,
               "warnings": warnings,
               "color_dir": color_dir if mode == "sequence" else None,

@@ -3,6 +3,7 @@
    (inspired by the free component-library ideas John sent for OneTake:
    animated gradient borders, grain, glow — remapped to one system). */
 :root{
+  color-scheme:dark;
   --bg:#0b0b14; --panel:#14142b; --panel2:#1b1b38; --text:#f4f1ff;
   --muted:#a7a3c7; --accent:#ff2e63; --accent2:#08d9d6;
   --on-accent:#0b0b12; --on-accent2:#0b0b12;

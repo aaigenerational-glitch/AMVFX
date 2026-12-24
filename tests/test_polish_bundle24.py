@@ -1,4 +1,4 @@
-"""Overnight bundle 24 (v0.283.0): proxy preview quality,
+"""Overnight bundle 24 (v0.289.0): proxy preview quality,
 render work area, CC split two grades, Relight light gizmo.
 
 DOM behaviour verified in a jsdom harness during the build
@@ -276,8 +276,9 @@ def test_work_area_ui():
                   "belong to", "Whole job renders",
                   '"rel-wa-use", "rel-wa-in", "rel-wa-out"'):
         assert token in JS, token
-    # Direct + queued, both studios: 4 payload sites.
-    assert JS.count("frame_range: workAreaPayload(job)") == 4
+    # Direct + queued, both studios + timeline direct/queued
+    # (v0.290.0): 6 payload sites.
+    assert JS.count("frame_range: workAreaPayload(job)") == 6
     assert ".work-area" in CSS
 
 
@@ -311,8 +312,8 @@ def test_light_gizmo_ui():
 
 def test_bundle24_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.283.0"
-    assert __version__ == "0.283.0"
-    assert '"version": "0.283.0"' in _read(
+    assert _read("VERSION").strip() == "0.292.0"
+    assert __version__ == "0.292.0"
+    assert '"version": "0.292.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.283.0" in _read("CHANGELOG.md")
+    assert "## v0.292.0" in _read("CHANGELOG.md")
