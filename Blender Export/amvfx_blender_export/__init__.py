@@ -131,7 +131,7 @@ _persistent = bpy.app.handlers.persistent if bpy is not None \
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 292, 0),
+    "version": (0, 300, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -6032,6 +6032,7 @@ class AMVFX_PT_panel(Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.amvfx
+        layout.label(text="Generate", icon="RENDERLAYERS")
         layout.prop(props, "job_dir")
         layout.prop(props, "prefer_mp4")
         status_box = layout.box()
@@ -6044,9 +6045,8 @@ class AMVFX_PT_panel(Panel):
         for line in header:
             status_box.label(text=line)
         layout.operator("amvfx.build_everything", icon="PLAY")
-        layout.operator("amvfx.build_plate", icon="MATERIAL")
         plan_box = layout.box()
-        plan_box.label(text="Scene Planning", icon="CAMERA_DATA")
+        plan_box.label(text="Relight — Scene Planning Lights", icon="LIGHT")
         plan_box.prop(props, "preset")
         plan_box.operator("amvfx.apply_lighting_preset", icon="LIGHT")
         plan_box.prop(props, "master_dimmer", slider=True)
@@ -6068,6 +6068,9 @@ class AMVFX_PT_panel(Panel):
         plan_box.operator("amvfx.add_ground_plane", icon="MESH_PLANE")
         plan_box.prop(props, "ground_depth")
         plan_box.operator("amvfx.add_depth_layers", icon="RENDERLAYERS")
+        plan_box.operator("amvfx.build_depth_mesh_scene",
+                          icon="MESH_GRID")
+        plan_box.label(text="WIP - experimental, may not work yet")
         plan_box.prop(props, "depth_layers")
         plan_box.prop(props, "depth_spread")
         plan_box.operator("amvfx.add_key_light", icon="LIGHT_SUN")
@@ -6164,7 +6167,7 @@ class AMVFX_PT_panel(Panel):
         plan_box.prop(props, "subject_frames")
         plan_box.prop(props, "subject_start_frame")
         box = layout.box()
-        box.label(text="Z-Depth Displacement", icon="MOD_DISPLACE")
+        box.label(text="Color — Z-Depth Displacement", icon="MOD_DISPLACE")
         box.prop(props, "z_depth_enabled")
         col = box.column()
         col.enabled = props.z_depth_enabled
@@ -6174,7 +6177,7 @@ class AMVFX_PT_panel(Panel):
         layout.prop(props, "normal_strength")
         layout.operator("amvfx.add_exr_compositor", icon="NODE_COMPOSITING")
         tl_box = layout.box()
-        tl_box.label(text="Timeline Stacks (WIP)", icon="SEQUENCE")
+        tl_box.label(text="Timeline — Stacks (WIP)", icon="SEQUENCE")
         tl_box.label(text="WIP: not yet verified in real Blender.")
         tl_box.prop(props, "timeline_json_path")
         tl_box.prop(props, "library_entry")
@@ -6203,6 +6206,9 @@ class AMVFX_PT_panel(Panel):
             op = row.operator("amvfx.build_compositor_stack",
                               text="Comp")
             op.entry_path = entry["path"]
+        stage_box = layout.box()
+        stage_box.label(text="Stage", icon="MATERIAL")
+        stage_box.operator("amvfx.build_plate", icon="MATERIAL")
         layout.label(text="Tip: the same Z-Depth controls also live on")
         layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
 
@@ -6976,6 +6982,60 @@ def build_compositor_stack(context, entry_path=""):
     return scene, msg
 
 
+def depth_mesh_export_dir(job):
+    """Locate a depth-mesh export for a job (or the export dir
+    itself).  Returns (dir, error)."""
+    import os as _os
+    for cand in (job, _os.path.join(job, "depth_mesh_export")):
+        if _os.path.isfile(_os.path.join(cand, "depth_mesh.json")) \
+                and _os.path.isfile(_os.path.join(
+                    cand, "build_blender_scene.py")):
+            return cand, None
+    return None, ("no depth-mesh export found in " + str(job) +
+                  " — run python -m amvfx depth-mesh JOB first "
+                  "(WIP - experimental, may not work yet)")
+
+
+def build_depth_mesh_scene(context):
+    """WIP: run the generated build_blender_scene.py beside
+    depth_mesh.json (bg mesh + clean plate + character + camera
+    from plate FOV + Cycles rig lights).  Mock-tested only; real
+    Cycles verification is the user's Blender."""
+    import os as _os
+    job = bpy.path.abspath(context.scene.amvfx.job_dir)
+    export_dir, error = depth_mesh_export_dir(job)
+    if error:
+        raise ValueError(error)
+    script = _os.path.join(export_dir, "build_blender_scene.py")
+    with open(script, encoding="utf-8") as fh:
+        code = fh.read()
+    namespace = {"__file__": script, "__name__": "amvfx_depth_mesh_build"}
+    exec(compile(code, script, "exec"), namespace)
+    meta = namespace["build"]()
+    return (meta, "Depth-mesh Cycles scene built (WIP - experimental, "
+            "may not work yet): background mesh "
+            + str(meta["background_mesh"]["vertices"]) + " verts, "
+            "character " + str(meta["character_mesh"]["vertices"])
+            + " verts, lights "
+            + ", ".join(s["name"] for s in meta["lights"])
+            + "; render with Cycles and check the plate alignment")
+
+
+
+class AMVFX_OT_build_depth_mesh(Operator):
+    bl_idname = "amvfx.build_depth_mesh_scene"
+    bl_label = "Build Depth Mesh + Cycles Scene (WIP)"
+    bl_description = ("WIP - experimental, may not work yet: "
+                      "background depth mesh + clean plate + "
+                      "character extrude + camera + Cycles rig "
+                      "lights from the job's depth-mesh export")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        return _run_build_operator(self, build_depth_mesh_scene,
+                                   context)
+
+
 class AMVFX_OT_build_vse_stack(Operator):
     bl_idname = "amvfx.build_vse_stack"
     bl_label = "Build VSE Stack from Timeline (WIP)"
@@ -7057,7 +7117,8 @@ classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camer
            AMVFX_OT_animate_second_background_light,
            AMVFX_OT_practical_lamp, AMVFX_OT_animate_practical_lamp,
            AMVFX_OT_practical2_lamp, AMVFX_OT_animate_practical2_lamp,
-           AMVFX_OT_compositor, AMVFX_OT_build_vse_stack,
+           AMVFX_OT_compositor, AMVFX_OT_build_depth_mesh,
+           AMVFX_OT_build_vse_stack,
            AMVFX_OT_build_compositor_stack,
            AMVFX_OT_list_timeline_library,
            AMVFX_PT_panel)

@@ -2263,6 +2263,144 @@ function amvfxBuildZStackJson(json) {
         } catch (e) { app.endUndoGroup(); throw e; }
     } catch (e) { return amvfxErr(e, "Z-Stack comp failed"); }
 }
+/* Z-Stack v2 (Phase 6, WIP - experimental, may not work yet):
+ * clean plate (far 3D layer) + depth bands + character (near 3D
+ * layer, source matted by alpha) + camera + rig lights.
+ * HONEST LIMIT: After Effects cannot displace a plate into a
+ * true mesh; this is layered 3D parallax, not mesh geometry.
+ * The real mesh/Cycles route is the Blender build.  Needs the
+ * depth-mesh export (python -m amvfx depth-mesh JOB) and,
+ * for bands, the zstack export; missing pieces are named. */
+function amvfxBuildZStackV2Json(json) {
+    try {
+        var arg = amvfxParse(json);
+        var meta = amvfxReadJsonFile(
+            arg.jobDir + "/depth_mesh_export", "depth_mesh.json");
+        if (!meta || meta.kind !== "amvfx-depth-mesh")
+            return "ERROR:No depth-mesh export in " + arg.jobDir +
+                "/depth_mesh_export -- run the panel's Z-Stack v2 " +
+                "export (or python -m amvfx depth-mesh) first. " +
+                "Nothing created.";
+        var bands = amvfxReadJsonFile(arg.jobDir + "/zstack",
+                                      "zstack.json");
+        var notes = [];
+        if (!bands || bands.kind !== "amvfx-zstack")
+            notes.push("no zstack bands (clean plate + character " +
+                       "only; run Z-Stack export for bands)");
+        app.beginUndoGroup("AMVFX: Z-Stack v2 comp (WIP)");
+        try {
+            var w = meta.width, h = meta.height;
+            var fps = meta.fps > 0 ? meta.fps : 24;
+            var dur = Math.max(meta.frames || 1, 1) / fps;
+            var comp = app.project.items.addComp(
+                amvfxCompNameFromJob(arg.jobDir) + "_ZStackV2_WIP",
+                w, h, 1, dur, fps);
+            function addLayer(item, name, z) {
+                var layer = comp.layers.add(item);
+                layer.threeDLayer = true;
+                layer.property("Position").setValue(
+                    [w / 2, h / 2, z]);
+                layer.name = name;
+                return layer;
+            }
+            /* Clean plate sequence when exported, else hero still. */
+            var plateDir = new Folder(
+                arg.jobDir + "/clean_plate_export/clean_plate");
+            var plateFiles = plateDir.exists
+                ? amvfxSortedPngs(plateDir) : [];
+            var plateItem;
+            if (plateFiles.length) {
+                plateItem = amvfxImportFile(
+                    plateFiles[0], plateFiles.length > 1,
+                    "AMVFX_CleanPlate", null);
+            } else {
+                plateItem = amvfxImportFile(
+                    new File(arg.jobDir +
+                             "/depth_mesh_export/clean_plate.png"),
+                    false, "AMVFX_CleanPlateHero", null);
+                notes.push("clean plate is the hero still " +
+                           "(export clean plate for a sequence)");
+            }
+            addLayer(plateItem, "CleanPlate_BG (far)", 600);
+            var bandCount = 0;
+            if (bands && bands.bands) {
+                for (var i = bands.bands.length - 1; i >= 0; i--) {
+                    var dir = new Folder(arg.jobDir + "/zstack/" +
+                                         bands.bands[i].folder);
+                    var files = dir.exists
+                        ? amvfxSortedPngs(dir) : [];
+                    if (!files.length) continue;
+                    var item = amvfxImportFile(
+                        files[0], files.length > 1,
+                        "AMVFX_ZStackV2_" + bands.bands[i].folder,
+                        null);
+                    addLayer(item, "Band_" + bands.bands[i].folder,
+                             bands.bands[i].ae_z || 0);
+                    bandCount++;
+                }
+            }
+            /* Character: source sequence matted by alpha sequence. */
+            var srcDir = new Folder(arg.jobDir + "/source");
+            var alpDir = new Folder(arg.jobDir + "/alpha");
+            var srcFiles = srcDir.exists
+                ? amvfxSortedPngs(srcDir) : [];
+            var alpFiles = alpDir.exists
+                ? amvfxSortedPngs(alpDir) : [];
+            if (srcFiles.length && alpFiles.length) {
+                var alphaItem = amvfxImportFile(
+                    alpFiles[0], alpFiles.length > 1,
+                    "AMVFX_AlphaMatte", null);
+                var matte = addLayer(alphaItem, "AlphaMatte", -60);
+                matte.enabled = false;
+                var srcItem = amvfxImportFile(
+                    srcFiles[0], srcFiles.length > 1,
+                    "AMVFX_CharacterSource", null);
+                var character = addLayer(
+                    srcItem, "Character (near)", -60);
+                try {
+                    character.trackMatteType =
+                        TrackMatteType.LUMA;
+                } catch (eMatte) {
+                    notes.push("alpha track matte not set (" +
+                               eMatte.toString() + ")");
+                }
+            } else {
+                notes.push("no source/alpha sequences for the " +
+                           "character layer");
+            }
+            var cam = comp.layers.addCamera("AMVFX Camera",
+                                            [w / 2, h / 2]);
+            cam.property("Position").setValue(
+                [w / 2, h / 2, -Math.max(w, h) * 1.2]);
+            var lightNames = [];
+            var lights = meta.lights || [];
+            for (var li = 0; li < lights.length; li++) {
+                var spec = lights[li];
+                var az = (spec.azimuth || 0) * Math.PI / 180;
+                var el = (spec.elevation || 0) * Math.PI / 180;
+                var lx = w / 2 + Math.sin(az) * Math.cos(el) *
+                    w * 0.6;
+                var ly = h / 2 - Math.sin(el) * h * 0.6;
+                var lz = -Math.cos(az) * Math.cos(el) * 400;
+                var light = comp.layers.addLight(
+                    "AMVFX " + spec.name, [lx, ly]);
+                light.property("Position").setValue([lx, ly, lz]);
+                lightNames.push(spec.name);
+            }
+            comp.openInViewer();
+            app.endUndoGroup();
+            return "OK:Z-Stack v2 comp " + comp.name +
+                " built (WIP - experimental, may not work yet): " +
+                "clean plate + " + bandCount + " depth band(s) + " +
+                "character + camera + lights [" +
+                lightNames.join(", ") + "]. AE limit: layered 3D " +
+                "parallax, not a true mesh (Blender build is the " +
+                "mesh/Cycles route)" +
+                (notes.length ? ". Notes: " + notes.join("; ")
+                              : "");
+        } catch (e) { app.endUndoGroup(); throw e; }
+    } catch (e) { return amvfxErr(e, "Z-Stack v2 comp failed"); }
+}
 function amvfxSplitScenesJson(json) {
     try {
         var arg = amvfxParse(json);

@@ -579,6 +579,72 @@ CATALOG = [
               "user clip against BiRefNet 1024/HR-matting. "
               "Official LTX model page + HF listing verified "
               "2026-12-23."},
+    {"id": "iid-mike0021-pbr-lora",
+     "pass": "basecolor+roughness+metallic",
+     "name": "Mike0021 PBR LoRA for Qwen-Image-Edit-2511",
+     "repo": "Mike0021/qwen-image-edit-2511-pbr-lora",
+     "profile": "gpu", "license": "Apache-2.0", "wired": False,
+     "media": "image",
+     "notes": "Instruction LoRA on the Apache-2.0 "
+              "Qwen-Image-Edit-2511 base: one prompt each for "
+              "albedo, roughness and metallic at 768px, best "
+              "with the Apache-2.0 Lightning 4-step LoRA. "
+              "Licence held as an unverified lead Dec 22-23 "
+              "while the official card fetch was rate-limited; "
+              "verified Apache-2.0 on the official card "
+              "2026-12-24. Unlike PRISM-Flux it publishes a "
+              "benchmark: 42 HDRI-lit views of 14 Khronos glTF "
+              "assets with exact ground truth, v2 albedo "
+              "si-RMSE 0.108 / roughness MAE 0.218 / metallic "
+              "MAE 0.255 vs the wired Marigold IID Appearance "
+              "0.133 / 0.192 / 0.444 - metallic far better, "
+              "roughness worse, author-run on object views, "
+              "not AMV/anime footage. Trained on 16,860 "
+              "synthetic Blender views (MatSynth CC0/CC-BY + "
+              "Poly Haven CC0 HDRIs); three passes per frame, "
+              "no normal/depth/AO/alpha head, no temporal "
+              "consistency. Unwired until benchmarked on a "
+              "user clip against Marigold IID. Official HF "
+              "card verified 2026-12-24."},
+    {"id": "alpha-omnisam-fusion-head", "pass": "alpha",
+     "name": "OmniSAM Alpha Fusion Head (needs BEN3 + SAM 3.1)",
+     "repo": "StudioYebisu-ship-it/OmniSAM", "profile": "gpu",
+     "license": "Apache-2.0 head; SAM License + DINOv3 License "
+                "upstream (restricted)",
+     "wired": False, "media": "video+image",
+     "notes": "4.6M-parameter matting head (Dec 2026) that "
+              "refines a coarse mask into alpha + straight "
+              "foreground RGB from BEN3 decoder features, with "
+              "a ConvGRU temporal state for video. The head "
+              "weights alone are Apache-2.0, but it is not "
+              "standalone: it needs BEN3 features (MIT code, "
+              "DINOv3-licence encoder) and a coarse mask, and "
+              "the full OmniSAM pipeline adds SAM 3.1 (SAM "
+              "License, gated) and Molmo3, with GPL-3.0 "
+              "pipeline code - listed so that licence stack "
+              "is seen before anyone treats the Apache head "
+              "as a permissive alpha backend. No published "
+              "benchmark against BiRefNet/BEN3 alone found. "
+              "Unwired. Official HF card verified "
+              "2026-12-24."},
+    {"id": "alpha-pp-mattingv2-human-onnx", "pass": "alpha",
+     "name": "PP-MattingV2 human matting (ONNX, lite)",
+     "repo": "t04glovern/ppmattingv2-human-onnx",
+     "profile": "lite", "license": "Apache-2.0", "wired": False,
+     "media": "video+image",
+     "notes": "Community ONNX export (Dec 2026, opset 11, "
+              "dynamic HxW) of PaddleSeg's unchanged "
+              "PP-MattingV2 STDC1 human-matting weights: soft "
+              "person alpha on CPU at 288px short side for "
+              "video, 512 for stills - a possible lite-profile "
+              "soft-alpha option where the wired BiRefNet 512 "
+              "is a hard-ish general cutout. Human-only: no "
+              "objects, animals or anime characters proven, "
+              "and no benchmark vs BiRefNet-matting "
+              "published. Exporter documents source zip "
+              "sha256 and CPU checks at three sizes. Unwired "
+              "until benchmarked on a user clip. Official HF "
+              "card verified 2026-12-24."},
 ]
 
 PROFILE_MODELS = {

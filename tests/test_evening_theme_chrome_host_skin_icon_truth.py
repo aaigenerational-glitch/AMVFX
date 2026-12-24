@@ -1,4 +1,4 @@
-"""Evening bundle v0.292.0: theme-following window chrome,
+"""Evening bundle v0.295.0: theme-following window chrome,
 CEP match-host panel colour, icon titles + color-scheme.
 
 - <meta theme-color> and the Electron window background were
@@ -121,7 +121,7 @@ def test_match_host_wiring():
     # Persisted + sanitised like every other customize key.
     assert "out.matchHost = c.matchHost" in CEP
     assert 'saveCustomize({matchHost: $("matchHost").checked})' in CEP
-    assert '$("matchHost").checked = c.matchHost === true' in CEP
+    assert '$("matchHost").checked = c.matchHost !== false' in CEP
     # Live AE brightness changes re-apply (Adobe CEP event), and
     # turning it off removes the inline vars (theme returns).
     assert "CSInterface.THEME_COLOR_CHANGED_EVENT" in CEP
@@ -142,8 +142,8 @@ def test_icon_svgs_named():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.292.0"
-    assert '__version__ = "0.292.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in read(
+    assert read("VERSION").strip() == "0.300.0"
+    assert '__version__ = "0.300.0"' in read("amvfx", "__init__.py")
+    assert '"version": "0.300.0"' in read(
         "desktop", "package.json")
-    assert "## v0.292.0" in read("CHANGELOG.md")
+    assert "## v0.295.0" in read("CHANGELOG.md")

@@ -36,10 +36,14 @@ CSS = _read("desktop", "renderer", "styles.css")
 
 
 def test_color_correction_tab_between_stage_and_presets():
-    assert '<button data-section="color">' in HTML
+    # v0.295.0 IA: Relight -> Color Correction -> Timeline ->
+    # Stage (Work), then Looks & Presets (Library).
+    assert 'data-section="color"' in HTML
     assert "Color Correction</button>" in HTML
-    assert HTML.index('data-section="stage"') < \
+    assert HTML.index('data-section="relight"') < \
         HTML.index('data-section="color"') < \
+        HTML.index('data-section="timeline"') < \
+        HTML.index('data-section="stage"') < \
         HTML.index('data-section="presets"')
     assert '<section id="section-color" class="section cc-section" aria-label="Color Correction">' \
         in HTML
@@ -57,7 +61,8 @@ def test_old_effects_panels_replaced_by_link_cards():
     # looks shelf points at the CC looks browser). Home gained
     # three more in v0.264.0 (hero action, first-run step,
     # feature card) -- still no old panel anywhere.
-    assert HTML.count('data-goto="color"') == 7
+    # v0.295.0 Timeline sources rail adds an eighth doorway.
+    assert HTML.count('data-goto="color"') == 8
     assert HTML.count("Open Color Correction") == 4
     for ctx in ("generate", "relight", "stage", "presets"):
         assert f'data-cc-from="{ctx}"' in HTML

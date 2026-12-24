@@ -38,6 +38,50 @@ def zstack_main(argv):
     return 0
 
 
+def depth_mesh_main(argv):
+    """python -m amvfx depth-mesh JOB_DIR [--step 4] [--fov 50]
+    [--character-mode extrude|plane] [-o DIR] — WIP background
+    depth mesh + character extrude + Blender Cycles build script
+    + AE Z-Stack v2 plan."""
+    import argparse as _ap
+    import json as _json
+    from . import depth_mesh
+    ap = _ap.ArgumentParser(
+        prog="amvfx depth-mesh",
+        description="WIP - experimental, may not work yet: "
+                    "clean-plate background depth -> OBJ/PLY grid "
+                    "mesh with UVs, character silhouette extrude, "
+                    "generated Blender Cycles build script, AE "
+                    "Z-Stack v2 layered plan (AE has no true mesh).")
+    ap.add_argument("job_dir")
+    ap.add_argument("-o", "--out", default="")
+    ap.add_argument("--hero-frame", type=int, default=0)
+    ap.add_argument("--step", type=int, default=4,
+                    help="grid decimation step in pixels (1..64)")
+    ap.add_argument("--near", type=float, default=2.0)
+    ap.add_argument("--far", type=float, default=12.0)
+    ap.add_argument("--fov", type=float, default=50.0)
+    ap.add_argument("--character-mode",
+                    choices=["extrude", "plane"], default="extrude")
+    ap.add_argument("--thickness", type=float, default=0.35)
+    ap.add_argument("--bulge", type=float, default=0.25)
+    ap.add_argument("--samples", type=int, default=128)
+    args = ap.parse_args(argv)
+    try:
+        manifest = depth_mesh.export_depth_mesh(
+            args.job_dir, out_dir=args.out or None,
+            hero_frame=args.hero_frame, step=args.step,
+            near=args.near, far=args.far, fov_deg=args.fov,
+            character_mode=args.character_mode,
+            thickness=args.thickness, bulge=args.bulge,
+            samples=args.samples)
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(_json.dumps(manifest))
+    return 0
+
+
 def plate_main(argv):
     """python -m amvfx plate JOB_DIR [-o DIR] [--premultiplied]
     [--no-decontaminate] — staging-ready character plate."""
@@ -58,6 +102,53 @@ def plate_main(argv):
             args.job_dir, out_dir=args.out or None,
             decontaminate_edges=not args.no_decontaminate,
             premultiplied=args.premultiplied)
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(_json.dumps(manifest))
+    return 0
+
+
+def clean_plate_main(argv):
+    """python -m amvfx clean-plate JOB_DIR [--mode hero|per-frame]
+    [--hero-frame N] [--dilate PX] [--bg-light AMOUNT] [-o DIR]
+    — Poisson clean plate + background depth for wide shots."""
+    import argparse as _ap
+    import json as _json
+    from . import clean_plate
+    ap = _ap.ArgumentParser(
+        prog="amvfx clean-plate",
+        description="Remove the character (alpha hole) and fill "
+                    "the background by Poisson inpainting; also "
+                    "exports background depth for wide-shot "
+                    "relight/staging. Filled background, not "
+                    "recovered detail.")
+    ap.add_argument("job_dir")
+    ap.add_argument("-o", "--out", default="")
+    ap.add_argument("--mode", choices=["hero", "per-frame"],
+                    default="hero")
+    ap.add_argument("--hero-frame", type=int, default=0)
+    ap.add_argument("--alpha-threshold", type=float, default=0.05)
+    ap.add_argument("--dilate", type=int, default=2)
+    ap.add_argument("--no-feather", action="store_true")
+    ap.add_argument("--iterations", type=int, default=2000)
+    ap.add_argument("--bg-light", type=float, default=0.0,
+                    help="also export background-lit plate, "
+                         "amount 0..2 (needs depth pass)")
+    ap.add_argument("--bg-azimuth", type=float, default=315.0)
+    ap.add_argument("--bg-elevation", type=float, default=45.0)
+    ap.add_argument("--bg-color", default="#ffd9a8")
+    args = ap.parse_args(argv)
+    try:
+        manifest = clean_plate.export_clean_plate(
+            args.job_dir, out_dir=args.out or None, mode=args.mode,
+            hero_frame=args.hero_frame,
+            alpha_threshold=args.alpha_threshold,
+            dilate_px=args.dilate, feather=not args.no_feather,
+            iterations=args.iterations,
+            bg_light_amount=args.bg_light,
+            bg_azimuth=args.bg_azimuth,
+            bg_elevation=args.bg_elevation, bg_color=args.bg_color)
     except (ValueError, RuntimeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1554,6 +1645,10 @@ def main(argv=None):
         return pass_tool_main(argv[1:])
     if argv and argv[0] == "plate":
         return plate_main(argv[1:])
+    if argv and argv[0] == "clean-plate":
+        return clean_plate_main(argv[1:])
+    if argv and argv[0] == "depth-mesh":
+        return depth_mesh_main(argv[1:])
     if argv and argv[0] == "zstack":
         return zstack_main(argv[1:])
     if argv and argv[0] == "stage":

@@ -143,7 +143,7 @@ def test_ffmpeg_sync_route_still_409_when_busy():
 
 def test_version_pins():
     version = open(os.path.join(ROOT, "VERSION")).read().strip()
-    assert version == "0.292.0"
+    assert version == "0.300.0"
     for rel in ("amvfx/__init__.py", "desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "Blender Export/amvfx_blender_export/"
@@ -152,7 +152,7 @@ def test_version_pins():
         assert version in open(os.path.join(ROOT, rel)).read(), rel
     blender = open(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/__init__.py")).read()
-    assert '"version": (0, 292, 0)' in blender
+    assert '"version": (0, 300, 0)' in blender
 
 
 if __name__ == "__main__":

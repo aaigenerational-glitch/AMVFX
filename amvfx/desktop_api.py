@@ -2808,6 +2808,13 @@ def _handle(method, path, body=None):
                 arr, _, _ = _job_pass_frame(body["job_dir"], name,
                                             clamped)
                 if arr is not None:
+                    if name == "depth":
+                        # Internal 1=near, like every other
+                        # consumer: near-black exports flipped
+                        # fog/DOF in CC preview AND render.
+                        from . import relight as _relight
+                        arr = _relight.internal_depth_frame(
+                            body["job_dir"], arr)
                     passes[name] = arr[:, :, 0] \
                         if name not in ("normal", "basecolor") else arr
             frame_index = clamped
@@ -2950,6 +2957,49 @@ def _handle(method, path, body=None):
             body["job_dir"], out_dir=body.get("out") or None,
             decontaminate_edges=body.get("decontaminate", True),
             premultiplied=body.get("premultiplied", False))
+    if method == "POST" and path == "/api/clean-plate":
+        from . import clean_plate
+        if not isinstance(body.get("job_dir"), str) or \
+                not body["job_dir"].strip():
+            return 400, {"error": "job_dir must be the generated "
+                                  "job folder path (text)"}
+        if "feather" in body and not isinstance(body["feather"],
+                                                bool):
+            return 400, {"error": "feather must be true or false, "
+                                  f"got {body['feather']!r}"}
+        _refuse_job_folder_busy("export a clean plate",
+                                folders=[body["job_dir"]])
+        return 200, clean_plate.export_clean_plate(
+            body["job_dir"], out_dir=body.get("out") or None,
+            mode=body.get("mode") or "hero",
+            hero_frame=body.get("hero_frame", 0),
+            alpha_threshold=body.get("alpha_threshold", 0.05),
+            dilate_px=body.get("dilate_px", 2),
+            feather=body.get("feather", True),
+            iterations=body.get("iterations", 2000),
+            bg_light_amount=body.get("bg_light_amount", 0.0),
+            bg_azimuth=body.get("bg_azimuth", 315.0),
+            bg_elevation=body.get("bg_elevation", 45.0),
+            bg_color=body.get("bg_color") or "#ffd9a8")
+    if method == "POST" and path == "/api/depth-mesh":
+        from . import depth_mesh
+        if not isinstance(body.get("job_dir"), str) or \
+                not body["job_dir"].strip():
+            return 400, {"error": "job_dir must be the generated "
+                                  "job folder path (text)"}
+        _refuse_job_folder_busy("export a depth mesh",
+                                folders=[body["job_dir"]])
+        return 200, depth_mesh.export_depth_mesh(
+            body["job_dir"], out_dir=body.get("out") or None,
+            hero_frame=body.get("hero_frame", 0),
+            step=body.get("step", 4), near=body.get("near", 2.0),
+            far=body.get("far", 12.0),
+            fov_deg=body.get("fov_deg", 50.0),
+            character_mode=body.get("character_mode") or "extrude",
+            thickness=body.get("thickness", 0.35),
+            bulge=body.get("bulge", 0.25),
+            lights=body.get("lights"),
+            samples=body.get("samples", 128))
     if method == "GET" and path == "/api/job-frames":
         return 200, job_frames(body.get("job_dir", ""),
                                body.get("pass", "source"))

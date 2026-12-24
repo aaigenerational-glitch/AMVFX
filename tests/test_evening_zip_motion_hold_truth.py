@@ -129,10 +129,10 @@ def test_ae_hold_key_governs_only_its_own_segment():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.292.0"
-    assert '__version__ = "0.292.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in read("desktop", "package.json")
-    assert 'ExtensionBundleVersion="0.292.0"' in read(
+    assert read("VERSION").strip() == "0.300.0"
+    assert '__version__ = "0.300.0"' in read("amvfx", "__init__.py")
+    assert '"version": "0.300.0"' in read("desktop", "package.json")
+    assert 'ExtensionBundleVersion="0.300.0"' in read(
         "AE", "cep-extension", "CSXS", "manifest.xml")
-    assert '__version__ = "0.292.0"' in read(
+    assert '__version__ = "0.300.0"' in read(
         "DaVinci", "AMVFX_Resolve.py")

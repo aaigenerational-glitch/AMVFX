@@ -64,7 +64,7 @@ def test_redo_summary_complete_and_version_true():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.292.0"
-    assert '__version__ = "0.292.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in _read("desktop", "package.json")
-    assert "## v0.292.0" in _read("CHANGELOG.md")
+    assert _read("VERSION").strip() == "0.300.0"
+    assert '__version__ = "0.300.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.300.0"' in _read("desktop", "package.json")
+    assert "## v0.295.0" in _read("CHANGELOG.md")

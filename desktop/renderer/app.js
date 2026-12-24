@@ -430,6 +430,8 @@ function pauseOffscreenPlayers(activeSection, reason) {
   if (!sectionPlayers) return;
   for (const [section, player] of Object.entries(sectionPlayers)) {
     if (section === activeSection || !player.playing) continue;
+    if (activeSection && sectionPlayers[activeSection] === player)
+      continue;
     player.pause();
     const status = $(player.pre + "-status");
     if (status) status.textContent =
@@ -438,8 +440,11 @@ function pauseOffscreenPlayers(activeSection, reason) {
   }
 }
 function goto(section) {
+  const navSection = (section === "latest" ||
+    section === "archive") ? "updates" : section;
+  document.body.dataset.section = section;
   document.querySelectorAll("#nav-items button").forEach((b) => {
-    const on = b.dataset.section === section;
+    const on = b.dataset.section === navSection;
     b.classList.toggle("active", on);
     if (on) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
@@ -472,6 +477,10 @@ function goto(section) {
   if (section === "color" &&
       typeof refreshCcJobInfo === "function")
     refreshCcJobInfo();
+  if (section === "timeline" &&
+      typeof enterTimelineWorkspace === "function")
+    enterTimelineWorkspace();
+  if (typeof syncJobContext === "function") syncJobContext();
   if (typeof noteSection === "function") noteSection(section);
 }
 document.querySelectorAll("#nav-items button").forEach((b) =>
@@ -4806,6 +4815,86 @@ $("rel-plate-btn").addEventListener("click", async () => {
         `(passes: ${r.passes.join(", ")}) — load it in Stage & Looks.`;
   } finally { btn.disabled = false; }
 });
+$("rel-clean-plate-btn").addEventListener("click", async () => {
+  const job = $("rel-job").value.trim();
+  if (!job) { $("rel-status").textContent =
+    "Error: pick a generated job folder first — the clean plate " +
+    "is built from its source + alpha (+ depth) passes."; return; }
+  const btn = $("rel-clean-plate-btn");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $("rel-status").textContent =
+    `Solving clean plate from ${job}…`;
+  try {
+    const r = await api("POST", "/api/clean-plate", {
+      job_dir: job,
+      mode: $("rel-clean-mode").value,
+      hero_frame: Number($("rel-clean-hero").value) || 0,
+      dilate_px: Number($("rel-clean-dilate").value) || 0,
+      bg_light_amount: Number($("rel-clean-bglight").value) || 0,
+      // Background light follows the rig key direction.
+      bg_azimuth: Number($("rel-az").value),
+      bg_elevation: Number($("rel-el").value),
+    }).catch((e) => ({ error: e.message }));
+    if (r.error) {
+      $("rel-status").textContent = "Error: " + r.error;
+      return;
+    }
+    $("rel-status").textContent =
+      `Clean plate: ${r.frames} frame(s) in ${r.out_dir} ` +
+      `(${r.mode} mode, hole ${(r.hole_fraction * 100).toFixed(0)}%` +
+      `${r.bg_depth ? ", background depth exported" : ""}` +
+      `${r.bg_light ? ", background-lit plate exported" : ""}) — ` +
+      `use it in Stage → Use clean plate.` +
+      ((r.warnings || []).length
+        ? ` ⚠ ${r.warnings.join("; ")}` : "");
+    if (r.before_frame && r.first_frame) {
+      const before = $("rel-clean-before"), after = $("rel-clean-after");
+      before.src = (await fileUrl(r.before_frame)) + "&t=" + Date.now();
+      after.src = (await fileUrl(r.first_frame)) + "&t=" + Date.now();
+      before.hidden = false; after.hidden = false;
+    }
+  } finally { btn.disabled = false; }
+});
+
+async function exportDepthMesh(statusId) {
+  const job = $("rel-job").value.trim();
+  const status = $(statusId);
+  if (!job) {
+    status.textContent =
+      "Error: pick a generated job folder first — the mesh is " +
+      "built from its source + alpha + depth passes.";
+    return;
+  }
+  status.textContent =
+    "Building background mesh + character extrude (WIP)…";
+  const r = await api("POST", "/api/depth-mesh", {
+    job_dir: job,
+    step: Number($("rel-mesh-step").value) || 4,
+    fov_deg: Number($("rel-mesh-fov").value) || 50,
+    character_mode: $("rel-mesh-char").value,
+    lights: [
+      { name: "key", azimuth: Number($("rel-az").value),
+        elevation: Number($("rel-el").value),
+        color: $("rel-color").value,
+        intensity: Number($("rel-int").value) },
+      { name: "fill", azimuth: (Number($("rel-az").value) + 90) % 360,
+        elevation: 15, color: "#bcd2ff", intensity: 0.5 },
+      { name: "rim", azimuth: (Number($("rel-az").value) + 180) % 360,
+        elevation: 40, color: "#ffffff", intensity: 1.0 },
+    ],
+  }).catch((e) => ({ error: e.message }));
+  status.textContent = r.error ? "Error: " + r.error
+    : `Depth mesh (WIP - experimental, may not work yet): ` +
+      `background ${r.background_mesh.vertices} verts / ` +
+      `${r.background_mesh.faces} faces, character ` +
+      `${r.character_mesh.vertices} verts in ${r.out_dir} — ` +
+      `run build_blender_scene.py in Blender for Cycles, or ` +
+      `AE panel Z-Stack v2 for layered 3D. ` +
+      ((r.warnings || []).join(" "));
+}
+$("rel-depth-mesh-btn").addEventListener("click",
+  () => exportDepthMesh("rel-status"));
 // Save preset used to run a full relight render: it demanded a job
 // folder and a valid CRF, overwrote the job's relit output, and if
 // the render failed the preset was never saved.  Save the slider
@@ -6277,6 +6366,27 @@ function noteLiveRelightError(job, message) {
       "Live relight preview unavailable: " + message +
       " — fix that, or render the full clip to see the same error.";
 }
+let relHoldBefore = false;
+function setRelHoldBefore(on) {
+  relHoldBefore = !!on;
+  const overlay = $("rel-overlay");
+  const btn = $("rel-hold-before");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(relHoldBefore));
+    btn.textContent = relHoldBefore
+      ? "Before (held)" : "Hold: before";
+  }
+  if (!overlay) return;
+  if (relHoldBefore && !overlay.getAttribute("src")) {
+    $("rel-status").textContent = "No relit preview yet — " +
+      "pick a job and let Live paint a frame, then hold " +
+      "to compare against the source.";
+    return;
+  }
+  // Source frame/video sits under the relit overlay: hiding
+  // the overlay IS the before view, no re-render needed.
+  overlay.hidden = relHoldBefore;
+}
 async function liveRelight() {
   if (!$("rel-live").checked || !$("rel-job").value) return;
   if (relightBusy) { relightQueued = true; return; }
@@ -6307,7 +6417,7 @@ async function liveRelight() {
         drawRelightScopes(relPlayer.overlay);
       if ($("rel-job").value === wantedJob &&
           relPlayer.frame === wantedFrame)
-        relPlayer.overlay.hidden = false;
+        relPlayer.overlay.hidden = relHoldBefore;
     } else if (r.path && !stillCurrent) {
       relightQueued = true; // render the frame actually on screen
     }
@@ -6327,7 +6437,8 @@ const relPlayer = new Player("rel", () => {
   }
   liveRelight();
 });
-sectionPlayers = { generate: genPlayer, relight: relPlayer };
+sectionPlayers = { generate: genPlayer, relight: relPlayer,
+  timeline: relPlayer };
 // Page Visibility (MDN): a hidden/minimised window is not being
 // watched, so preview playback pauses there too — the hero video
 // already did, but the players kept rendering live-relight frames
@@ -6702,6 +6813,9 @@ function selectRelightStage(stage) {
       b.setAttribute("aria-selected", String(on));
       b.tabIndex = on ? 0 : -1;
     });
+  document.querySelectorAll("#rel-tools-grid .rel-tool-cell")
+    .forEach((b) => b.setAttribute("aria-pressed",
+      String(b.dataset.toolStage === stage)));
   applyToolSearch();
 }
 let relToolSearchActive = false;
@@ -6811,6 +6925,75 @@ function applyPassBadges() {
   }
 }
 
+// ---- Shared MBL preset browser (Phase 2, v0.296.0) --------------
+// One browser grammar for Relight presets and CC looks: category
+// chips row + thumbnail/chip cards, click applies instantly.
+// Callers keep their own data/apply semantics (relight preset vs
+// CC look append/replace); the anatomy is shared, not duplicated.
+function mblBrowserChips(host, cats, active, onPick, opts) {
+  const o = opts || {};
+  host.innerHTML = "";
+  for (const cat of cats) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = (o.chipClass || "cc-chip") +
+      (cat === active ? " on" : "");
+    chip.textContent = cat;
+    if (o.dataAttr) chip.dataset[o.dataAttr] = cat;
+    chip.dataset.focusKey = (o.focusPrefix || "cat:") + cat;
+    chip.setAttribute("aria-pressed", String(cat === active));
+    chip.addEventListener("click", () => onPick(cat));
+    host.appendChild(chip);
+  }
+}
+function mblBrowserCard(opts) {
+  const main = document.createElement("button");
+  main.type = "button";
+  main.className = opts.mainClass || "cc-look-main";
+  if (opts.active) main.classList.add("active-preset");
+  if (opts.focusKey) main.dataset.focusKey = opts.focusKey;
+  if (opts.dataset)
+    for (const [k, v] of Object.entries(opts.dataset))
+      main.dataset[k] = v;
+  if (opts.ariaLabel)
+    main.setAttribute("aria-label", opts.ariaLabel);
+  if (opts.titleAttr) main.title = opts.titleAttr;
+  let head = "";
+  if (opts.thumb)
+    head = `<img alt="" loading="lazy" decoding="async" ` +
+      `src="${esc(opts.thumb)}">`;
+  else if (opts.noThumbText)
+    head = `<span class="cc-look-noimg">` +
+      `${esc(opts.noThumbText)}</span>`;
+  else if (opts.chipsHtml) head = opts.chipsHtml;
+  main.innerHTML = head +
+    `<span class="${opts.nameClass || "cc-look-name"}">` +
+    `${esc(opts.title)}</span>` +
+    `<span class="${opts.subClass || "cc-look-sub"}">` +
+    `${esc(opts.sub)}</span>` +
+    (opts.desc
+      ? `<span class="look-desc">${esc(opts.desc)}</span>` : "");
+  main.addEventListener("click", opts.onClick);
+  if (!opts.onAppend) return main;
+  const el = document.createElement("div");
+  el.className = opts.wrapperClass || "cc-look-card";
+  el.setAttribute("role", "listitem");
+  el.appendChild(main);
+  const plus = document.createElement("button");
+  plus.type = "button";
+  plus.className = "cc-look-append";
+  plus.textContent = "+ Append";
+  if (opts.appendFocusKey)
+    plus.dataset.focusKey = opts.appendFocusKey;
+  plus.setAttribute("aria-label",
+    `Append ${opts.title} to the current chain`);
+  plus.title = "Append to the current chain instead of " +
+    "replacing it";
+  plus.addEventListener("click", opts.onAppend);
+  el.appendChild(plus);
+  return el;
+}
+
 // ---- Looks column -------------------------------------------------
 // Preset cards carry the engine's category + description
 // (/api/status, bundle 10); category chips + search filter both
@@ -6849,24 +7032,12 @@ function renderLookCategoryChips() {
     .map((e) => e.category))];
   if (!cats.includes(relLookCategory)) relLookCategory = "All";
   const focusKey = captureFocusKey(host);
-  host.innerHTML = "";
-  for (const cat of cats) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "look-cat-chip" +
-      (cat === relLookCategory ? " on" : "");
-    chip.textContent = cat;
-    chip.dataset.lookCategory = cat;
-    chip.dataset.focusKey = "look-cat:" + cat;
-    chip.setAttribute("aria-pressed",
-      String(cat === relLookCategory));
-    chip.addEventListener("click", () => {
-      relLookCategory = cat;
-      renderLookCategoryChips();
-      applyLookFilter();
-    });
-    host.appendChild(chip);
-  }
+  mblBrowserChips(host, cats, relLookCategory, (cat) => {
+    relLookCategory = cat;
+    renderLookCategoryChips();
+    applyLookFilter();
+  }, { chipClass: "look-cat-chip", dataAttr: "lookCategory",
+       focusPrefix: "look-cat:" });
   restoreFocusKey(host, focusKey);
 }
 function applyLookFilter() {
@@ -6953,37 +7124,22 @@ function renderLookCards(force) {
     return;
   }
   for (const entry of entries) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "look-card";
-    card.dataset.presetId = entry.id;
-    card.dataset.focusKey = "look:" + entry.id;
-    if (entry.id === relightActivePresetId)
-      card.classList.add("active-preset");
-    const chips = document.createElement("span");
-    chips.className = "look-chips";
-    chips.innerHTML = lookColourChips(entry.settings).map((c) =>
-      `<span class="look-chip" style="background:${esc(c)}">` +
-      "</span>").join("");
-    const name = document.createElement("span");
-    name.className = "look-name";
-    name.textContent = entry.label;
-    const kind = document.createElement("span");
-    kind.className = "look-kind";
-    kind.textContent = entry.category +
-      (entry.custom ? "" : " · Built-in");
-    card.append(chips, name, kind);
-    if (entry.description) {
-      const desc = document.createElement("span");
-      desc.className = "look-desc";
-      desc.textContent = entry.description;
-      card.appendChild(desc);
-    }
-    card.title = `Apply “${entry.label}” to the sliders + ` +
-      "live preview (Render exports it)";
-    card.addEventListener("click", () =>
-      applyLookPreset(entry.id));
-    host.appendChild(card);
+    host.appendChild(mblBrowserCard({
+      mainClass: "look-card", title: entry.label,
+      sub: entry.category + (entry.custom ? "" : " · Built-in"),
+      nameClass: "look-name", subClass: "look-kind",
+      desc: entry.description || "",
+      active: entry.id === relightActivePresetId,
+      focusKey: "look:" + entry.id,
+      dataset: { presetId: entry.id },
+      chipsHtml: `<span class="look-chips">` +
+        lookColourChips(entry.settings).map((c) =>
+          `<span class="look-chip" ` +
+          `style="background:${esc(c)}"></span>`).join("") +
+        "</span>",
+      titleAttr: `Apply “${entry.label}” to the sliders + ` +
+        "live preview (Render exports it)",
+      onClick: () => applyLookPreset(entry.id) }));
   }
   applyLookFilter();
   restoreFocusKey(host, focusKey);
@@ -7191,6 +7347,132 @@ function renderLightList() {
   if (typeof syncRelAnimControls === "function" &&
       $("rel-anim-light"))
     syncRelAnimControls();
+  restoreFocusKey(host, focusKey);
+  renderRigChain();
+}
+// Rig chain (Phase 2): lights as MBL chain cards along the
+// bottom -- icon/name/bypass/amount, click swaps the inspector,
+// + inserts a light. Drag reorder is honestly disabled: lights
+// sum in the engine, so card order cannot change the render.
+const RIG_REORDER_NOTE = "Light order does not change the " +
+  "render (lights sum), so chain reorder is disabled.";
+function rigLightIcon(kind) {
+  const paths = {
+    point: '<circle cx="12" cy="12" r="4"/>' +
+      '<path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
+      'M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2' +
+      'M6.5 17.5l-2 2"/>',
+    spot: '<path d="M9 3h6l-1 6h-4z"/>' +
+      '<path d="M8 21l2.5-9M16 21l-2.5-9M12 21v-9"/>',
+    rim: '<path d="M20 13A8.5 8.5 0 1 1 11 4a7 7 0 0 0 9 9z"/>' };
+  return '<svg class="rig-icon" viewBox="0 0 24 24" ' +
+    'fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'aria-hidden="true">' + (paths[kind] || paths.point) +
+    "</svg>";
+}
+function renderRigChain() {
+  const host = $("rel-rig-chain");
+  if (!host) return;
+  const focusKey = captureFocusKey(host);
+  host.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "rig-chain-head";
+  head.innerHTML = "<b>Rig chain</b>" +
+    `<span class="hint">${esc(RIG_REORDER_NOTE)} ` +
+    "Click a card to edit it in the inspector.</span>";
+  host.appendChild(head);
+  const strip = document.createElement("div");
+  strip.className = "rig-chain-strip";
+  strip.setAttribute("role", "list");
+  strip.setAttribute("aria-label", "Light rig chain");
+  for (const light of ensureRelightLights()) {
+    const card = document.createElement("div");
+    card.className = "rig-card" +
+      (light.name === relightSelectedLight ? " selected" : "") +
+      (light.enabled ? "" : " bypassed");
+    card.dataset.lightName = light.name;
+    card.draggable = false;
+    card.title = RIG_REORDER_NOTE;
+    card.setAttribute("role", "listitem");
+    card.setAttribute("aria-label",
+      `${light.name} light, ${light.kind}, ` +
+      `${light.enabled ? "on" : "bypassed"}` +
+      (light.name === relightSelectedLight
+        ? ", selected" : ""));
+    const top = document.createElement("div");
+    top.className = "rig-card-top";
+    const nameBtn = document.createElement("button");
+    nameBtn.type = "button";
+    nameBtn.className = "rig-card-name";
+    nameBtn.dataset.focusKey = "rig:" + light.name;
+    nameBtn.innerHTML = rigLightIcon(light.kind) +
+      `<span>${esc(light.name)}</span>` +
+      `<span class="look-chip" style="background:` +
+      `${esc(light.color)}"></span>`;
+    nameBtn.setAttribute("aria-label",
+      `Edit ${light.name} light in the inspector`);
+    if (light.name === relightSelectedLight)
+      nameBtn.setAttribute("aria-current", "true");
+    nameBtn.addEventListener("click", () =>
+      selectLight(light.name, true));
+    const eye = document.createElement("button");
+    eye.type = "button";
+    eye.className = "eye-btn rig-bypass";
+    eye.textContent = light.enabled ? "👁" : "—";
+    eye.dataset.focusKey = "rig-eye:" + light.name;
+    eye.title = `${light.enabled ? "Bypass" : "Enable"} ` +
+      `${light.name} light`;
+    eye.setAttribute("aria-pressed", String(light.enabled));
+    eye.setAttribute("aria-label", eye.title);
+    eye.addEventListener("click", (e) => {
+      e.stopPropagation();
+      light.enabled = !light.enabled;
+      syncCanonicalEnabled(light);
+      renderLightList(); renderLightHandles();
+      queueLiveRelight();
+    });
+    top.append(nameBtn, eye);
+    const meta = document.createElement("div");
+    meta.className = "rig-card-meta";
+    meta.textContent = `${light.kind} · az ` +
+      `${Math.round(light.azimuth)}° · el ` +
+      `${Math.round(light.elevation)}°`;
+    const amount = document.createElement("label");
+    amount.className = "rig-amount";
+    const out = document.createElement("output");
+    out.className = "slider-value";
+    out.textContent = Number(light.intensity).toFixed(2);
+    const range = document.createElement("input");
+    range.type = "range";
+    range.min = "0"; range.max = "3"; range.step = "0.05";
+    range.value = light.intensity;
+    range.dataset.focusKey = "rig-amount:" + light.name;
+    range.setAttribute("aria-label",
+      `Amount (intensity) of ${light.name} light`);
+    range.addEventListener("input", () => {
+      light.intensity = Number(range.value);
+      out.textContent = Number(light.intensity).toFixed(2);
+      if (light.name === "key") {
+        $("rel-int").value = light.intensity;
+        syncSliderValue("rel-int");
+      }
+      syncLightEditor();
+      queueLiveRelight();
+    });
+    range.addEventListener("change", () => renderLightList());
+    amount.append("Amount ", range, out);
+    card.append(top, meta, amount);
+    strip.appendChild(card);
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "rig-add";
+  add.id = "rel-rig-add";
+  add.textContent = "+ Add light";
+  add.title = "Insert a light into the rig chain";
+  add.addEventListener("click", () => addLight());
+  strip.appendChild(add);
+  host.appendChild(strip);
   restoreFocusKey(host, focusKey);
 }
 function uniqueLightName(base) {
@@ -7709,6 +7991,8 @@ function syncTimelinePlayhead(frame, follow) {
   head.style.left = `calc(180px + (100% - 180px) * ${frac})`;
   if (readout) readout.textContent =
     `frame ${current + 1}/${total} @ ${relTimeline.fps || 24} fps`;
+  if (typeof syncTimelinePreview === "function")
+    syncTimelinePreview(current, total);
   drawTimelineWaveform();
   // Zoomed in, playback used to run the playhead off-screen
   // with no follow; only follow player frames, never a layer
@@ -8743,10 +9027,42 @@ function buildMblLayout() {
   centre.appendChild(player);
   const scopesWrap = document.createElement("details");
   scopesWrap.id = "rel-scopes-wrap";
-  scopesWrap.innerHTML = "<summary>Scopes (RGB histogram)" +
-    "</summary>";
-  scopesWrap.appendChild($("rel-scopes"));
+  scopesWrap.innerHTML = "<summary>Scopes</summary>";
+  const scopeMode = document.createElement("label");
+  scopeMode.className = "rel-scope-mode";
+  scopeMode.innerHTML = "Scope " +
+    '<select id="rel-scope-mode" aria-label="Scope mode">' +
+    '<option value="histogram">RGB histogram</option>' +
+    '<option value="waveform">Luma waveform</option></select>';
+  scopesWrap.append(scopeMode, $("rel-scopes"));
+  scopeMode.querySelector("select")
+    .addEventListener("change", () => {
+      const ov = $("rel-overlay");
+      if (ov && ov.naturalWidth) drawRelightScopes(ov);
+    });
   centre.appendChild(scopesWrap);
+  const holdBtn = document.createElement("button");
+  holdBtn.type = "button";
+  holdBtn.id = "rel-hold-before";
+  holdBtn.textContent = "Hold: before";
+  holdBtn.title = "Press and hold to see the source frame " +
+    "before relighting (release returns to the relit preview)";
+  holdBtn.setAttribute("aria-pressed", "false");
+  holdBtn.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); setRelHoldBefore(true); });
+  for (const ev of ["pointerup", "pointerleave",
+                    "pointercancel", "blur"])
+    holdBtn.addEventListener(ev, () => setRelHoldBefore(false));
+  holdBtn.addEventListener("keydown", (e) => {
+    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+      e.preventDefault(); setRelHoldBefore(true);
+    }
+  });
+  holdBtn.addEventListener("keyup", (e) => {
+    if (e.key === " " || e.key === "Enter")
+      setRelHoldBefore(false);
+  });
+  toolbar.appendChild(holdBtn);
   scopesToggle.addEventListener("click", () => {
     scopesWrap.open = !scopesWrap.open;
     scopesToggle.setAttribute("aria-pressed",
@@ -8770,7 +9086,50 @@ function buildMblLayout() {
   search.setAttribute("aria-label",
     "Search relight tools across all tabs");
   search.addEventListener("input", applyToolSearch);
-  tools.append(tabBar, search);
+  // Light tools grid (MBL Tools grammar): one deck of named
+  // tools; clicking swaps the inspector tab/group below it.
+  const toolsGrid = document.createElement("div");
+  toolsGrid.id = "rel-tools-grid";
+  toolsGrid.className = "rel-tools-grid";
+  toolsGrid.setAttribute("role", "group");
+  toolsGrid.setAttribute("aria-label", "Light tools");
+  const REL_TOOLS = [
+    ["Lights", "lights", "Light list"],
+    ["Key light", "lights", "Key light"],
+    ["Fill / rim", "lights", "Fill / rim / back"],
+    ["Gobo & rays", "lights", "Gobo & rays"],
+    ["Animation", "lights", "Animation"],
+    ["Colour", "colour", "Colour"],
+    ["Effects", "effects", "Effects"],
+    ["Overlays", "effects", "Overlay layers"],
+    ["Matte", "matte", "Matte & passes"],
+    ["Plate", "matte", "Character plate"],
+    ["Lens", "lens", "Lens"],
+    ["Post", "post", "Post"],
+    ["Export", "export", "Export"],
+    ["Preset", "export", "Custom preset"]];
+  for (const [label, stage, group] of REL_TOOLS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rel-tool-cell";
+    b.textContent = label;
+    b.dataset.toolStage = stage;
+    b.dataset.toolGroup = group;
+    b.setAttribute("aria-pressed",
+      String(stage === currentRelightStage));
+    b.addEventListener("click", () => {
+      selectRelightStage(stage);
+      const body = groupBody(stage, group);
+      const grp = body && body.closest(".rel-tool-group");
+      if (grp) {
+        grp.parentElement.querySelectorAll(".rel-tool-group")
+          .forEach((g) => { g.open = g === grp; });
+        grp.scrollIntoView({ block: "nearest" });
+      }
+    });
+    toolsGrid.appendChild(b);
+  }
+  tools.append(toolsGrid, tabBar, search);
   const staging = document.createElement("div");
   staging.id = "rel-tool-staging";
   staging.hidden = true;
@@ -9203,7 +9562,25 @@ function buildMblLayout() {
     "<span id=\"rel-timeline-library\"></span></div>" +
     "<p class=\"hint\" id=\"rel-timeline-status\" role=\"status\" " +
     "aria-live=\"polite\"></p></div>";
-  grid.after(timeline);
+  const tlHost = $("tl-editor-host");
+  if (tlHost) tlHost.appendChild(timeline);
+  else grid.after(timeline);
+  const mini = document.createElement("div");
+  mini.className = "rel-mini-strip";
+  mini.innerHTML =
+    "<b>Light keyframes</b><span class=\"hint\">Start / mid / end " +
+    "light animation edits above; layers, split, trim, blend " +
+    "and markers live in the Timeline workspace.</span>" +
+    "<button type=\"button\" data-goto=\"timeline\">" +
+    "Open Timeline</button>";
+  const rigChain = document.createElement("section");
+  rigChain.id = "rel-rig-chain";
+  rigChain.className = "rel-rig-chain";
+  rigChain.setAttribute("aria-label", "Light rig chain");
+  grid.after(rigChain);
+  rigChain.after(mini);
+  mini.querySelector("[data-goto]").addEventListener("click",
+    () => goto("timeline"));
   $("rel-timeline-toggle").addEventListener("click", (e) => {
     const collapsed = timeline.classList.toggle("collapsed");
     e.target.setAttribute("aria-expanded", String(!collapsed));
@@ -9267,7 +9644,8 @@ function buildMblLayout() {
     if (/INPUT|TEXTAREA|SELECT/.test(
         (e.target && e.target.tagName) || "")) return;
     const active = document.querySelector(".section.active");
-    if (!active || active.id !== "section-relight") return;
+    if (!active || (active.id !== "section-relight" &&
+        active.id !== "section-timeline")) return;
     e.preventDefault();
     splitTimelineLayer();
   });
@@ -9328,6 +9706,27 @@ function drawRelightScopes(img) {
     if (hi) highlightClip++;
   }
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 480, 90);
+  const scopeModeEl = $("rel-scope-mode");
+  if (scopeModeEl && scopeModeEl.value === "waveform") {
+    // Shared scope dock, waveform deck: per-column luma span
+    // from the same sampled frame the histogram reads.
+    ctx.fillStyle = "rgba(120,255,170,.75)";
+    for (let x = 0; x < 160; x++) {
+      let lo = 255, hi = 0;
+      for (let y = 0; y < 90; y++) {
+        const i = (y * 160 + x) * 4;
+        const luma = 0.2126 * data[i] + 0.7152 * data[i + 1] +
+          0.0722 * data[i + 2];
+        if (luma < lo) lo = luma;
+        if (luma > hi) hi = luma;
+      }
+      const top = 79 - hi / 255 * 76;
+      ctx.fillRect(x * 3, top, 2,
+        Math.max(1, (hi - lo) / 255 * 76));
+    }
+    drawScopeGraticule(ctx, 480, 90, "waveform");
+    return;
+  }
   const colours = ["rgba(255,80,80,.8)", "rgba(80,255,120,.8)",
                    "rgba(90,140,255,.8)"];
   const max = Math.max(...hist.flat(), 1);
@@ -11048,6 +11447,23 @@ $("stage-plate-job").addEventListener("click", () => {
   $("stage-plate").value = $("rel-job").value;
   $("stage-plate").dispatchEvent(new Event("input"));
 });
+$("stage-depth-mesh").addEventListener("click",
+  () => exportDepthMesh("stage-status"));
+$("stage-clean-plate").addEventListener("click", () => {
+  const job = $("rel-job").value.trim().replace(/[\\/]+$/, "");
+  if (!job) {
+    $("stage-status").textContent =
+      "Pick the Relight job first — the clean plate is exported " +
+      "from it (Relight → Clean plate + background depth).";
+    return;
+  }
+  $("stage-plate").value = job + "/clean_plate_export/clean_plate";
+  $("stage-plate").dispatchEvent(new Event("input"));
+  $("stage-status").textContent =
+    "Background = clean plate from the Relight job. If the " +
+    "preview is empty, export it first in Relight → Clean " +
+    "plate + background depth.";
+});
 refreshStagePickerPreview("char");
 refreshStagePickerPreview("plate");
 applyStageCompare("after");
@@ -12485,6 +12901,7 @@ function ccRenderTools() {
     group.appendChild(body);
     grid.appendChild(group);
   }
+  let ccFirstCat = true;
   for (const cat of ccCategories) {
     const tools = ccRegistry.filter((e) => e.category === cat &&
       (!q || (e.label + " " + e.id + " " + e.stage)
@@ -12492,7 +12909,7 @@ function ccRenderTools() {
     if (!tools.length) continue;
     const group = document.createElement("details");
     group.className = "cc-tool-group";
-    group.open = true;
+    group.open = !!q || ccFirstCat; ccFirstCat = false;
     group.innerHTML = `<summary>${esc(cat)} ` +
       `<span class="cc-count">${tools.length}</span></summary>`;
     const body = document.createElement("div");
@@ -12618,53 +13035,21 @@ function ccRenderLooks() {
     Object.values(ccPresetCategories))];
   const catNames = ["All", "Stack presets", ...starterCats,
     "AMV Looks", "Custom looks"];
-  cats.innerHTML = "";
-  for (const cat of catNames) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "cc-chip" + (cat === ccLookCat ? " on" : "");
-    chip.textContent = cat;
-    chip.dataset.focusKey = "lookcat:" + cat;
-    chip.setAttribute("aria-pressed", String(cat === ccLookCat));
-    chip.addEventListener("click", () => {
-      ccLookCat = cat; ccRenderLooks(); });
-    cats.appendChild(chip);
-  }
+  mblBrowserChips(cats, catNames, ccLookCat, (cat) => {
+    ccLookCat = cat; ccRenderLooks();
+  }, { chipClass: "cc-chip", focusPrefix: "lookcat:" });
   const q = ($("cc-look-search").value || "").toLowerCase();
   list.innerHTML = "";
   const card = (title, sub, thumb, onClick, onAppend) => {
-    const el = document.createElement("div");
-    el.className = "cc-look-card";
-    el.setAttribute("role", "listitem");
-    const main = document.createElement("button");
-    main.type = "button";
-    main.className = "cc-look-main";
-    main.dataset.focusKey = "look:" + sub + ":" + title;
-    main.setAttribute("aria-label",
-      `Apply ${title} (${sub}) — replaces the layer chain`);
-    main.innerHTML =
-      (thumb ? `<img alt="" loading="lazy" decoding="async" ` +
-               `src="${esc(thumb)}">`
-             : `<span class="cc-look-noimg">No thumbnail yet — ` +
-               `use “Thumbnails on my frame”</span>`) +
-      `<span class="cc-look-name">${esc(title)}</span>` +
-      `<span class="cc-look-sub">${esc(sub)}</span>`;
-    main.addEventListener("click", onClick);
-    el.appendChild(main);
-    if (onAppend) {
-      const plus = document.createElement("button");
-      plus.type = "button";
-      plus.className = "cc-look-append";
-      plus.textContent = "+ Append";
-      plus.dataset.focusKey = "lookappend:" + sub + ":" + title;
-      plus.setAttribute("aria-label",
-        `Append ${title} to the current chain`);
-      plus.title = "Append to the current chain instead of " +
-        "replacing it";
-      plus.addEventListener("click", onAppend);
-      el.appendChild(plus);
-    }
-    list.appendChild(el);
+    list.appendChild(mblBrowserCard({
+      title, sub, thumb: thumb || "",
+      noThumbText: thumb ? "" : "No thumbnail yet — " +
+        "use “Thumbnails on my frame”",
+      focusKey: "look:" + sub + ":" + title,
+      appendFocusKey: "lookappend:" + sub + ":" + title,
+      ariaLabel: `Apply ${title} (${sub}) — replaces the ` +
+        "layer chain",
+      onClick, onAppend }));
   };
   if (ccLookCat === "All" || ccLookCat === "Stack presets" ||
       starterCats.includes(ccLookCat)) {
@@ -15671,8 +16056,13 @@ function ccRenderInspector() {
     const box = document.createElement("details");
     box.className = "cc-param-group";
     box.open = true;
+    const modified = params.filter(([name, spec]) =>
+      JSON.stringify(layer.params[name]) !==
+      JSON.stringify(spec.default)).length;
     box.innerHTML = `<summary>${esc(group)} ` +
-      `<span class="cc-count">${params.length}</span></summary>`;
+      `<span class="cc-count">${params.length}</span>` +
+      (modified ? ` <span class="cc-group-badge">` +
+        `${modified} changed</span>` : "") + `</summary>`;
     const body = document.createElement("div");
     body.className = "cc-param-group-body";
     for (const [name, spec] of params)
@@ -20052,3 +20442,595 @@ function initBundle24() {
     syncPreviewQualitySelects();
 }
 initBundle24();
+
+// ---- Phase 0+1 shell: shared job context + Timeline workspace --
+// One job folder for every WORK studio. The context bar mirrors
+// Relight's job field (the field every studio already reads) and
+// Color Correction's; editing any one updates the others, so
+// switching studios never re-asks which job this is.
+function syncJobContext(source) {
+  const ctx = $("ctx-job"); if (!ctx) return;
+  const rel = $("rel-job"), cc = $("cc-job");
+  const value = (source && source.value) ||
+    (rel && rel.value) || (cc && cc.value) || "";
+  for (const el of [ctx, rel, cc])
+    if (el && el !== source && el.value !== value)
+      el.value = value;
+  const passes = $("ctx-passes");
+  if (passes) {
+    const known = (typeof relightKnownPasses !== "undefined" &&
+      relightKnownPasses) ? [...relightKnownPasses] : [];
+    passes.textContent = !value ? ""
+      : known.length ? "passes: " + known.join(" · ")
+      : "job set — passes load in Relight";
+    passes.title = value;
+  }
+}
+function enterTimelineWorkspace() {
+  if (typeof renderTimeline === "function") renderTimeline();
+  if (typeof syncTimelinePlayhead === "function")
+    syncTimelinePlayhead();
+  syncTimelinePreview();
+}
+function syncTimelinePreview(current, total) {
+  const img = $("tl-preview"), empty = $("tl-preview-empty");
+  if (!img) return;
+  const frame = $("rel-frame"), overlay = $("rel-overlay");
+  const src = (overlay && !overlay.hidden && overlay.src) ||
+    (frame && frame.src) || "";
+  if (src && img.src !== src) img.src = src;
+  img.hidden = !src;
+  if (empty) empty.hidden = !!src;
+  const readout = $("tl-frame-readout");
+  if (readout && total)
+    readout.textContent = `frame ${current + 1}/${total}`;
+  const note = $("tl-inspector-note");
+  const layer = (typeof timelineLayer === "function" &&
+    typeof relTimelineSelected !== "undefined")
+    ? timelineLayer(relTimelineSelected) : null;
+  if (note && layer)
+    note.textContent = "Selected: " + (layer.name || layer.kind) +
+      " (" + layer.kind + ", blend " + (layer.blend || "normal") +
+      ") — blend, opacity keyframes, trim and transitions edit " +
+      "in the inspector row under the lanes.";
+}
+(function wireShell() {
+  const ctx = $("ctx-job");
+  if (ctx) {
+    ctx.addEventListener("change", () => {
+      syncJobContext(ctx);
+      const rel = $("rel-job");
+      if (rel) rel.dispatchEvent(new Event("change",
+        { bubbles: true }));
+    });
+    const pick = $("ctx-pick");
+    if (pick) pick.addEventListener("click", () => {
+      const relPick = $("rel-pick");
+      if (relPick) relPick.click();
+    });
+    for (const id of ["rel-job", "cc-job"]) {
+      const el = $(id);
+      if (el) el.addEventListener("change",
+        () => syncJobContext(el));
+    }
+  }
+  const play = $("tl-play");
+  if (play) play.addEventListener("click",
+    () => relPlayer.toggle());
+  const prev = $("tl-prev"), next = $("tl-next");
+  if (prev) prev.addEventListener("click",
+    (e) => relPlayer.step(e.shiftKey ? -10 : -1));
+  if (next) next.addEventListener("click",
+    (e) => relPlayer.step(e.shiftKey ? 10 : 1));
+  const host = $("tl-editor-host");
+  if (host) host.addEventListener("click",
+    () => setTimeout(syncTimelinePreview, 0));
+  document.addEventListener("keydown", (e) => {
+    if (document.body.dataset.section !== "timeline") return;
+    if (/INPUT|TEXTAREA|SELECT/.test(
+        (e.target && e.target.tagName) || "")) return;
+    if (e.key === " ") { e.preventDefault(); relPlayer.toggle(); }
+    else if (e.key === "ArrowLeft") {
+      e.preventDefault(); relPlayer.step(e.shiftKey ? -10 : -1); }
+    else if (e.key === "ArrowRight") {
+      e.preventDefault(); relPlayer.step(e.shiftKey ? 10 : 1); }
+  });
+  document.body.dataset.section =
+    document.body.dataset.section || "home";
+  syncJobContext();
+})();
+
+// ---- UI redesign Phase 3 (v0.297.0): CC polish + Stage shell ----
+// Same MBL grammar as Relight: browser left, preview centre,
+// one inspector deck right, chain bottom, flat panels. Existing
+// nodes are moved, never rebuilt, so every id/listener/engine
+// binding (CC effects, Stage alpha/shadow/XYZ/multi) survives.
+function selectCcDeck(name) {
+  const tools = document.querySelector(".cc-tools");
+  const insp = document.querySelector(".cc-inspector-wrap");
+  if (!tools || !insp) return;
+  tools.hidden = name !== "tools";
+  insp.hidden = name !== "inspector";
+  document.querySelectorAll("[data-cc-deck]").forEach((b) =>
+    b.setAttribute("aria-pressed",
+      String(b.dataset.ccDeck === name)));
+}
+function buildCcPhase3() {
+  const head = document.querySelector(".cc-head");
+  if (!head || head.dataset.phase3) return;
+  head.dataset.phase3 = "1";
+  head.classList.add("studio-head");
+  // Header: job + frame + primary Render/Export + Queue stay
+  // visible; stack/LUT/preview move to one overflow deck.
+  const overflow = document.createElement("details");
+  overflow.className = "cc-overflow";
+  overflow.innerHTML = "<summary>More</summary>";
+  const menu = document.createElement("div");
+  menu.className = "cc-overflow-menu";
+  for (const id of ["cc-load-stack", "cc-save-stack",
+                    "cc-preview-btn", "cc-lut-import",
+                    "cc-lut-export"]) {
+    const el = $(id); if (el) menu.appendChild(el);
+  }
+  const lutSize = document.querySelector(".cc-lut-size-label");
+  if (lutSize) menu.appendChild(lutSize);
+  overflow.appendChild(menu);
+  const primary = $("cc-export");
+  if (primary) head.insertBefore(overflow, primary);
+  // Right rail: Tools XOR Inspector, one deck at a time.
+  const right = document.querySelector(".cc-right");
+  if (right && !right.querySelector(".cc-deck-tabs")) {
+    const tabs = document.createElement("div");
+    tabs.className = "cc-deck-tabs studio-deck-tabs";
+    tabs.setAttribute("role", "group");
+    tabs.setAttribute("aria-label", "Tools or inspector");
+    for (const [deck, label] of [["tools", "Tools"],
+                                 ["inspector", "Inspector"]]) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = label;
+      b.dataset.ccDeck = deck;
+      b.setAttribute("aria-pressed",
+        String(deck === "tools"));
+      b.addEventListener("click", () => selectCcDeck(deck));
+      tabs.appendChild(b);
+    }
+    right.insertBefore(tabs, right.firstChild);
+    selectCcDeck("tools");
+  }
+  // Selecting a chain card / adding a tool swaps to Inspector,
+  // exactly like clicking a Relight rig card.
+  const chain = $("cc-chain");
+  if (chain) chain.addEventListener("click", (e) => {
+    if (e.target.closest(".cc-layer,.cc-node"))
+      selectCcDeck("inspector");
+  });
+  const grid = $("cc-tool-grid");
+  if (grid) {
+    grid.addEventListener("click", (e) => {
+      if (e.target.closest(".cc-tool"))
+        selectCcDeck("inspector");
+    });
+    // Tools categories: one open at a time (search keeps all).
+    grid.addEventListener("toggle", (e) => {
+      const group = e.target;
+      if (!group.classList ||
+          !group.classList.contains("cc-tool-group") ||
+          !group.open || ($("cc-tool-search").value || ""))
+        return;
+      grid.querySelectorAll(".cc-tool-group").forEach((g) => {
+        if (g !== group) g.open = false;
+      });
+    }, true);
+  }
+  // Bypass-all reports its state like Relight's hold-before.
+  const bypass = $("cc-bypass-all");
+  if (bypass) {
+    bypass.setAttribute("aria-pressed", "false");
+    bypass.addEventListener("click", () => {
+      const anyOn = typeof ccStack !== "undefined" &&
+        ccStack.some((l) => l.enabled && !l.locked);
+      bypass.setAttribute("aria-pressed", String(!anyOn));
+    });
+  }
+  const hold = $("cc-hold-before");
+  if (hold) hold.classList.add("studio-hold-before");
+}
+let stagePrevShadow = "0.55", stagePrevLook = "";
+function stageChainState() {
+  const shadowEl = $("stage-shadow-opacity");
+  const shadow = shadowEl.value === "" ? NaN
+    : parseFloat(shadowEl.value);
+  const look = $("stage-look").value;
+  const scale = $("stage-scale").value;
+  return { shadow, look, scale };
+}
+function syncStageChain() {
+  const host = $("stage-chain-strip");
+  if (!host) return;
+  const s = stageChainState();
+  const set = (card, bypassed, amount, meta) => {
+    const el = host.querySelector(`[data-stage-card="${card}"]`);
+    if (!el) return;
+    el.classList.toggle("bypassed", !!bypassed);
+    const eye = el.querySelector(".stage-chain-bypass");
+    if (eye && !eye.disabled)
+      eye.setAttribute("aria-pressed", String(!bypassed));
+    const amt = el.querySelector(".stage-chain-amount input");
+    if (amt && document.activeElement !== amt && amount != null)
+      amt.value = amount;
+    const m = el.querySelector(".rig-card-meta");
+    if (m && meta != null) m.textContent = meta;
+  };
+  set("character", false,
+      s.scale === "" ? null : Number(s.scale),
+      s.scale === "" ? "auto scale · alpha 1024 upgrade"
+                     : `scale ${s.scale}`);
+  set("plate", false, null,
+      $("stage-plate").value ? "plate set" : "no plate picked");
+  set("shadow", s.shadow === 0, s.shadow,
+      s.shadow === 0 ? "bypassed (opacity 0)"
+                     : `opacity ${s.shadow} · contact + floor cast`);
+  set("grade", !s.look, null,
+      s.look ? s.look : "no finish look");
+  const hold = $("stage-hold-before");
+  if (hold) {
+    hold.disabled = !stageCompareReady;
+    hold.title = stageCompareReady
+      ? "Hold to see the plate before staging"
+      : "Composite first — hold-before needs a result";
+  }
+}
+function selectStageCard(name) {
+  document.querySelectorAll("[data-stage-card]").forEach((c) =>
+    c.classList.toggle("selected",
+      c.dataset.stageCard === name));
+  const group = { character: "placement", plate: null,
+                  shadow: "shadow", grade: "grade" }[name];
+  if (name === "plate" || name === "character")
+    selectStageDeck("sources");
+  document.querySelectorAll("[data-stage-group]").forEach((g) => {
+    if (group) g.open = g.dataset.stageGroup === group;
+  });
+}
+function selectStageDeck(name) {
+  document.querySelectorAll("[data-stage-deck]").forEach((b) =>
+    b.setAttribute("aria-pressed",
+      String(b.dataset.stageDeck === name)));
+  const src = $("stage-deck-sources"), looks = $("stage-deck-looks");
+  if (src) src.hidden = name !== "sources";
+  if (looks) looks.hidden = name !== "looks";
+}
+function drawStageScopes() {
+  const canvas = $("stage-scopes"), img = $("stage-img");
+  if (!canvas || !canvas.getContext) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = "#101018"; ctx.fillRect(0, 0, W, H);
+  if (!img || img.hidden || !img.naturalWidth) {
+    ctx.fillStyle = "#8a8a9a"; ctx.font = "12px sans-serif";
+    ctx.fillText("Composite to see scopes", 12, H / 2);
+    return;
+  }
+  try {
+    const off = document.createElement("canvas");
+    off.width = 160; off.height = 90;
+    const octx = off.getContext("2d");
+    octx.drawImage(img, 0, 0, 160, 90);
+    const data = octx.getImageData(0, 0, 160, 90).data;
+    const mode = ($("stage-scope-mode") || {}).value || "histogram";
+    ctx.strokeStyle = "#ffffff33";
+    ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+    if (mode === "waveform") {
+      ctx.fillStyle = "#7ee2a8";
+      for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
+        const i = (y * 160 + x) * 4;
+        const luma = (data[i] + data[i + 1] + data[i + 2]) / 765;
+        ctx.fillRect(x / 160 * W, H - luma * H, 2, 2);
+      }
+    } else {
+      const bins = new Array(64).fill(0);
+      for (let i = 0; i < data.length; i += 4) {
+        const luma = (data[i] + data[i + 1] + data[i + 2]) / 3;
+        bins[Math.min(63, Math.floor(luma / 4))]++;
+      }
+      const peak = Math.max(...bins, 1);
+      ctx.fillStyle = "#7ee2a8";
+      bins.forEach((n, i) => {
+        const h = n / peak * (H - 8);
+        ctx.fillRect(i / 64 * W, H - h, W / 64 - 1, h);
+      });
+    }
+  } catch (e) { /* tainted/undecoded frame: dock stays honest */ }
+}
+function buildStageShell() {
+  const section = $("section-stage");
+  if (!section || section.querySelector(".stage-studio")) return;
+  const panels = section.querySelectorAll(":scope > .panel");
+  const main = panels[0], ccCard = panels[1], looksPanel = panels[2];
+  if (!main) return;
+  const studio = document.createElement("div");
+  studio.className = "stage-studio";
+  const head = document.createElement("header");
+  head.className = "stage-head studio-head";
+  const title = section.querySelector("h2");
+  if (title) head.appendChild(title);
+  const hint = main.querySelector(".hint");
+  if (hint) head.appendChild(hint);
+  for (const id of ["stage-run", "stage-save", "stage-reset"]) {
+    const el = $(id); if (el) head.appendChild(el);
+  }
+  if (ccCard) {
+    const open = ccCard.querySelector(".cc-open");
+    if (open) head.appendChild(open);
+  }
+  const grid = document.createElement("div");
+  grid.className = "stage-grid";
+  // Left browser rail: Sources XOR Looks, one deck at a time.
+  const left = document.createElement("aside");
+  left.className = "stage-browser";
+  left.setAttribute("aria-label", "Stage browser");
+  const tabs = document.createElement("div");
+  tabs.className = "studio-deck-tabs";
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "Sources or looks");
+  for (const [deck, label] of [["sources", "Sources"],
+                               ["looks", "Looks"]]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label;
+    b.dataset.stageDeck = deck;
+    b.setAttribute("aria-pressed", String(deck === "sources"));
+    b.addEventListener("click", () => selectStageDeck(deck));
+    tabs.appendChild(b);
+  }
+  left.appendChild(tabs);
+  const sources = document.createElement("div");
+  sources.id = "stage-deck-sources";
+  sources.className = "stage-deck";
+  const charLabel = main.querySelector('label[for="stage-char"]');
+  const plateLabel = main.querySelector('label[for="stage-plate"]');
+  const rowOf = (id) => $(id) && $(id).closest(".row");
+  for (const el of [charLabel, rowOf("stage-char"), plateLabel,
+                    rowOf("stage-plate"),
+                    main.querySelector(".stage-picker-previews"),
+                    rowOf("stage-frame"),
+                    main.querySelector(".stage-extras-head"),
+                    $("stage-extras")])
+    if (el) sources.appendChild(el);
+  left.appendChild(sources);
+  const looksDeck = document.createElement("div");
+  looksDeck.id = "stage-deck-looks";
+  looksDeck.className = "stage-deck";
+  looksDeck.hidden = true;
+  if (looksPanel)
+    while (looksPanel.firstChild)
+      looksDeck.appendChild(looksPanel.firstChild);
+  left.appendChild(looksDeck);
+  // Centre: compare preview dominant + hold-before + scopes.
+  const centre = document.createElement("div");
+  centre.className = "stage-centre";
+  const toolbar = document.createElement("div");
+  toolbar.className = "stage-toolbar";
+  const compareBar = main.querySelector(".stage-compare-bar");
+  if (compareBar) toolbar.appendChild(compareBar);
+  const hold = document.createElement("button");
+  hold.type = "button"; hold.id = "stage-hold-before";
+  hold.className = "studio-hold-before";
+  hold.textContent = "Hold: before";
+  hold.disabled = true;
+  hold.setAttribute("aria-pressed", "false");
+  let holdPrev = null;
+  const holdOn = () => {
+    if (!stageCompareReady) return;
+    holdPrev = stageCompareMode;
+    hold.setAttribute("aria-pressed", "true");
+    applyStageCompare("before");
+  };
+  const holdOff = () => {
+    if (holdPrev == null) return;
+    hold.setAttribute("aria-pressed", "false");
+    applyStageCompare(holdPrev); holdPrev = null;
+  };
+  hold.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); holdOn(); });
+  for (const ev of ["pointerup", "pointerleave",
+                    "pointercancel", "blur"])
+    hold.addEventListener(ev, holdOff);
+  hold.addEventListener("keydown", (e) => {
+    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+      e.preventDefault(); holdOn(); } });
+  hold.addEventListener("keyup", (e) => {
+    if (e.key === " " || e.key === "Enter") holdOff(); });
+  toolbar.appendChild(hold);
+  centre.appendChild(toolbar);
+  const compare = $("stage-compare");
+  if (compare) centre.appendChild(compare);
+  const empty = document.createElement("p");
+  empty.className = "hint stage-empty";
+  empty.textContent = "Pick a character and plate (Sources), " +
+    "then Composite preview — shadow, rim and XYZ light " +
+    "edit in the inspector, chain below.";
+  centre.appendChild(empty);
+  const status = $("stage-status");
+  if (status) centre.appendChild(status);
+  const dock = document.createElement("div");
+  dock.className = "stage-scopes-dock cc-scopes-dock";
+  dock.innerHTML = '<div class="cc-scopes-head">' +
+    "<h3>Scopes</h3>" +
+    '<select id="stage-scope-mode" aria-label="Stage scope type">' +
+    '<option value="histogram">Histogram</option>' +
+    '<option value="waveform">Luma waveform</option></select>' +
+    "</div>" +
+    '<canvas id="stage-scopes" width="640" height="120" ' +
+    'role="img" aria-label="Stage composite scopes"></canvas>';
+  centre.appendChild(dock);
+  // Right inspector: grouped, selective-open.
+  const right = document.createElement("aside");
+  right.className = "stage-inspector";
+  right.setAttribute("aria-label", "Stage inspector");
+  const group = (key, label, open) => {
+    const box = document.createElement("details");
+    box.className = "stage-group";
+    box.dataset.stageGroup = key;
+    box.open = !!open;
+    box.innerHTML = `<summary>${label}</summary>`;
+    const body = document.createElement("div");
+    body.className = "stage-group-body";
+    box.appendChild(body); right.appendChild(box);
+    return body;
+  };
+  const labelOf = (id) => $(id) && $(id).closest("label");
+  const placement = group("placement", "Placement", true);
+  for (const id of ["stage-scale", "stage-cx", "stage-by"]) {
+    const el = labelOf(id); if (el) placement.appendChild(el);
+  }
+  const shadow = group("shadow", "Shadow & rim", false);
+  for (const id of ["stage-shadow-opacity",
+                    "stage-shadow-softness", "stage-rim",
+                    "stage-alpha-quality"]) {
+    const el = labelOf(id); if (el) shadow.appendChild(el);
+  }
+  const light = group("light", "XYZ light", false);
+  const align = labelOf("stage-light-align");
+  if (align) light.appendChild(align);
+  const lightRow = main.querySelector(".stage-light-row");
+  if (lightRow) light.appendChild(lightRow);
+  const grade = group("grade", "Finish grade", false);
+  const lookLabel = labelOf("stage-look");
+  if (lookLabel) grade.appendChild(lookLabel);
+  const gradeHint = document.createElement("p");
+  gradeHint.className = "hint";
+  gradeHint.textContent = "Full looks, effects and layer chain " +
+    "live in Color Correction — same job, no slider wall here.";
+  grade.appendChild(gradeHint);
+  const toolsDetails = main.querySelector("details.format-options");
+  if (toolsDetails) {
+    toolsDetails.classList.add("stage-group");
+    toolsDetails.dataset.stageGroup = "tools";
+    right.appendChild(toolsDetails);
+  }
+  grid.append(left, centre, right);
+  // Bottom chain: character / plate / shadow / grade cards.
+  const chain = document.createElement("div");
+  chain.className = "stage-chain rel-rig-chain";
+  chain.innerHTML = '<div class="rig-chain-head">' +
+    "<h3>Stage chain</h3>" +
+    '<span class="hint">Character over plate, shadow under, ' +
+    "finish grade last — click a card to edit it.</span></div>";
+  const strip = document.createElement("div");
+  strip.className = "rig-chain-strip";
+  strip.id = "stage-chain-strip";
+  const cards = [
+    ["character", "Character", "auto scale",
+     "Bypass disabled: the engine always composites the " +
+     "character — remove it in Sources instead.", null,
+     { min: 0.05, max: 4, step: 0.05, label: "Scale",
+       apply: (v) => { $("stage-scale").value = v;
+         $("stage-scale").dispatchEvent(new Event("input")); } }],
+    ["plate", "Plate", "no plate picked",
+     "Bypass disabled: the plate is the background the " +
+     "composite is built on.",
+     "Amount disabled: plate has no strength in the stage " +
+     "engine.", null],
+    ["shadow", "Shadow", "opacity 0.55", null, null,
+     { min: 0, max: 1, step: 0.05, label: "Amount",
+       apply: (v) => { $("stage-shadow-opacity").value = v;
+         $("stage-shadow-opacity")
+           .dispatchEvent(new Event("input")); } }],
+    ["grade", "Finish grade", "no finish look", null,
+     "Amount disabled: a finish look has no strength in the " +
+     "stage engine — grade strength lives in Color Correction.",
+     null],
+  ];
+  for (const [key, cardName, meta, bypassWhy, amountWhy, amount]
+       of cards) {
+    const card = document.createElement("div");
+    card.className = "rig-card stage-chain-card";
+    card.dataset.stageCard = key;
+    const top = document.createElement("div");
+    top.className = "rig-card-top";
+    const nameBtn = document.createElement("button");
+    nameBtn.type = "button";
+    nameBtn.className = "rig-card-name";
+    nameBtn.textContent = cardName;
+    nameBtn.addEventListener("click", () => selectStageCard(key));
+    const eye = document.createElement("button");
+    eye.type = "button";
+    eye.className = "rig-bypass stage-chain-bypass";
+    eye.textContent = "On";
+    eye.setAttribute("aria-label", `Bypass ${cardName}`);
+    if (bypassWhy) {
+      eye.disabled = true; eye.title = bypassWhy;
+      eye.setAttribute("aria-pressed", "true");
+    } else {
+      eye.setAttribute("aria-pressed", "true");
+      eye.addEventListener("click", () => {
+        if (key === "shadow") {
+          const el = $("stage-shadow-opacity");
+          if (Number(el.value) === 0) el.value = stagePrevShadow;
+          else { stagePrevShadow = el.value; el.value = "0"; }
+          el.dispatchEvent(new Event("input"));
+        } else if (key === "grade") {
+          const el = $("stage-look");
+          if (!el.value && stagePrevLook) el.value = stagePrevLook;
+          else { stagePrevLook = el.value; el.value = ""; }
+          el.dispatchEvent(new Event("input"));
+        }
+        syncStageChain();
+      });
+    }
+    top.append(nameBtn, eye);
+    card.appendChild(top);
+    const metaEl = document.createElement("span");
+    metaEl.className = "rig-card-meta";
+    metaEl.textContent = meta;
+    card.appendChild(metaEl);
+    const amtRow = document.createElement("label");
+    amtRow.className = "rig-amount stage-chain-amount";
+    amtRow.textContent = amount ? amount.label : "Amount";
+    const amt = document.createElement("input");
+    amt.type = "range";
+    if (amount) {
+      amt.min = amount.min; amt.max = amount.max;
+      amt.step = amount.step;
+      amt.setAttribute("aria-label", `${cardName} ${amount.label}`);
+      amt.addEventListener("input", () => {
+        amount.apply(amt.value); syncStageChain(); });
+    } else {
+      amt.disabled = true; amt.title = amountWhy || "";
+      amt.setAttribute("aria-label",
+        `${cardName} amount (disabled)`);
+    }
+    amtRow.appendChild(amt);
+    card.appendChild(amtRow);
+    if (bypassWhy || amountWhy) {
+      const why = document.createElement("span");
+      why.className = "hint stage-chain-why";
+      why.textContent = bypassWhy || amountWhy;
+      card.appendChild(why);
+    }
+    strip.appendChild(card);
+  }
+  chain.appendChild(strip);
+  studio.append(head, grid, chain);
+  section.insertBefore(studio, main);
+  main.remove();
+  if (ccCard) ccCard.remove();
+  if (looksPanel) looksPanel.remove();
+  selectStageDeck("sources");
+  selectStageCard("character");
+  syncStageChain();
+  drawStageScopes();
+  for (const id of ["stage-char", "stage-plate", "stage-scale",
+                    "stage-shadow-opacity", "stage-look"])
+    $(id).addEventListener("input", syncStageChain);
+  $("stage-look").addEventListener("change", syncStageChain);
+  const scopeMode = $("stage-scope-mode");
+  if (scopeMode)
+    scopeMode.addEventListener("change", drawStageScopes);
+  const img = $("stage-img");
+  if (img) img.addEventListener("load", () => {
+    syncStageChain(); drawStageScopes(); });
+}
+buildCcPhase3();
+buildStageShell();

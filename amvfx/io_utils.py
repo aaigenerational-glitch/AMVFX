@@ -724,18 +724,25 @@ _EVEN_PAD = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
 # libx265 additionally refuses frames under 16px on either side
 # ("Image size is too small"), so tiny inputs pad up to 16.
 _X265_PAD = "pad=max(ceil(iw/2)*2\\,16):max(ceil(ih/2)*2\\,16)"
+# libx265 10/12-bit (main10/main12) aborts outright below 64px
+# width in current ffmpeg builds (verified 2026-12-24: 48x32
+# crashes, 64x32 encodes) -- pad width up instead of failing.
+_X265_DEEP_PAD = "pad=max(ceil(iw/2)*2\\,64):max(ceil(ih/2)*2\\,16)"
 
 
-def video_resolution(width, height, codec):
+def video_resolution(width, height, codec, profile=""):
     """Actual movie dimensions for a codec: h264 pads odd sides up
-    by one, h265 also pads sides under 16px up to 16; prores/vp9
-    keep the exact frame size."""
+    by one, h265 also pads sides under 16px up to 16 (width to 64
+    for main10/main12, whose encoder aborts below that); prores/
+    vp9 keep the exact frame size."""
     codec = str(codec).lower()
     w, h = int(width), int(height)
     if codec == "h264":
         return [w + w % 2, h + h % 2]
     if codec == "h265":
-        return [max(w + w % 2, 16), max(h + h % 2, 16)]
+        min_w = 64 if str(profile).lower() in (
+            "main10", "main12") else 16
+        return [max(w + w % 2, min_w), max(h + h % 2, 16)]
     return [w, h]
 
 
@@ -1093,6 +1100,19 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
     encoder, hw, hw_note = _resolve_encoder(
         codec, opts["hardware_encoding"])
     notes = [hw_note] if hw_note else []
+    if hw and opts["codec_profile"] in \
+            output_module.CODEC_PROFILE_PIX_FMT:
+        # auto picked hardware, but its 8-bit surface cannot carry
+        # a 10/12-bit or 4:2:2/4:4:4 profile: fall back to
+        # software (named), never silently encode 8-bit 4:2:0
+        # under a high10/main10 label. Explicit hardware choices
+        # are refused earlier in validate_options.
+        notes.append(
+            f"codec_profile={opts['codec_profile']!r} needs "
+            f"{output_module.CODEC_PROFILE_PIX_FMT[opts['codec_profile']]}; "
+            f"hardware encoder {encoder} takes 8-bit surfaces, so "
+            f"software {VIDEO_CODECS[codec]} was used")
+        encoder, hw = VIDEO_CODECS[codec], None
     global _last_encode_note, _last_encode_error
 
     def build(enc, hw_kind):
@@ -1147,12 +1167,21 @@ def encode_video(seq_dir: str, out_path: str, fps: float,
         else:
             # h264/h265 yuv420p needs even dimensions (see
             # _EVEN_PAD); x265 also needs >=16px per side.
-            filt = (_X265_PAD if codec == "h265" else _EVEN_PAD) \
-                + "," + _COLOUR_FILTER
+            pad = _EVEN_PAD
+            if codec == "h265":
+                pad = _X265_DEEP_PAD if opts["codec_profile"] in (
+                    "main10", "main12") else _X265_PAD
+            filt = pad + "," + _COLOUR_FILTER
             if hw_kind:
                 filt += _hw_filter_suffix(hw_kind)
             cmd += ["-vf", filt]
-            pix = _hw_pix_fmt(hw_kind) if hw_kind else "yuv420p"
+            # Profile carries the pixel format with it: high10/
+            # main10/main12/high422/high444 must encode the
+            # matching depth/chroma, not 8-bit yuv420p under a
+            # deep-profile label (see CODEC_PROFILE_PIX_FMT).
+            pix = _hw_pix_fmt(hw_kind) if hw_kind else \
+                output_module.CODEC_PROFILE_PIX_FMT.get(
+                    opts["codec_profile"], "yuv420p")
             if pix:
                 cmd += ["-pix_fmt", pix]
             if rate:

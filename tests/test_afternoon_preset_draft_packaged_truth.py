@@ -150,12 +150,12 @@ def test_packaged_update_truth_every_surface():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.292.0"
-    assert '__version__ = "0.292.0"' in read(
+    assert read("VERSION").strip() == "0.300.0"
+    assert '__version__ = "0.300.0"' in read(
         "amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in read(
+    assert '"version": "0.300.0"' in read(
         "desktop", "package.json")
-    assert "## v0.292.0" in read("CHANGELOG.md")
-    assert re.search(r"ExtensionBundleVersion=\"0\.291\.0\"",
+    assert "## v0.295.0" in read("CHANGELOG.md")
+    assert re.search(r"ExtensionBundleVersion=\"0\.300\.0\"",
                      read("AE", "cep-extension", "CSXS",
                           "manifest.xml"))

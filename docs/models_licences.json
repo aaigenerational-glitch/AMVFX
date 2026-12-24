@@ -9,12 +9,12 @@
     "unknown": "no licence stated -- silence is not permission"
   },
   "summary": {
-    "models": 42,
+    "models": 45,
     "wired": 6,
     "by_commercial_class": {
       "non-commercial": 9,
-      "restricted": 9,
-      "yes": 24
+      "restricted": 10,
+      "yes": 26
     }
   },
   "wired_gate": {
@@ -111,7 +111,7 @@
       "commercial_class": "restricted",
       "wired": true,
       "wired_state": "wired",
-      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head, PRISM-Flux is an Apache-2.0 candidate with no published benchmark yet)."
+      "restricted_acknowledgement": "CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head; PRISM-Flux is an Apache-2.0 candidate with no published benchmark, and the Mike0021 PBR LoRA is an Apache-2.0 candidate whose author benchmark beats IID on metallic but not roughness - neither is benchmarked on a user clip yet)."
     },
     {
       "id": "depth-da3-small",
@@ -484,6 +484,39 @@
       "profile": "gpu",
       "license": "LTX-2.x Community License (gated; revenue cap)",
       "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "iid-mike0021-pbr-lora",
+      "name": "Mike0021 PBR LoRA for Qwen-Image-Edit-2511",
+      "pass": "basecolor+roughness+metallic",
+      "repo": "Mike0021/qwen-image-edit-2511-pbr-lora",
+      "profile": "gpu",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-omnisam-fusion-head",
+      "name": "OmniSAM Alpha Fusion Head (needs BEN3 + SAM 3.1)",
+      "pass": "alpha",
+      "repo": "StudioYebisu-ship-it/OmniSAM",
+      "profile": "gpu",
+      "license": "Apache-2.0 head; SAM License + DINOv3 License upstream (restricted)",
+      "commercial_class": "restricted",
+      "wired": false,
+      "wired_state": "discoverable (not wired)"
+    },
+    {
+      "id": "alpha-pp-mattingv2-human-onnx",
+      "name": "PP-MattingV2 human matting (ONNX, lite)",
+      "pass": "alpha",
+      "repo": "t04glovern/ppmattingv2-human-onnx",
+      "profile": "lite",
+      "license": "Apache-2.0",
+      "commercial_class": "yes",
       "wired": false,
       "wired_state": "discoverable (not wired)"
     }

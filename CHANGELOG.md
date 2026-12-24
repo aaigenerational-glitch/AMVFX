@@ -1,5 +1,238 @@
 # AMVFX Changelog
 
+## v0.300.0 — UI redesign Phase 6: background depth mesh + Blender Cycles + AE Z-Stack v2 (WIP)
+
+- **WIP - experimental, may not work yet** until verified in
+  John's real Blender / After Effects.
+- **Depth mesh engine** (`amvfx/depth_mesh.py`): clean-plate
+  background depth (character hole inpainted) becomes a
+  pinhole-projected OBJ/PLY grid mesh with UVs + vertex normals;
+  step decimation (1–64px, edges kept), near/far/FOV controls,
+  geometry validation (vertex/face counts, UV 0–1, finite,
+  degenerate count, face normals toward camera). Character =
+  depth plane or convex-bulge silhouette extrude (front + back
+  shell + boundary sides). Manifest provenance + solver info.
+- **Blender Cycles build**: generated `build_blender_scene.py`
+  beside `depth_mesh.json` imports background mesh + clean-plate
+  texture, character mesh + alpha texture, camera from plate
+  FOV, Cycles render settings (samples/denoise/resolution/film),
+  key/fill/rim point lights mirroring the rig
+  (azimuth/elevation/colour/intensity). Blender add-on operator
+  "Build Depth Mesh + Cycles Scene (WIP)". Mock-bpy tested only —
+  real Cycles is John's Blender.
+- **AE Z-Stack v2**: CEP comp builder — clean plate (far 3D) +
+  depth bands + character (source matted by alpha, near) +
+  camera + rig lights. Honest limit named in panel, manifest
+  and status: AE cannot displace a plate into a true mesh;
+  layered 3D parallax only. ScriptUI doorway exports mesh+bands
+  and names the CEP comp step (also fixes its Z-Stack button
+  calling an undefined builder).
+- **Surfaces**: CLI `python -m amvfx depth-mesh`, desktop
+  `POST /api/depth-mesh`, Relight grouped mesh section
+  (step/FOV/character mode, rig lights carried), Stage
+  "Depth mesh / Cycles (WIP)" doorway.
+
+## v0.299.0 — UI redesign Phase 5: Poisson clean plate + background depth
+
+- **Clean plate engine** (`amvfx/clean_plate.py`): removes the
+  character (alpha hole, threshold + mask-grow + feather
+  controls) and fills the background by solving the Poisson
+  equation over the hole — gradient-domain harmonic inpainting,
+  clean-room NumPy conjugate-gradient with pyramid init,
+  iterations/tolerance controls, residual + convergence in the
+  provenance, named fallback when alpha covers the whole frame
+  or the iteration cap is hit. No inpainting model weights
+  bundled (LaMa weights provenance unverified — not used).
+  Honest label everywhere: filled background, not recovered
+  detail; large holes (>35%) warn.
+- **Background depth**: job depth with the same hole inpainted,
+  exported beside the plate; optional background-lit plate
+  shades the room by that depth with the rig key's
+  azimuth/elevation (flat wall stays neutral).
+- **Hero-frame mode first** (one solved plate across the range,
+  limitation named: static/slow-pan backgrounds), per-frame
+  mode optional at named cost/flicker risk.
+- **Surfaces**: CLI `python -m amvfx clean-plate`, desktop
+  `POST /api/clean-plate`, Relight grouped "Clean plate +
+  background depth (wide shots)" inspector section with
+  before/after compare, Stage "Use clean plate" background
+  doorway.
+- **Wide-shot relight presets** (original AMVFX tunings,
+  descriptive names): Crimson Key, Stage Spot, Night Rim,
+  Dual Rim, Neon Stage — beside the existing Anime Window.
+- Validated on a synthetic wide-shot fixture: character colour
+  gone, fill tracks true background (mean err <0.02), boundary
+  gradient continuous, depth hole filled, background light
+  flips with rig direction, no alpha-edge halo. John's
+  wide-shot clip is the real gate. Next: Phase 6 background
+  mesh / Cycles path (WIP-labelled until his Blender verifies).
+
+## v0.298.0 — UI redesign Phase 4: extension parity
+
+- **AE CEP tabs mirror the desktop WORK order**: Generate /
+  Relight / Color Correction / **Timeline** / **Stage** /
+  Library / Customize, same names and grammar at host scale
+  (single column, preview top, inspector below, flat panels,
+  1px dividers, single accent — gradients/glass/neon gone).
+  The Timeline tab surfaces the existing timeline-comp builder,
+  scene tools and a Library doorway for saved-timeline import;
+  Character Stage moved out of Relight into its own Stage tab
+  (preview first, stage + import last). Every host function,
+  id and setting preserved.
+- **Match After Effects panel colour now defaults ON**; an
+  explicit untick is stored and preserved as the opt-out.
+- **ScriptUI is an honest quick panel**: job, generate, import,
+  relight preset, plus a doorway naming the full CEP/desktop
+  studios; install-folder/Python plumbing collapsed last
+  behind an Engine setup toggle, not first.
+- **Blender N-panel sections follow WORK order** (Generate /
+  Relight / Color / Timeline / Stage, plate build under Stage);
+  Resolve/Fusion/Nuke naming parity noted, names unchanged.
+- **Installer** progress/log use flat studio tokens.
+- ExtendScript/CEP syntax-checked only; real AE/Blender is
+  John's machine (panel photos are the visual gate).
+
+## v0.297.0 — UI redesign Phase 3: CC polish + Stage shell
+
+- **Color Correction now matches Relight's exact grammar**:
+  header keeps job/frame + primary **Render / Export** + Queue
+  visible, stack/LUT/preview actions move into one **More**
+  overflow; right rail is **Tools XOR Inspector** — one deck at
+  a time, chain-card click or adding a tool swaps to Inspector
+  like a Relight rig card; tools categories open one at a time
+  (search still opens matches); inspector groups carry a
+  **changed** badge count; chain cards match rig-card geometry;
+  **Bypass all** reports its pressed state; studio surfaces are
+  flat panels with 1px dividers — no gradients/glass/neon.
+  All 62 compound effects, looks, custom data and numeric
+  fields preserved.
+- **Stage is on the same studio shell**: left browser rail
+  (**Sources** character/plate/multi-character XOR **Looks**
+  film-strip + 70-slider maker), centre composite preview
+  dominant with compare modes, **Hold: before**, and a scope
+  dock (histogram / luma waveform); right grouped inspector
+  (Placement / Shadow & rim incl. alpha-1024 upgrade / XYZ
+  light / Finish grade / Stage tools 45); bottom **Stage
+  chain** — Character / Plate / Shadow / Finish grade cards,
+  click to edit. Shadow bypass/amount map to real shadow
+  opacity, grade bypass to the finish look, character amount
+  to scale; character/plate bypass and plate/grade amount are
+  honestly disabled with the engine reason on the card.
+- Geometry: centre never below 480px while rails sit beside
+  it (1920/1440), rails stack at 1280, CC and Stage own the
+  viewport with no page scroll. Multi-character/compare,
+  contact + floor shadow and XYZ direction preserved.
+
+## v0.296.0 — UI redesign Phase 2: Relight Magic Bullet Looks re-skin
+
+- **Relight now speaks Color Correction's exact MBL grammar**:
+  preset thumbnail rail left, preview centre, light tools grid +
+  grouped inspector right, **rig chain along the bottom** —
+  lights as chain cards (icon, name, bypass eye, amount), click
+  a card to edit it in the inspector, **+ Add light** inserts.
+  Chain reorder is honestly disabled with the reason on the
+  strip: lights sum in the engine, so card order cannot change
+  the render.
+- **One shared preset browser** builds both the Relight preset
+  rail and the CC looks browser (category chips + cards, click
+  applies instantly, sliders move, active card ringed) — same
+  anatomy, no duplicated browser code. Preset thumbnails still
+  render on your own job frame; CC Append semantics unchanged.
+- **Hold: before** in the centre toolbar — press and hold to see
+  the source frame, release returns to the relit preview (a live
+  render landing mid-hold no longer un-hides the overlay).
+- **Shared scope dock**: histogram or luma waveform from the
+  same sampled preview frame, clipping indicators retained.
+- Light tools grid (Lights / Key / Fill-rim / Gobo & rays /
+  Animation / Colour / Effects / Overlays / Matte / Plate /
+  Lens / Post / Export / Preset) swaps the inspector deck and
+  opens the matching group — one deck at a time, no slider wall.
+- Geometry: centre never below 480px while rails sit beside it
+  (1920/1440), rails stack at 1280 instead of crushing; Relight
+  owns the viewport with no page scroll like CC/Timeline.
+  Alpha bypass, character plate, drag-light immediacy, mini
+  light-keyframe strip + Open Timeline doorway all preserved.
+  John's side-by-side Relight/CC photo is the visual gate.
+
+## v0.295.0 — UI redesign Phase 0+1: grouped nav, shared job bar, Timeline top-level
+
+- **Navigation is grouped like a pro tool**: Work (Home,
+  Generate, Relight, Color Correction, Timeline, Stage),
+  Library (Looks & Presets, Models), System (Extensions,
+  Updates, Customize) — drawn SVG icons instead of emoji
+  glyphs. Latest Update / Update Archive are sub-views inside
+  Updates, not nav peers. Stage & Looks is now Stage; Presets
+  is Looks & Presets.
+- **Timeline is its own workspace directly under Color
+  Correction** (AE-style: sources rail, preview + transport,
+  layer inspector rail, full-width lanes with ruler, playhead,
+  work area, markers, audio lane, blend/opacity keyframes).
+  Same engine and editor Relight used to host — Relight keeps a
+  mini light-keyframe strip with an Open Timeline doorway.
+  Preview mirrors the Relight frame at the playhead and is
+  labelled WIP until composite preview is live; Render timeline
+  composites every layer as before.
+- **One shared job bar** across every Work studio: pick the job
+  once, Relight/Color Correction/Timeline/Stage all read the
+  same folder, with pass badges. No more re-picking per studio.
+- Studio skeleton tokens (rails 240/320, centre never crushed
+  below 480px — rails stack instead), Timeline owns the
+  viewport with no page scroll. Research log:
+  docs/RESEARCH_2026-12-24.md. Next phase: Relight re-skinned
+  to the same Magic Bullet Looks grammar as Color Correction.
+
+## v0.294.0 — Anchor bundle: deep codec profiles really encode deep, CC fog un-inverted, timeline/Nuke/stale-frame truth
+
+- **High10/High422/High444/Main10/Main12 encode what they claim.**
+  They used to write plain 8-bit 4:2:0 under a deep-profile
+  label (the profile flag alone never changed the pixel format).
+  Each now encodes its matching pixel format
+  (yuv420p10le/yuv422p10le/yuv444p10le/yuv420p12le, verified
+  with ffprobe); an explicit hardware encoder with a deep
+  profile is refused with the fix named, Auto falls back to
+  software with a note, and tiny Main10/12 frames pad to the
+  64px width libx265 needs instead of crashing the encode.
+- **Colour Correction depth tools run the right way on
+  near-black jobs.** Fog/depth-blur/dehaze in CC preview and
+  render fed on the raw exported depth, so on a near-black job
+  fog landed on the subject instead of the background — the
+  opposite of Relight/Stage/Timeline on the same job. Both now
+  flip to internal near-white first.
+- **Timeline renders keyframed light animation** (it held the
+  start look for every frame), **re-renders remove stale frames**
+  outside the new range instead of compositing two looks, and
+  **the Nuke layout places trimmed/offset timeline layers**
+  (trimmed Read range + frame expression, matching Fusion)
+  instead of merging the full sequence from frame 0.
+- **Generate honesty:** an EXR companion that could not be
+  written (no OpenEXR) no longer appears in the manifest file
+  list and its warning is recorded, not just flashed; a
+  Generate overwrite now removes the previous job's
+  `relit_exr/` companion; an impossible crop or absurd resize
+  is refused after decode, before model work, instead of
+  failing/OOMing at export after the whole generate.
+- **Installer auto-update toggle acts live** (reschedules like
+  the main Updates tab instead of waiting for relaunch).
+
+## v0.293.0 — Morning model discovery: Mike0021 PBR LoRA licence verified, OmniSAM + PP-MattingV2 catalogued
+
+- **Mike0021 PBR LoRA** (albedo/roughness/metallic on
+  Qwen-Image-Edit-2511) moves from unverified lead to catalogued:
+  its official card now verifies Apache-2.0 (base and Lightning
+  LoRA also Apache-2.0), and its author benchmark on 42 glTF
+  views beats the wired Marigold IID on metallic (MAE 0.255 vs
+  0.444) and albedo, loses on roughness. Still unwired — object
+  views are not your footage; it needs a user-clip benchmark.
+- **OmniSAM Alpha Fusion Head** catalogued as a licence warning:
+  the head is Apache-2.0, but it only runs over BEN3 (DINOv3
+  encoder) + SAM 3.1 (SAM License, gated) with GPL-3.0 pipeline
+  code, so it is not a permissive alpha backend.
+- **PP-MattingV2 human ONNX** catalogued as a lite soft-alpha
+  candidate (Apache-2.0, CPU, person-only) — unwired until
+  benchmarked against BiRefNet-matting.
+- Licence manifest regenerated: 45 models, 6 wired; the IID
+  acknowledgement now names both Apache candidates.
+
 ## v0.292.0 — Evening bundle: window chrome follows your theme, AE panel can match After Effects, icons get names
 
 - **Chrome matches the theme you picked.** The title/address-bar

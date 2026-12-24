@@ -1,4 +1,4 @@
-"""Afternoon bundle v0.292.0: live auto-update toggle, player
+"""Afternoon bundle v0.295.0: live auto-update toggle, player
 seek re-anchor, timeline-render progress truth, installer stage.
 
 - Auto-update toggle only saved settings: enabling after booting
@@ -71,8 +71,8 @@ def test_installer_shows_real_stage():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.292.0"
-    assert '__version__ = "0.292.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in read(
+    assert read("VERSION").strip() == "0.300.0"
+    assert '__version__ = "0.300.0"' in read("amvfx", "__init__.py")
+    assert '"version": "0.300.0"' in read(
         "desktop", "package.json")
-    assert "## v0.292.0" in read("CHANGELOG.md")
+    assert "## v0.295.0" in read("CHANGELOG.md")

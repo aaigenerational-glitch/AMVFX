@@ -454,5 +454,27 @@ def test_morning_discovery_prism_flux_and_ltx_alpha_unwired():
     assert ml.commercial_use(
         {"license": "ltx-2.x-community-license"}) == "restricted"
     # Catalog grew by exactly these two; wired set unchanged.
-    assert len(ml.CATALOG) == 42
+    assert len(ml.CATALOG) == 45
+    assert sum(1 for e in ml.CATALOG if e["wired"]) == 6
+
+def test_morning_discovery_20261224_mike0021_omnisam_pp_matting():
+    # 2026-12-24: Mike0021 licence finally verifiable on the
+    # official card (Apache-2.0, author benchmark vs Marigold
+    # IID); OmniSAM head is Apache only over a restricted
+    # SAM/DINOv3 stack; PP-MattingV2 ONNX is a human-only lite
+    # soft-alpha candidate. All unwired, wired set unchanged.
+    mike = ml.catalog_entry("iid-mike0021-pbr-lora")
+    assert mike["repo"] == "Mike0021/qwen-image-edit-2511-pbr-lora"
+    assert mike["wired"] is False and mike["media"] == "image"
+    assert ml.commercial_use(mike) == "yes"
+    assert "0.255" in mike["notes"] and "0.444" in mike["notes"]
+    assert "2026-12-24" in mike["notes"]
+    omni = ml.catalog_entry("alpha-omnisam-fusion-head")
+    assert omni["wired"] is False
+    assert ml.commercial_use(omni) == "restricted"
+    assert "SAM License" in omni["license"]
+    pp = ml.catalog_entry("alpha-pp-mattingv2-human-onnx")
+    assert pp["wired"] is False and pp["profile"] == "lite"
+    assert ml.commercial_use(pp) == "yes"
+    assert "Human-only" in pp["notes"]
     assert sum(1 for e in ml.CATALOG if e["wired"]) == 6

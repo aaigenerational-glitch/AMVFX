@@ -55,7 +55,7 @@ def test_tabbed_tools_at_top_default_lights():
     assert 'setAttribute("role", "tabpanel")' in JS
     assert '"ArrowLeft", "ArrowRight", "Home", "End"' in JS
     # Tabs are appended before the panels (top of tools column).
-    assert JS.index("tools.append(tabBar, search)") < \
+    assert JS.index("tools.append(toolsGrid, tabBar, search)") < \
         JS.index("tools.appendChild(panelEl)")
     # Search across tabs + collapsible groups + dirty badges.
     assert 'search.id = "rel-tool-search"' in JS
@@ -76,7 +76,7 @@ def test_looks_populated_immediately_apply_live():
     assert "function renderLookCards(force)" in JS
     assert "lookPresetEntries()" in JS
     assert "state.custom_preset_settings" in JS
-    assert "card.dataset.presetId = entry.id" in JS
+    assert "dataset: { presetId: entry.id }" in JS  # shared MBL browser card (Phase 2)
     assert "lookColourChips" in JS and "look-chip" in JS
     assert 'empty.id = "rel-looks-empty"' in JS
     assert 'looksStatus.id = "rel-looks-status"' in JS

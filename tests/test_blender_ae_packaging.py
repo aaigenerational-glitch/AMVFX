@@ -81,7 +81,7 @@ def test_cep_package_layout(tmp_path):
 def test_cep_panel_structure_and_fixes():
     client = os.path.join(ROOT, "AE", "cep-extension", "client")
     html = open(os.path.join(client, "index.html")).read()
-    for tab in ("generate", "import", "library", "studio", "customize"):
+    for tab in ("generate", "studio", "color", "timeline", "stage", "library", "customize"):
         assert f'data-tab="{tab}"' in html
         assert f'id="tab-{tab}"' in html
     assert 'id="stage"' in html and 'id="handles"' in html

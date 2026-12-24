@@ -14,11 +14,11 @@
   body{overflow:auto}
   .wrap{max-width:820px;margin:0 auto;padding:34px 26px}
   .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:20px 0}
-  .bar{height:14px;border-radius:99px;background:#ffffff14;overflow:hidden}
+  .bar{height:10px;border-radius:6px;background:var(--panel2);border:1px solid var(--line,#2c2c44);overflow:hidden}
   .bar>div{height:100%;width:0;border-radius:99px;
-    background:linear-gradient(90deg,var(--accent),var(--accent2));
+    background:var(--accent);
     transition:width .5s cubic-bezier(.2,.9,.3,1.2)}
-  #log{background:#00000066;border:1px solid #ffffff1c;border-radius:14px;
+  #log{background:var(--panel);border:1px solid var(--line,#2c2c44);border-radius:6px;
     padding:16px;height:190px;overflow:auto;font-family:Consolas,monospace;
     font-size:13px;line-height:1.65;color:var(--text);white-space:pre-wrap}
   .wrap .panel{max-width:none}
@@ -357,6 +357,11 @@ $("install").addEventListener("click", async () => {
       if (!saved || saved.error)
         log("⚠ Could not save the auto-update preference: " +
             ((saved && saved.error) || "no reply from the engine"));
+      else if (window.amvfx && window.amvfx.rescheduleAutoUpdate)
+        // Same live toggle as the main Updates tab (v0.291.0):
+        // saving alone scheduled nothing until relaunch, and
+        // turning it off left an armed countdown running.
+        await window.amvfx.rescheduleAutoUpdate();
     } else {
       log("Auto-update preference not changed (saved value could " +
           "not be read).");

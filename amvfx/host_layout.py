@@ -1,4 +1,6 @@
-"""Fusion / Nuke node layouts for an AMVFX job folder.
+"""
+WORK order parity (Phase 4): Fusion/Nuke layouts are the Timeline surface; node names stay AMVFX_<layer> / AMVFX_Merge_NN in layer order.
+Fusion / Nuke node layouts for an AMVFX job folder.
 
 Generates importable text layouts (no host needed to create them):
 
@@ -674,10 +676,22 @@ def nuke_script(job_dir):
             lines = ["Read {",
                      f" file {_lua_str(row['pattern'])}"]
             if row["first"] is not None:
-                lines.append(f" first {row['first']}")
-                lines.append(f" last {row['last']}")
-                if not chain["timeline"] and \
-                        row["start_frame"] != row["first"]:
+                if chain["timeline"] and row["duration_frames"]:
+                    # Timeline layer: Read range is the trimmed
+                    # source window (in .. in+duration-1), placed
+                    # at start_frame by the expression below --
+                    # matching Fusion Global/Trim. This used to
+                    # emit the full on-disk range at frame 0, so
+                    # a trimmed/offset relit merged over the whole
+                    # timeline in Nuke while Fusion was correct.
+                    first = row["in_frame"]
+                    last = row["in_frame"] + \
+                        row["duration_frames"] - 1
+                else:
+                    first, last = row["first"], row["last"]
+                lines.append(f" first {first}")
+                lines.append(f" last {last}")
+                if row["start_frame"] != first:
                     # Work-area relit whose source frames are
                     # not its timeline frames (trimmed movie
                     # 0-11 at 48-59, starting_frame sequence
@@ -687,7 +701,7 @@ def nuke_script(job_dir):
                     # (frame+499 reads image.0500 at frame 1).
                     # first/last stay the source range; the
                     # expression shifts it onto the timeline.
-                    delta = row["first"] - row["start_frame"]
+                    delta = first - row["start_frame"]
                     sign = "+" if delta >= 0 else "-"
                     lines.append(" frame_mode expression")
                     lines.append(

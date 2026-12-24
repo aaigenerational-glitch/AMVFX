@@ -1166,7 +1166,31 @@ $("zstack").addEventListener("click", function () {
       });
     });
 });
+$("zstackV2").addEventListener("click", function () {
+  if (state.importBusy || state.busy) {
+    status("Another AMVFX job is running — wait, then Z-Stack v2.",
+           "err"); return;
+  }
+  var dir = $("jobDir").value.trim() || state.jobDir || "";
+  if (!dir) { status("Pick a passes folder first.", "err"); return; }
+  runEngine(["-m", "amvfx", "depth-mesh", dir],
+    "Exporting depth mesh (WIP)", function (err) {
+      if (err) return;
+      runEngine(["-m", "amvfx", "zstack", dir, "--layers", "6"],
+        "Exporting Z-Stack depth bands", function (err2) {
+          if (err2) return;
+          setImportBusy(true);
+          host("amvfxBuildZStackV2Json", { jobDir: dir },
+               function (res) {
+            setImportBusy(false);
+            var msg = hostResult(res); if (msg === null) return;
+            status(msg + ".", "ok");
+          });
+        });
+    });
+});
 $("openStudio1").addEventListener("click", function () { showTab("studio"); });
+$("openLibraryFromTimeline").addEventListener("click", function () { showTab("library"); });
 $("openStudio2").addEventListener("click", function () {
   setJobDir($("jobDir").value.trim()); showTab("studio"); });
 
@@ -2082,7 +2106,7 @@ function hostSkin() {
 var HOST_VARS = ["--bg", "--panel", "--panel2", "--line",
                  "--ink", "--muted"];
 function applyHostSkin(c) {
-  var colors = c.matchHost ? hostSkinColors(hostSkin()) : null;
+  var colors = c.matchHost !== false ? hostSkinColors(hostSkin()) : null;  // default ON (Phase 4); explicit false is the opt-out
   HOST_VARS.forEach(function (name) {
     if (colors) document.body.style.setProperty(name, colors[name]);
     else document.body.style.removeProperty(name);
@@ -2131,7 +2155,7 @@ function applyCustomize(c) {
   $("theme").value = c.theme || "midnight";
   $("density").value = c.density || "cozy";
   $("animations").checked = c.animations !== false;
-  $("matchHost").checked = c.matchHost === true;
+  $("matchHost").checked = c.matchHost !== false;
   // Do not clobber a bg path the user typed but has not applied yet
   // when an unrelated customize control saves.
   if (appliedBgPath === null || $("bgPath").value === appliedBgPath) {
@@ -2205,7 +2229,7 @@ ACCENTS.forEach(function (pair) {
   s.title = "Accent " + pair[0] + " / " + pair[1];
   s.setAttribute("aria-label", s.title);
   s.setAttribute("aria-pressed", "false");
-  s.style.background = "linear-gradient(135deg," + pair[0] + "," + pair[1] + ")";
+  s.style.background = pair[0];  // flat single accent, no gradient
   s.addEventListener("click", function () { saveCustomize({accent: pair}); });
   $("accents").appendChild(s);
 });

@@ -194,8 +194,8 @@ def test_recent_projects_ui():
 
 def test_bundle23_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.292.0"
-    assert __version__ == "0.292.0"
-    assert '"version": "0.292.0"' in _read(
+    assert _read("VERSION").strip() == "0.300.0"
+    assert __version__ == "0.300.0"
+    assert '"version": "0.300.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.292.0" in _read("CHANGELOG.md")
+    assert "## v0.295.0" in _read("CHANGELOG.md")

@@ -78,7 +78,7 @@ console.log(JSON.stringify(out));
 
 def test_goto_and_visibility_wiring():
     assert 'pauseOffscreenPlayers(section, "you left this section")' in JS
-    assert "sectionPlayers = { generate: genPlayer, relight: relPlayer };" in JS
+    assert "timeline: relPlayer" in JS  # v0.295.0 shared player
     handler = JS[JS.index('document.addEventListener("visibilitychange", () => {\n  if (document.hidden)'):]
     handler = handler[:handler.index("});")]
     assert "pauseOffscreenPlayers(null" in handler

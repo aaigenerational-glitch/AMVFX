@@ -45,9 +45,12 @@ RESTRICTED_WIRED_ACKNOWLEDGEMENTS = {
            "since before this manifest; no permissive "
            "replacement is benchmarked yet (Material Anything "
            "keeps an SD2.1 RAIL base, Marigold V2 has no "
-           "roughness/metallic head, PRISM-Flux is an "
+           "roughness/metallic head; PRISM-Flux is an "
            "Apache-2.0 candidate with no published "
-           "benchmark yet).",
+           "benchmark, and the Mike0021 PBR LoRA is an "
+           "Apache-2.0 candidate whose author benchmark "
+           "beats IID on metallic but not roughness - "
+           "neither is benchmarked on a user clip yet).",
 }
 
 MANIFEST_MD = os.path.join("docs", "MODEL_LICENCES.md")

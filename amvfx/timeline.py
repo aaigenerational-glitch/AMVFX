@@ -1704,6 +1704,14 @@ def render_timeline_frame(tl, frame_index, job_dir=None,
         settings_dict = layer.get("relight_settings") or \
             tl.get("relight_settings") or {}
         settings = relight.RelightSettings.from_dict(settings_dict)
+        # Keyframed light animation interpolates over the JOB
+        # frames, exactly like the studio preview and the direct
+        # relight render -- the timeline used to hold the start
+        # look for every frame, silently dropping the animation.
+        count = relight.pass_frame_count(job_dir, "source")
+        settings = relight.interpolated_settings(
+            settings,
+            int(source_frame) / (count - 1) if count > 1 else 0.0)
         image, components = relight.relight_frame(
             source, passes, settings, return_components=True,
             frame_index=int(source_frame))
@@ -1766,7 +1774,31 @@ def render_timeline(tl, out_dir, start_frame=0, end_frame=None,
         files.append(path)
         if progress is not None:
             progress(frame - start + 1, end - start)
+    # Exclusive publish, like relight/CC: a work-area or shortened
+    # re-render into the same folder used to leave the previous
+    # render's frames outside the range, so importing the folder
+    # composited two looks while the report named only the new
+    # count. Only frame_*.png AMVFX writes are removed, and only
+    # after a complete render (a cancel keeps its partial).
+    produced = {os.path.basename(p) for p in files}
+    stale_removed = 0
+    for fn in sorted(os.listdir(out)):
+        if fn.startswith("frame_") and fn.lower().endswith(".png") \
+                and fn not in produced:
+            try:
+                os.unlink(os.path.join(out, fn))
+                stale_removed += 1
+            except OSError as exc:
+                notes.append(
+                    f"could not remove stale timeline frame {fn} "
+                    f"from the previous render ({exc}) — it may "
+                    "show the old look; delete it manually")
+    if stale_removed:
+        notes.append(
+            f"removed {stale_removed} stale frame(s) from the "
+            "previous timeline render outside this range")
     return {"out_dir": out, "frames": len(files), "files": files,
+            "stale_frames_removed": stale_removed,
             "start_frame": start, "end_frame": end,
             "frame_range": {"start": start, "end": end - 1},
             "fps": tl.get("fps"),

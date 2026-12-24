@@ -163,7 +163,7 @@ def test_nav_and_section_aria():
     assert HTML.count('aria-hidden="true">') >= 12
     assert 'aria-current", "page"' in JS
     for label in ("Color Correction", "Generate Passes",
-                  "Anime Relight", "Stage and Looks"):
+                  "Anime Relight", "Stage"):  # renamed v0.295.0
         assert f'aria-label="{label}"' in HTML
 
 
@@ -292,5 +292,5 @@ def test_cep_client_and_host_parse():
 
 
 def test_version_0_263_0():
-    assert _read("VERSION").strip() == "0.292.0"
-    assert "## v0.292.0" in _read("CHANGELOG.md")
+    assert _read("VERSION").strip() == "0.300.0"
+    assert "## v0.295.0" in _read("CHANGELOG.md")

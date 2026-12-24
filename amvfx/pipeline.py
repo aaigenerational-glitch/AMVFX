@@ -2230,6 +2230,12 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             progress(note, 0.05)
         except TypeError:
             progress(note)
+    # Crop/resize against the decoded dimensions BEFORE model
+    # work: an impossible crop or absurd resize used to validate
+    # clean (no dimension context), burn the whole generate, and
+    # fail/OOM only at export.
+    output_module.validate_output_geometry(
+        frames[0].shape[1], frames[0].shape[0], out_opts)
     per_frame, provenance = generate(frames, profile=profile, passes=chosen,
                                      alpha_quality=alpha_quality,
                                      marigold_steps=marigold_steps,
@@ -2479,9 +2485,18 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                 export_frame_done(
                     f"Exporting EXR — frame {i + 1}/{len(per_frame)}")
             exr_written = True
-        elif exr_wanted and progress:
-            progress("Warning: OpenEXR package not available — "
-                     "multi-layer EXR was not written")
+        elif exr_wanted:
+            # Recorded, not just a transient progress line: the
+            # manifest warnings must say the companion is missing
+            # (and describe() below no longer lists its files).
+            warning = ("OpenEXR package not available — the "
+                       "multi-layer EXR companion was not written; "
+                       "install OpenEXR and re-run, or turn the "
+                       "EXR companion off")
+            if warning not in export_warnings:
+                export_warnings.append(warning)
+            if progress:
+                progress(f"Warning: {warning}")
         # Completeness gate: a primary output that is missing/empty
         # is an error, never a manifest claiming a finished job.
         if om["mode"] == "video" and len(video_files) != len(produced):
@@ -2741,7 +2756,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                     "skipped_rejected": skipped_rejected,
                     "files": output_module.describe(
                         om, produced,
-                        starting_frame=out_opts["starting_frame"])
+                        starting_frame=out_opts["starting_frame"],
+                        exr_written=exr_written)
                     + ([contact_sheet.CONTACT_SHEET_FILENAME]
                        if contact_report.get("file") else []),
                     "warnings": om["warnings"] + export_warnings,
@@ -2769,7 +2785,8 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                             *output_module.output_dimensions(
                                 frames[0].shape[1],
                                 frames[0].shape[0], out_opts),
-                            video_codec)
+                            video_codec,
+                            out_opts.get("codec_profile", ""))
                         if om["mode"] == "video" else None),
                     "multilayer_exr": exr_written},
     }

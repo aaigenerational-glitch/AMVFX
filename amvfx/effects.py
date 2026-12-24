@@ -3930,6 +3930,12 @@ def render_stack_job(job_dir, stack, out_dir=None,
                     import cv2
                     arr = cv2.resize(arr, (src.shape[1],
                                            src.shape[0]))
+                if name == "depth":
+                    # Depth-aware tools assume internal 1=near;
+                    # a near-black export must flip back here or
+                    # fog/DOF land inverted vs Relight/Stage/
+                    # Timeline on the same job.
+                    arr = relight.internal_depth_frame(job_dir, arr)
                 passes[name] = arr[:, :, 0] if (
                     arr.ndim == 3 and name not in
                     ("normal", "basecolor")) else arr

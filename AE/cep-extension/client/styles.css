@@ -1,13 +1,15 @@
-/* AMVFX CEP panel — ink-black stage, gel accents (desktop identity). */
+/* AMVFX CEP panel — flat studio tokens (Phase 4): single column,
+   preview top, inspector below, chain/timeline bottom strip,
+   flat panels, 1px dividers, single accent. No gradients/glass/neon. */
 :root{
   color-scheme:dark;
   --bg:#0b0b12; --panel:#151522; --panel2:#1c1c2e; --ink:#f2f2fa;
   --muted:#9a9ab5; --line:#2c2c44; --accent:#ff4d8d; --accent2:#37e0ff;
-  --ok:#3ddc97; --warn:#ffb84d; --err:#ff5d5d; --pad:12px; --radius:12px;
+  --ok:#3ddc97; --warn:#ffb84d; --err:#ff5d5d; --pad:12px; --radius:6px;
   /* Desktop design tokens, panel scale (bundle 8 parity): one
      spacing scale, one control height, one type rhythm. */
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px;
-  --radius-s:8px; --control-h:32px; --line-h:1.45;
+  --radius-s:6px; --control-h:32px; --line-h:1.45;
 }
 body[data-theme="sakura"]{--bg:#17101a;--panel:#221627;--panel2:#2c1c33;--accent:#ff8fb8;--accent2:#ffd1e3}
 body[data-theme="neon"]{--bg:#050914;--panel:#0a1226;--panel2:#101b38;--accent:#37e0ff;--accent2:#b6ff4d}
@@ -19,7 +21,7 @@ body[data-density="compact"]{--pad:7px}
 html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--ink);
   font-family:"Segoe UI",system-ui,-apple-system,sans-serif;font-size:12px;
   line-height:var(--line-h);overflow:hidden}
-#bgMedia{position:fixed;inset:0;z-index:0;opacity:.28;overflow:hidden;pointer-events:none}
+#bgMedia{position:fixed;inset:0;z-index:0;opacity:.10;overflow:hidden;pointer-events:none}
 #bgMedia img,#bgMedia video{width:100%;height:100%;object-fit:cover}
 /* Fixed chrome, scrolling tab body: header/tabs/status never
    scroll away and no tab is one endless page scroll (desktop
@@ -31,10 +33,10 @@ html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--ink);
   padding-right:var(--space-1);scrollbar-gutter:stable}
 header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .brand{display:flex;gap:10px;align-items:center}
-.mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+.mark{width:34px;height:34px;border-radius:6px;display:grid;place-items:center;
   font-weight:800;font-size:19px;color:#0b0b12;
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
-  box-shadow:0 4px 18px rgba(0,0,0,.5)}
+  background:var(--accent),var(--accent));
+  border:1px solid var(--line)}
 .brandName{font-weight:800;letter-spacing:.14em;font-size:15px}
 .brandSub{color:var(--muted);font-size:10px;letter-spacing:.06em}
 .pill{border:1px solid var(--line);border-radius:999px;padding:2px 8px;
@@ -44,12 +46,12 @@ header{display:flex;align-items:center;justify-content:space-between;margin-bott
 .pill.err{color:var(--err);border-color:var(--err)}
 #tabs{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-bottom:var(--space-2)}
 #tabs button{flex:1 1 30%;min-width:62px;min-height:var(--control-h);
-  padding:6px 4px;border-radius:10px;font-size:12px;line-height:1.25;
+  padding:6px 4px;border-radius:6px;font-size:12px;line-height:1.25;
   border:1px solid var(--line);background:var(--panel);color:var(--muted);
   cursor:pointer;font-weight:600;transition:all .18s}
 #tabs button:hover{color:var(--ink);transform:translateY(-1px)}
 #tabs button.active{color:#0b0b12;border-color:transparent;
-  background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  background:var(--accent),var(--accent))}
 .tab{display:none;animation:fade .22s ease}
 .tab.active{display:block}
 /* Animations off / OS reduced motion: ALL motion stops, not just
@@ -69,33 +71,33 @@ input[type=range]{accent-color:var(--accent)}
 .row>*{flex:1}.row .slim{flex:0 0 auto}.row.center{align-items:center}
 .grow{flex:1}
 button{width:100%;margin-top:var(--space-2);min-height:var(--control-h);
-  padding:7px 8px;border-radius:10px;border:0;font:inherit;
+  padding:7px 8px;border-radius:6px;border:0;font:inherit;
   cursor:pointer;font-weight:700;background:var(--panel2);color:var(--ink);
   transition:transform .15s,filter .15s}
 button:hover{filter:brightness(1.15)}button:active{transform:scale(.98)}
-button.primary{color:#0b0b12;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+button.primary{color:#0b0b12;background:var(--accent),var(--accent))}
 button.big{padding:11px;font-size:13px}
 button.ghost{border:1px solid var(--line);background:transparent;color:var(--ink)}
 button.slim{width:auto;margin-top:0;padding:7px 10px}
 button:disabled{opacity:.45;cursor:wait}
 .check{display:flex;gap:7px;align-items:center;color:var(--ink)}
 .hint{color:var(--muted);line-height:1.45}
-.status{padding:8px 10px;border-radius:10px;background:var(--panel);
+.status{padding:8px 10px;border-radius:6px;background:var(--panel);
   border:1px solid var(--line);margin-bottom:8px;line-height:1.4;word-break:break-word}
 .status.err{border-color:var(--err);color:#ffd7d7}
 .status.ok{border-color:var(--ok)}
 #progressWrap{height:8px;border-radius:99px;background:var(--panel2);
   overflow:hidden;margin-bottom:8px}
 #progressBar{height:100%;width:0;border-radius:99px;
-  background:linear-gradient(90deg,var(--accent),var(--accent2));
+  background:var(--accent),var(--accent));
   transition:width .25s}
 #log{max-height:130px;overflow:auto;background:#07070d;border:1px solid var(--line);
-  border-radius:10px;padding:8px;font-size:10px;color:#b9f3d8;white-space:pre-wrap}
+  border-radius:6px;padding:8px;font-size:10px;color:#b9f3d8;white-space:pre-wrap}
 .hidden{display:none!important}
 .chips{display:flex;flex-wrap:wrap;gap:5px}
 .chip{padding:5px 10px;border-radius:999px;border:1px solid var(--line);
   background:var(--panel);color:var(--muted);cursor:pointer;font-weight:600}
-.chip.on{color:#0b0b12;background:linear-gradient(90deg,var(--accent),var(--accent2));border-color:transparent}
+.chip.on{color:#0b0b12;background:var(--accent),var(--accent));border-color:transparent}
 .previewBox{margin-top:9px;border-radius:var(--radius);overflow:hidden;border:1px solid var(--line)}
 .previewBox img,.previewBox video{width:100%;display:block}
 .passList{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
@@ -109,7 +111,7 @@ button:disabled{opacity:.45;cursor:wait}
 .queueRow .qName{flex:1;min-width:0;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
 .queueRow .qStatus{font-weight:700;text-transform:capitalize}
-.queueRow[data-status="running"] .qStatus{color:var(--accent2)}
+.queueRow[data-status="running"] .qStatus{color:var(--accent)}
 .queueRow[data-status="done"] .qStatus{color:var(--ok)}
 .queueRow[data-status="failed"] .qStatus,
 .queueRow[data-status="cancelled"] .qStatus{color:var(--err)}
@@ -149,10 +151,10 @@ details.group>summary{cursor:pointer;font-weight:700;font-size:12px;
   letter-spacing:.04em;padding:9px 0 5px;list-style:none;
   display:flex;align-items:center;gap:var(--space-2)}
 details.group>summary::-webkit-details-marker{display:none}
-details.group>summary::before{content:"▸";color:var(--accent2);
+details.group>summary::before{content:"▸";color:var(--accent);
   transition:transform .15s}
 details.group[open]>summary::before{transform:rotate(90deg)}
-details.group>summary:focus-visible{outline:2px solid var(--accent2);
+details.group>summary:focus-visible{outline:2px solid var(--accent);
   outline-offset:2px;border-radius:4px}
 body.no-anim details.group>summary::before{transition:none}
 .emptyState{margin:var(--space-2) 0;color:var(--muted)}
@@ -167,12 +169,12 @@ body.no-anim details.group>summary::before{transition:none}
 .sliderRow output{text-align:right;font-variant-numeric:tabular-nums}
 .swatches{display:flex;gap:8px;flex-wrap:wrap}
 .swatch{width:30px;height:30px;border-radius:50%;cursor:pointer;border:2px solid var(--line);padding:0}
-.swatch:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+.swatch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Keyboard focus was visible only on accent swatches: tabbing the
    panel moved through buttons/inputs/chips with no visible ring. */
 button:focus-visible,input:focus-visible,select:focus-visible,
 .chip:focus-visible,.libCard:focus-visible,.thumb:focus-visible{
-  outline:2px solid var(--accent2);outline-offset:2px}
+  outline:2px solid var(--accent);outline-offset:2px}
 .swatch.on{border-color:#fff;transform:scale(1.12)}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
@@ -186,7 +188,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,
   overflow-wrap:anywhere}
 #tab-color select.grow{flex:1;min-width:0}
 /* Forced-colors (Windows High Contrast) parity with the desktop:
-   gradient-only state (active tab, chip.on, primary button, progress
+   accent-only state (active tab, chip.on, primary button, progress
    fill) is dropped by the browser in this mode, and the decorative
    panel background would sit under system-coloured text. Restate
    state in Highlight/HighlightText; swatches keep real colours. */

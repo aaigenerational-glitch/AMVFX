@@ -228,13 +228,17 @@ def resolve(input_path, output_mode=None, exr_companion=None,
             "warnings": warnings}
 
 
-def describe(resolved, passes, starting_frame=None):
+def describe(resolved, passes, starting_frame=None,
+             exr_written=None):
     """Exact files a job will produce, for UI/manifest honesty.
 
     ``starting_frame`` (or resolved["starting_frame"]) is reflected
     in the frame pattern: a job numbered from frame 100 used to
     describe itself as frame_%04d, implying a frame_0000 that will
-    never exist."""
+    never exist. ``exr_written=False`` (companion requested but
+    OpenEXR unavailable) drops the EXR entry: the manifest used to
+    list exr/frame_%04d.exr for a folder that was never written,
+    so hosts chased a missing sequence. None = planned (preflight)."""
     mode = resolved["mode"]
     if starting_frame is None:
         starting_frame = resolved.get("starting_frame", 0)
@@ -250,7 +254,8 @@ def describe(resolved, passes, starting_frame=None):
         files += [f"{p}/frame_%04d{ext}{suffix}" for p in passes]
     elif mode == "video":
         files += [f"{p}.{resolved['video_container']}" for p in passes]
-    if mode == "exr" or resolved["exr_companion"]:
+    if mode == "exr" or (resolved["exr_companion"]
+                          and exr_written is not False):
         files.append(
             f"exr/frame_%04d.exr{suffix} (multi-layer, all passes)")
     files.append("manifest.json")
@@ -303,7 +308,11 @@ def validate_collision_policy(policy):
 def _managed_frame_files(out_dir, passes):
     """Relative paths of frame files AMVFX itself writes."""
     found = []
-    for sub in list(passes) + ["exr", "relit"]:
+    # relit_exr: the relight also-EXR companion's own folder
+    # (v0.290.0) -- omitted here, a Generate overwrite left the
+    # previous clip's relit EXR beside the new manifest and
+    # collision_policy='fail' never saw it.
+    for sub in list(passes) + ["exr", "relit", "relit_exr"]:
         folder = os.path.join(out_dir, sub)
         if not os.path.isdir(folder):
             continue
@@ -403,7 +412,8 @@ def clean_managed_outputs(out_dir, passes, warnings=None):
                     f"previous job ({exc}) — it may describe the "
                     "old job; close any app holding it and delete "
                     "it manually")
-    for sub in list(passes) + ["exr", "relit", "preset_previews"]:
+    for sub in list(passes) + ["exr", "relit", "relit_exr",
+                               "preset_previews"]:
         try:
             os.rmdir(os.path.join(out_dir, sub))  # only if now empty
         except OSError:
@@ -449,6 +459,20 @@ _CODEC_PROFILES = {
     "h265": ("main", "main10", "main12"),
     "vp9": (),
     "prores": (),
+}
+# Profiles that are NOT 8-bit 4:2:0: the pixel format that makes
+# the stream actually that profile. -profile:v alone does not
+# change the pixel format (x264/x265 profile restricts tools;
+# pix_fmt carries bit depth/chroma), so high10/main10/main12/
+# high422/high444 used to encode plain 8-bit yuv420p while the
+# manifest claimed the requested profile. Software encoders only:
+# the hardware paths here feed 8-bit nv12/yuv420p surfaces.
+CODEC_PROFILE_PIX_FMT = {
+    "high10": "yuv420p10le",
+    "high422": "yuv422p10le",
+    "high444": "yuv444p10le",
+    "main10": "yuv420p10le",
+    "main12": "yuv420p12le",
 }
 _CODEC_LEVELS = {
     "h264": ("1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2",
@@ -629,6 +653,16 @@ def validate_options(options, mode=None, image_format=None,
             f"no {codec} encoder here -- {codec} encodes in "
             "software; set hardware_encoding='software' (or 'auto' "
             "to fall back with a note)")
+    if opts["codec_profile"] in CODEC_PROFILE_PIX_FMT and \
+            opts["hardware_encoding"] not in ("software", "auto"):
+        raise ValueError(
+            f"codec_profile={opts['codec_profile']!r} needs the "
+            f"{CODEC_PROFILE_PIX_FMT[opts['codec_profile']]} pixel "
+            "format, which the hardware encoders here cannot feed "
+            "(they take 8-bit surfaces, so the movie would silently "
+            "be 8-bit 4:2:0) -- set hardware_encoding='software' "
+            "(or 'auto', which falls back to software with a note) "
+            "or clear codec_profile")
     if codec == "prores" and opts["rate_control"] != "crf":
         raise ValueError(
             "ProRes quality is fixed by prores_profile; "
@@ -723,6 +757,37 @@ def scoped_options(opts, mode=None, image_format=None, codec=None,
     if mode == "exr" or exr_companion:
         keep.update(("exr_depth", "exr_compression"))
     return {k: opts[k] for k in sorted(keep) if k in opts}
+
+
+# ~100 MP: one float32 RGBA pass frame is ~1.6 GB there, before
+# the other passes -- a resize typo used to pass validation,
+# burn the whole generate, then OOM/fail at export.
+MAX_OUTPUT_PIXELS = 100_000_000
+
+
+def validate_output_geometry(width, height, opts):
+    """(w, h) the export will write, refusing impossible crop /
+    absurd resize against the REAL source dimensions. Callers
+    with decoded frames run this BEFORE model work: crop_left=
+    5000 on a 1920-wide clip used to validate clean, generate
+    for minutes, and only fail in transform_frame at export."""
+    try:
+        w, h = output_dimensions(width, height, opts)
+    except ValueError:
+        raise ValueError(
+            f"crop top={opts.get('crop_top', 0)} "
+            f"bottom={opts.get('crop_bottom', 0)} "
+            f"left={opts.get('crop_left', 0)} "
+            f"right={opts.get('crop_right', 0)} leaves nothing of "
+            f"the {width}x{height} source -- reduce the crop so "
+            "at least one pixel remains") from None
+    if w * h > MAX_OUTPUT_PIXELS:
+        raise ValueError(
+            f"resize would export {w}x{h} ({w * h / 1e6:.0f} MP, "
+            f"over the {MAX_OUTPUT_PIXELS // 1_000_000} MP budget "
+            "-- each float pass frame alone would need gigabytes) "
+            "-- reduce resize_width/resize_height/resize_percent")
+    return w, h
 
 
 def output_dimensions(width, height, opts):

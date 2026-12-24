@@ -49,6 +49,8 @@ Resolve scripting API: uses the standard `DaVinciResolveScript`
 module when run inside Resolve; outside Resolve it prints the plan
 (dry-run) so the import list can be checked anywhere.
 """
+# WORK order parity (Phase 4): Generate (bin import) -> Relight -> Color Correction -> Timeline (passes/timeline stacks) -> Stage; names stay AMVFX_<job>_passes / AMVFX <layer>.
+
 import hashlib
 import json
 import os
@@ -58,7 +60,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.292.0"
+__version__ = "0.300.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]

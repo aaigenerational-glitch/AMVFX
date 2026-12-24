@@ -53,7 +53,8 @@ def test_relight_preset_categories_and_descriptions():
     assert set(relight.PRESET_CATEGORIES) == set(relight.PRESETS)
     assert set(relight.PRESET_DESCRIPTIONS) == set(relight.PRESETS)
     assert set(relight.PRESET_CATEGORIES.values()) == {
-        "Clean", "Daylight", "Warm", "Night", "Genre"}
+        "Clean", "Daylight", "Warm", "Night", "Genre",
+        "Stage", "Neon"}
     for name in relight.preset_names():
         assert relight.preset_category(name)
         assert len(relight.preset_description(name)) > 20
@@ -262,7 +263,7 @@ def test_wall_and_overlap_css():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.292.0"
-    assert "## v0.292.0" in _read("CHANGELOG.md")
-    assert '__version__ = "0.292.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.292.0"' in _read("desktop", "package.json")
+    assert _read("VERSION").strip() == "0.300.0"
+    assert "## v0.295.0" in _read("CHANGELOG.md")
+    assert '__version__ = "0.300.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.300.0"' in _read("desktop", "package.json")

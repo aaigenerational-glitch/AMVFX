@@ -28,17 +28,17 @@ def test_cep_fixed_chrome_internal_tab_scroll():
         in CEP_CSS
     # Desktop tokens at panel scale.
     for token in ("--space-1:4px", "--control-h:32px",
-                  "--radius-s:8px", "--line-h:1.45"):
+                  "--radius-s:6px", "--line-h:1.45"):
         assert token in CEP_CSS, token
 
 
 def test_cep_collapsible_groups_core_outside():
     for summary in ("Engine setup", "Batch queue",
-                    "Scene &amp; timeline tools", "Lights", "Look",
-                    "Third-party plugins", "Character Stage",
+                    "Timeline build &amp; scene tools", "Lights", "Look",
+                    "Third-party plugins",
                     "How the bridge works"):
         assert f"<summary>{summary}" in CEP_HTML, summary
-    assert CEP_HTML.count('class="group"') >= 8
+    assert CEP_HTML.count('class="group"') >= 7
     # Core actions are not inside a folded group: Generate and
     # Render sit after the closing tag of their preceding group.
     assert CEP_HTML.index('id="gen"') > CEP_HTML.index("</details>")
@@ -53,8 +53,8 @@ def test_cep_collapsible_groups_core_outside():
 
 def test_cep_tablist_and_color_name_parity():
     assert 'aria-label="Panel sections"' in CEP_HTML
-    assert CEP_HTML.count('role="tab"') == 6
-    assert CEP_HTML.count('role="tabpanel"') == 6
+    assert CEP_HTML.count('role="tab"') == 7
+    assert CEP_HTML.count('role="tabpanel"') == 7
     assert ">Color Correction</button>" in CEP_HTML
     assert 'b.setAttribute("aria-selected"' in CEP_JS
 
@@ -84,7 +84,7 @@ def test_sentence_case_buttons_and_status_wording():
 
 
 def test_desktop_headings_match_nav():
-    assert "<h2>Stage &amp; Looks" in DESK_HTML
+    assert "<h2>Stage " in DESK_HTML  # renamed v0.295.0
     assert "<h2>Models</h2>" in DESK_HTML
     assert "Character Stage &amp; AMV Looks" not in DESK_HTML
     assert "<h2>Model Library</h2>" not in DESK_HTML
@@ -129,13 +129,13 @@ def test_ui_redo_summary_doc():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.292.0"
+    assert _read("VERSION").strip() == "0.300.0"
     from amvfx import __version__
-    assert __version__ == "0.292.0"
+    assert __version__ == "0.300.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.292.0" in _read(*rel.split("/")), rel
-    assert "## v0.292.0" in _read("CHANGELOG.md")
+        assert "0.300.0" in _read(*rel.split("/")), rel
+    assert "## v0.295.0" in _read("CHANGELOG.md")

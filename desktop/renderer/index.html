@@ -23,18 +23,20 @@
         title="Command palette — jump to a tab, tool, effect, preset or action (Ctrl+K)">⌕<span>Ctrl K</span></button>
     </div>
     <nav id="nav-items" aria-label="Sections">
-      <button data-section="home" class="active" aria-current="page"><span aria-hidden="true">◆</span>Home</button>
-      <button data-section="generate"><span aria-hidden="true">✦</span>Generate Passes</button>
-      <button data-section="relight"><span aria-hidden="true">☀</span>Anime Relight</button>
-      <button data-section="stage"><span aria-hidden="true">◐</span>Stage &amp; Looks</button>
-      <button data-section="color"><span aria-hidden="true">◑</span>Color Correction</button>
-      <button data-section="presets"><span aria-hidden="true">▦</span>Presets</button>
-      <button data-section="models"><span aria-hidden="true">⬇</span>Models</button>
-      <button data-section="extensions"><span aria-hidden="true">⧉</span>Extensions</button>
-      <button data-section="updates"><span aria-hidden="true">↻</span>Updates</button>
-      <button data-section="latest"><span aria-hidden="true">★</span>Latest Update</button>
-      <button data-section="archive"><span aria-hidden="true">☰</span>Update Archive</button>
-      <button data-section="settings"><span aria-hidden="true">⚙</span>Customize</button>
+      <div class="nav-group" aria-hidden="true">Work</div>
+      <button data-section="home" class="active" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>Home</button>
+      <button data-section="generate"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 10h4M3 15h4M17 10h4M17 15h4"/></svg>Generate</button>
+      <button data-section="relight"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>Relight</button>
+      <button data-section="color"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 010 18z" fill="currentColor" stroke="none"/></svg>Color Correction</button>
+      <button data-section="timeline"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h15"/><path d="M8 3v18" stroke-dasharray="2 2"/></svg>Timeline</button>
+      <button data-section="stage"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>Stage</button>
+      <div class="nav-group" aria-hidden="true">Library</div>
+      <button data-section="presets"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>Looks &amp; Presets</button>
+      <button data-section="models"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>Models</button>
+      <div class="nav-group" aria-hidden="true">System</div>
+      <button data-section="extensions"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v4a6 6 0 01-12 0z"/><path d="M12 19v2"/></svg>Extensions</button>
+      <button data-section="updates"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 11-2.3-5.6M20 3v5h-5"/></svg>Updates</button>
+      <button data-section="settings"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>Customize</button>
     </nav>
     <div class="nav-foot">Passes · Relight · AE / Blender / Resolve
       <button type="button" id="shortcuts-open"
@@ -61,6 +63,12 @@
         <button type="button" id="engine-banner-dismiss"
           aria-label="Dismiss engine offline banner">Dismiss</button>
       </div>
+    </div>
+    <div id="job-context" class="job-context" aria-label="Current job">
+      <span class="job-context-label">Job</span>
+      <input id="ctx-job" aria-label="Current job folder (shared by Generate, Relight, Color Correction, Timeline and Stage)" placeholder="No job yet — generate passes or pick a job folder">
+      <button type="button" id="ctx-pick">Browse…</button>
+      <span id="ctx-passes" class="ctx-passes" role="status"></span>
     </div>
     <!-- HOME -->
     <section id="section-home" class="section active" aria-label="Home">
@@ -577,7 +585,55 @@
           Relight whole scene — bypass alpha (character + background)</label>
         <div class="row"><button id="rel-plate-btn">Export character plate for staging</button>
           <label class="check"><input type="checkbox" id="rel-plate-premult"> Premultiplied plate</label></div>
-                <label class="check"><input type="checkbox" id="rel-live" checked>
+        <details class="format-options" id="rel-clean-plate-group">
+          <summary>Clean plate + background depth (wide shots)</summary>
+          <p class="hint">Removes the character and fills the background
+            (Poisson inpainting — filled, not recovered detail), plus
+            background depth so the room behind can be lit/staged.
+            Hero-frame mode applies one solved plate across the range
+            (static/slow-pan backgrounds).</p>
+          <div class="row">
+            <label>Mode <select id="rel-clean-mode">
+              <option value="hero">Hero frame (one plate)</option>
+              <option value="per-frame">Per frame (slower)</option>
+            </select></label>
+            <label>Hero frame <input type="number" id="rel-clean-hero"
+              min="0" step="1" value="0"></label>
+            <label>Mask grow (px) <input type="number" id="rel-clean-dilate"
+              min="0" max="64" step="1" value="2"></label>
+            <label>Background light <input type="number" id="rel-clean-bglight"
+              min="0" max="2" step="0.1" value="0"
+              title="0 = plate only; above 0 also exports a plate lit by its background depth, tied to the key light direction"></label>
+          </div>
+          <div class="row"><button id="rel-clean-plate-btn">Export clean plate</button></div>
+          <div class="row">
+            <figure><img id="rel-clean-before" alt="Source frame before clean plate" hidden>
+              <figcaption class="hint">Before</figcaption></figure>
+            <figure><img id="rel-clean-after" alt="Clean plate after character removal" hidden>
+              <figcaption class="hint">Clean plate</figcaption></figure>
+          </div>
+        </details>
+                <details class="format-options" id="rel-depth-mesh-group">
+          <summary>Background mesh + Cycles / Z-Stack v2 (WIP - experimental, may not work yet)</summary>
+          <p class="hint">Clean-plate background depth becomes an
+            OBJ/PLY grid mesh with UVs, the character a silhouette
+            extrude, plus a generated Blender Cycles build script
+            (mesh + plate texture + camera + rig lights). After
+            Effects gets Z-Stack v2 layered 3D — AE cannot
+            displace a plate into a true mesh.</p>
+          <div class="row">
+            <label>Mesh step (px) <input type="number" id="rel-mesh-step"
+              min="1" max="64" step="1" value="4"></label>
+            <label>Camera FOV° <input type="number" id="rel-mesh-fov"
+              min="5" max="170" step="1" value="50"></label>
+            <label>Character <select id="rel-mesh-char">
+              <option value="extrude">Silhouette extrude</option>
+              <option value="plane">Depth plane</option>
+            </select></label>
+          </div>
+          <div class="row"><button id="rel-depth-mesh-btn">Export depth mesh + Blender build</button></div>
+        </details>
+        <label class="check"><input type="checkbox" id="rel-live" checked>
           Live relight in player (updates while playing, dragging sliders, or dragging the ☀ light on the preview)</label>
         <div class="row"><button type="button" id="rel-grab-still"
           title="Render this relit frame and save it to the gallery stills library (compare it in Color Correction)">Grab still to gallery</button></div>
@@ -706,8 +762,8 @@
     </section>
 
     <!-- STAGE & LOOKS (WIP) -->
-    <section id="section-stage" class="section" aria-label="Stage and Looks">
-      <h2>Stage &amp; Looks <span class="pill">WIP</span></h2>
+    <section id="section-stage" class="section" aria-label="Stage">
+      <h2>Stage <span class="pill">WIP</span></h2>
       <div class="panel">
         <h3>Character Stage</h3>
         <p class="hint">Place an alpha-isolated character on your background
@@ -721,7 +777,9 @@
         <label for="stage-plate">Background plate (image, or a job folder)</label>
         <div class="row"><input id="stage-plate" placeholder="/path/to/plate.png or job folder">
           <button id="stage-plate-pick">Browse…</button>
-          <button id="stage-plate-job">Use Relight job</button></div>
+          <button id="stage-plate-job">Use Relight job</button>
+          <button id="stage-depth-mesh" title="Export the WIP background depth mesh + Blender Cycles build from the Relight job">Depth mesh / Cycles (WIP)</button>
+          <button id="stage-clean-plate" title="Use the clean plate exported from the Relight job as the background">Use clean plate</button></div>
         <div class="stage-picker-previews">
           <figure class="stage-picker-preview" id="stage-char-preview">
             <div class="stage-picker-media stage-picker-checker">
@@ -1227,8 +1285,54 @@
     </section>
 
     <!-- PRESETS -->
-    <section id="section-presets" class="section" aria-label="Presets">
-      <h2>Presets</h2>
+    <!-- TIMELINE (top-level, under Color Correction) -->
+    <section id="section-timeline" class="section tl-section" aria-label="Timeline">
+      <div class="studio-head">
+        <h2>Timeline</h2>
+        <span class="hint">Layers, playhead and preview — the same
+          timeline engine Relight used to host, now its own
+          workspace. Preview mirrors the Relight frame at the
+          playhead; Render timeline composites every layer.</span>
+        <span class="pill" title="Composite preview is not live yet">WIP - experimental, may not work yet</span>
+      </div>
+      <div class="tl-workspace">
+        <aside class="tl-sources" aria-label="Layer sources">
+          <h3>Sources</h3>
+          <p class="hint">Add layers from the job's passes, relit
+            render, colour render, character plate and overlays
+            with the toolbar below the preview. Edit a layer's
+            look in its home studio:</p>
+          <button type="button" data-goto="relight">Edit lights in Relight</button>
+          <button type="button" data-goto="color">Edit grade in Color Correction</button>
+          <button type="button" data-goto="stage">Stage character</button>
+          <button type="button" data-goto="generate">Generate passes</button>
+        </aside>
+        <div class="tl-centre">
+          <div class="tl-preview" id="tl-preview-box">
+            <img id="tl-preview" alt="Timeline preview at the playhead">
+            <div class="player-empty" id="tl-preview-empty">Pick a job
+              (bar above) — layers and preview appear here</div>
+          </div>
+          <div class="player-controls tl-transport">
+            <button type="button" id="tl-prev" aria-label="Previous frame">⏮</button>
+            <button type="button" id="tl-play" aria-label="Play or pause">▶</button>
+            <button type="button" id="tl-next" aria-label="Next frame">⏭</button>
+            <span class="player-time" id="tl-frame-readout">frame –</span>
+            <span class="hint">Space play · ←/→ frame · Ctrl+Shift+D split</span>
+          </div>
+        </div>
+        <aside class="tl-inspector-rail" aria-label="Selected layer">
+          <h3>Layer</h3>
+          <p class="hint" id="tl-inspector-note" role="status">Select a
+            layer lane below — blend, opacity keyframes, trim and
+            transitions edit in the inspector row under the lanes.</p>
+        </aside>
+      </div>
+      <div id="tl-editor-host"></div>
+    </section>
+
+    <section id="section-presets" class="section" aria-label="Looks and Presets">
+      <h2>Looks &amp; Presets</h2>
       <p class="hint">One shelf for everything: relight presets,
         your custom presets, AMV looks, custom looks and Color
         Correction stack presets. Custom items are yours forever —
@@ -1364,19 +1468,21 @@
       <h3>What's new</h3>
       <div id="update-changelog" class="cards changelog-cards"></div>
       <div class="row">
-        <button type="button" data-goto="latest">Latest Update</button>
+        <button type="button" data-goto="latest">Latest update</button>
         <button type="button" data-goto="archive">Full update archive</button>
       </div>
     </section>
 
     <!-- LATEST UPDATE -->
     <section id="section-latest" class="section" aria-label="Latest Update">
+      <div class="row"><button type="button" data-goto="updates">← Updates</button></div>
       <h2>Latest Update</h2>
       <div class="panel" id="latest-update"><p class="hint">Loading…</p></div>
     </section>
 
     <!-- UPDATE ARCHIVE -->
     <section id="section-archive" class="section" aria-label="Update Archive">
+      <div class="row"><button type="button" data-goto="updates">← Updates</button></div>
       <h2>Update Archive</h2>
       <p class="hint">Every AMVFX version from the original release to today.</p>
       <div id="archive-list"></div>

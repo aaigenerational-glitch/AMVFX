@@ -2449,4 +2449,242 @@ button[aria-pressed="true"]#rel-focus-preview{
   #rel-light-gizmo:focus-visible{
     outline:2px solid Highlight}
   .proxy-quality,.work-area-note{color:CanvasText}
+  .job-context,.tl-sources,.tl-inspector-rail,.tl-preview,
+  .rel-mini-strip{border:1px solid CanvasText}
+  /* Phase 2 surfaces. */
+  .rel-rig-chain,.rig-card,.rel-tool-cell,.look-card{
+    border:1px solid CanvasText;background:Canvas;
+    color:CanvasText}
+  .rig-card.selected,.rel-tool-cell[aria-pressed="true"]{
+    outline:2px solid Highlight}
+  /* Phase 3 surfaces. */
+  .stage-browser,.stage-inspector,.stage-centre,.stage-group,
+  .cc-overflow-menu{border:1px solid CanvasText;
+    background:Canvas;color:CanvasText}
+  .studio-deck-tabs button[aria-pressed="true"],
+  .stage-chain-card.selected{outline:2px solid Highlight}
+}
+
+/* Phase 2 Relight MBL re-skin (v0.296.0): same grammar as CC --
+   preset rail left, preview centre, tools/inspector right, rig
+   chain bottom. Flat panel surfaces, no gradient/glass/neon.
+   Centre never below 480px while rails sit beside it; rails
+   stack at/below 1380px (1280 viewport) instead of crushing. */
+#content:has(> #section-relight.active){overflow:hidden}
+.mbl-grid{grid-template-columns:var(--studio-rail-l)
+  minmax(480px,1fr) var(--studio-rail-r);gap:var(--studio-gap)}
+.mbl-grid.has-splitters{grid-template-columns:
+  var(--rel-left-w,240px) 8px minmax(480px,1fr) 8px
+  var(--rel-right-w,320px)}
+.look-card,.cc-look-card{border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);background:var(--panel2,var(--panel))}
+.look-card:hover,.cc-look-main:hover{border-color:var(--accent)}
+.rel-tools-grid{display:grid;grid-template-columns:repeat(3,1fr);
+  gap:6px;margin-bottom:8px}
+.rel-tool-cell{padding:8px 4px;font-size:12px;border-radius:9px;
+  border:1px solid var(--studio-border);background:var(--panel);
+  color:var(--text);text-align:center}
+.rel-tool-cell[aria-pressed="true"]{outline:2px solid var(--accent);
+  outline-offset:-2px}
+.rel-rig-chain{flex:0 0 auto;border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);background:var(--panel);
+  padding:8px 10px;margin-top:var(--studio-gap)}
+.rig-chain-head{display:flex;gap:10px;align-items:baseline;
+  flex-wrap:wrap}
+.rig-chain-strip{display:flex;gap:8px;overflow-x:auto;
+  overflow-y:hidden;padding:6px 2px 2px;align-items:stretch}
+.rig-card{flex:0 0 168px;border:1px solid var(--studio-border);
+  border-radius:10px;padding:7px 9px;background:var(--panel2,var(--panel));
+  display:flex;flex-direction:column;gap:4px}
+.rig-card.selected{outline:2px solid var(--accent);
+  outline-offset:-2px}
+.rig-card.bypassed{opacity:.55}
+.rig-card-top{display:flex;gap:6px;align-items:center}
+.rig-card-name{flex:1;display:flex;gap:6px;align-items:center;
+  text-align:left;padding:5px 7px;font-size:13px;font-weight:700;
+  min-width:0}
+.rig-icon{width:16px;height:16px;flex:0 0 16px}
+.rig-card-meta{font-size:11px;color:var(--muted)}
+.rig-amount{display:flex;gap:6px;align-items:center;
+  font-size:11px;color:var(--muted)}
+.rig-amount input{flex:1;min-width:0}
+.rig-add{flex:0 0 110px;border:1px dashed var(--studio-border);
+  border-radius:10px;background:transparent;color:var(--text);
+  font-size:13px}
+button[aria-pressed="true"]#rel-hold-before{
+  outline:2px solid var(--accent);outline-offset:-2px}
+.rel-scope-mode{display:flex;gap:6px;align-items:center;
+  font-size:12px;color:var(--muted);margin:4px 0}
+@media (max-width:1380px){
+  #content:has(> #section-relight.active){overflow-y:auto}
+  #section-relight.active{height:auto;min-height:100%}
+  .mbl-grid,.mbl-grid.has-splitters{grid-template-columns:1fr;
+    overflow-y:visible}
+  .mbl-looks,.mbl-tools{overflow:visible}
+  .mbl-centre{min-height:420px}
+  .studio-splitter{display:none}
+}
+
+/* Phase 0+1 shell (v0.295.0): grouped nav, drawn icons, shared
+   job-context bar, one studio skeleton, Timeline workspace.
+   Regions own their scroll; centre never below 480px while the
+   rails are beside it (rails stack under 1100px instead). */
+:root{--studio-rail-l:240px;--studio-rail-r:320px;--studio-gap:12px;
+  --studio-radius:14px;--studio-border:#ffffff1f}
+.nav-group{font-size:11px;font-weight:700;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--muted);opacity:.75;
+  padding:10px 14px 2px}
+#app.nav-horizontal .nav-group{padding:0 4px;align-self:center}
+.nav-icon{width:18px;height:18px;flex:0 0 18px}
+.job-context{display:none;gap:8px;align-items:center;
+  padding:8px 12px;margin-bottom:12px;border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);background:var(--panel)}
+body[data-section="home"] .job-context,
+body[data-section="generate"] .job-context,
+body[data-section="relight"] .job-context,
+body[data-section="color"] .job-context,
+body[data-section="timeline"] .job-context,
+body[data-section="stage"] .job-context{display:flex}
+.job-context-label{font-size:11px;font-weight:700;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--muted)}
+#ctx-job{flex:1;min-width:0}
+.ctx-passes{font-size:12px;color:var(--muted);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:38%}
+.studio-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.studio-head h2{margin:0}
+.studio-head .hint{flex:1;min-width:220px}
+#content:has(> #section-timeline.active){overflow:hidden}
+#section-timeline.active{display:flex;flex-direction:column;
+  height:100%;min-height:0;gap:var(--studio-gap)}
+.tl-workspace{display:grid;gap:var(--studio-gap);flex:1;min-height:0;
+  grid-template-columns:var(--studio-rail-l) minmax(480px,1fr) var(--studio-rail-r)}
+.tl-sources,.tl-inspector-rail{display:flex;flex-direction:column;
+  gap:8px;min-height:0;overflow-y:auto;padding:12px;
+  border:1px solid var(--studio-border);border-radius:var(--studio-radius);
+  background:var(--panel)}
+.tl-sources h3,.tl-inspector-rail h3{margin:0;font-size:13px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.tl-centre{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
+.tl-preview{position:relative;flex:1;min-height:0;display:flex;
+  align-items:center;justify-content:center;background:#000;
+  border:1px solid var(--studio-border);border-radius:var(--studio-radius);
+  overflow:hidden}
+.tl-preview img{max-width:100%;max-height:100%;object-fit:contain}
+.tl-transport{flex:0 0 auto}
+#tl-editor-host{flex:0 1 300px;min-height:170px;display:flex;flex-direction:column}
+#tl-editor-host .rel-timeline{flex:1;min-height:0}
+.rel-mini-strip{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+  padding:8px 12px;border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);background:var(--panel)}
+@media (max-width:1380px){
+  .tl-workspace{grid-template-columns:1fr;overflow-y:auto}
+  .tl-centre{min-height:360px}
+  #content:has(> #section-timeline.active){overflow-y:auto}
+  #section-timeline.active{height:auto;min-height:100%}
+}
+
+
+/* Phase 3 CC polish + Stage shell (v0.297.0): exact shared
+   grammar with Relight -- browser left, preview centre, one
+   deck right, chain bottom. Flat panels, 1px dividers, single
+   accent; no gradients/glass/neon on studio surfaces. Centre
+   >=480px while rails beside it; stack <=1380px. */
+.cc-col,.cc-chainbar,.cc-layer,.cc-tool,.cc-look-main,
+.stage-browser,.stage-inspector,.stage-centre{
+  background:var(--panel);border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);box-shadow:none}
+.cc-grid{grid-template-columns:var(--studio-rail-l)
+  minmax(480px,1fr) var(--studio-rail-r);gap:var(--studio-gap)}
+.cc-grid.has-splitters{grid-template-columns:
+  var(--cc-left-w,240px) 8px minmax(480px,1fr) 8px
+  var(--cc-right-w,320px)}
+.cc-head #cc-export{margin-left:auto}
+.cc-overflow{position:relative}
+.cc-overflow>summary{cursor:pointer;padding:8px 12px;
+  border:1px solid var(--studio-border);border-radius:9px;
+  list-style:none}
+.cc-overflow-menu{position:absolute;right:0;top:calc(100% + 6px);
+  z-index:40;display:flex;flex-direction:column;gap:6px;
+  padding:10px;background:var(--panel);
+  border:1px solid var(--studio-border);border-radius:10px;
+  min-width:210px}
+.studio-deck-tabs{display:flex;gap:6px;flex:0 0 auto}
+.studio-deck-tabs button{flex:1;padding:7px 10px;font-size:12px;
+  border-radius:8px;border:1px solid var(--studio-border);
+  background:var(--panel);color:var(--text)}
+.studio-deck-tabs button[aria-pressed="true"]{
+  outline:2px solid var(--accent);outline-offset:-2px}
+.cc-right .cc-tools,.cc-right .cc-inspector-wrap{flex:1 1 auto;
+  min-height:0}
+.cc-right .cc-inspector-wrap{border-top:none;padding-top:0}
+.cc-group-badge{font-size:11px;color:var(--accent);
+  font-weight:700}
+.cc-layer{flex:0 0 168px;border-radius:10px;padding:7px 9px}
+.cc-layer.selected{outline:2px solid var(--accent);
+  outline-offset:-2px;box-shadow:none}
+.cc-stage-chip{color:var(--muted)}
+button[aria-pressed="true"]#cc-bypass-all,
+button[aria-pressed="true"].studio-hold-before{
+  outline:2px solid var(--accent);outline-offset:-2px}
+#content:has(> #section-stage.active){overflow:hidden}
+#section-stage.active{display:flex;flex-direction:column;
+  height:100%;min-height:0}
+.stage-studio{display:flex;flex-direction:column;
+  gap:var(--studio-gap);flex:1;min-height:0}
+.stage-head #stage-run{margin-left:auto}
+.stage-grid{display:grid;flex:1;min-height:0;
+  gap:var(--studio-gap);
+  grid-template-columns:var(--studio-rail-l)
+  minmax(480px,1fr) var(--studio-rail-r)}
+.stage-browser,.stage-inspector{display:flex;
+  flex-direction:column;gap:8px;min-width:0;min-height:0;
+  padding:12px;overflow:hidden}
+.stage-deck{flex:1;min-height:0;overflow-y:auto;
+  display:flex;flex-direction:column;gap:8px;padding-right:2px}
+.stage-deck .row{flex-wrap:wrap}
+.stage-deck input{min-width:0}
+.stage-centre{display:flex;flex-direction:column;gap:8px;
+  min-width:0;min-height:0;padding:12px;overflow:hidden}
+.stage-toolbar{display:flex;gap:8px;align-items:center;
+  flex-wrap:wrap;flex:0 0 auto}
+.stage-centre .stage-compare{flex:1;min-height:0;
+  display:flex;align-items:center;justify-content:center;
+  background:#000;border:1px solid var(--studio-border);
+  border-radius:var(--studio-radius);overflow:hidden}
+.stage-centre .stage-compare[hidden]{display:none}
+.stage-centre #stage-img{max-width:100%;max-height:100%;
+  width:auto;object-fit:contain}
+.stage-empty{flex:1;display:grid;place-items:center;
+  text-align:center;margin:0}
+.stage-centre:has(.stage-compare:not([hidden])) .stage-empty{
+  display:none}
+.stage-scopes-dock{flex:0 0 auto}
+#stage-scopes{width:100%;height:96px;display:block;
+  background:#101018;border:1px solid var(--studio-border);
+  border-radius:10px}
+.stage-inspector{overflow-y:auto}
+.stage-group{border:1px solid var(--studio-border);
+  border-radius:10px;padding:4px 10px;background:var(--panel)}
+.stage-group>summary{cursor:pointer;font-weight:700;
+  padding:7px 0;font-size:13px}
+.stage-group-body{display:flex;flex-direction:column;gap:9px;
+  padding:4px 0 10px}
+.stage-group-body label{display:flex;flex-direction:column;
+  gap:4px;font-size:12px;color:var(--muted)}
+.stage-group-body input[type="number"],
+.stage-group-body select{font-variant-numeric:tabular-nums}
+.stage-chain{margin-top:0}
+.stage-chain-card.selected{outline:2px solid var(--accent);
+  outline-offset:-2px}
+.stage-chain-why{font-size:11px;line-height:1.35}
+@media (max-width:1380px){
+  #content:has(> #section-color.active),
+  #content:has(> #section-stage.active){overflow-y:auto}
+  #section-color.active,#section-stage.active{height:auto;
+    min-height:100%}
+  .cc-grid,.cc-grid.has-splitters,.stage-grid{
+    grid-template-columns:1fr;overflow:visible}
+  .cc-centre,.stage-centre{min-height:420px}
+  .stage-browser,.stage-inspector{overflow:visible}
+  .stage-deck{overflow:visible}
 }

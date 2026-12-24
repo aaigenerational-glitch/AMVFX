@@ -851,6 +851,51 @@ PRESETS = {
         fill=dict(color="#ffe8d0", intensity=0.45),
         rim=dict(color="#fff0b0", intensity=1.3),
         ambient_color="#998877", ambient_intensity=0.25, cel_steps=0)),
+    # Phase 5 wide-shot rigs (2026-12-24): original AMVFX
+    # tunings for the stage/window/neon lighting setups wide
+    # shots need; generic descriptive names, no copied values.
+    "crimson_key": ("Crimson Key", lambda: _preset(
+        key=dict(azimuth=300, elevation=30, color="#ff2a1a",
+                 intensity=2.2),
+        fill=dict(color="#2a3550", intensity=0.3),
+        rim=dict(color="#ff6a55", intensity=1.4),
+        ambient_color="#1c0f14", ambient_intensity=0.14, cel_steps=3,
+        shadow_strength=0.65, shadow_tint="#40101c",
+        shadow_tint_strength=0.4)),
+    "stage_spot": ("Stage Spot", lambda: _preset(
+        key=dict(azimuth=335, elevation=65, color="#fff2d8",
+                 intensity=2.4),
+        fill=dict(color="#33415e", intensity=0.25),
+        rim=dict(color="#ffe9c4", intensity=1.5),
+        ambient_color="#0e1220", ambient_intensity=0.1, cel_steps=2,
+        god_rays_strength=0.7, god_rays_falloff=1.4,
+        shadow_strength=0.7, glow_strength=0.2)),
+    "night_rim": ("Night Rim", lambda: _preset(
+        key=dict(azimuth=210, elevation=20, color="#5a7cc6",
+                 intensity=0.7),
+        fill=dict(color="#1c2742", intensity=0.3),
+        rim=dict(color="#cfe4ff", intensity=2.2),
+        back=dict(enabled=True, color="#8fb8ff", intensity=1.2),
+        ambient_color="#0a1020", ambient_intensity=0.12, cel_steps=2,
+        rim_strength=0.85, fog_strength=0.18, fog_color="#0a1226")),
+    "dual_rim": ("Dual Rim", lambda: _preset(
+        key=dict(azimuth=0, elevation=25, color="#e8ecf4",
+                 intensity=0.8),
+        fill=dict(azimuth=90, color="#ffb35c", intensity=1.1),
+        rim=dict(azimuth=270, color="#4cc9ff", intensity=1.6),
+        back=dict(enabled=True, azimuth=180, color="#ffffff",
+                  intensity=0.9),
+        ambient_color="#141824", ambient_intensity=0.12, cel_steps=3,
+        rim_strength=0.8, specular_strength=1.2)),
+    "neon_stage": ("Neon Stage", lambda: _preset(
+        key=dict(azimuth=300, elevation=35, color="#ff2ea6",
+                 intensity=1.9),
+        fill=dict(azimuth=60, color="#00e5ff", intensity=1.0),
+        rim=dict(color="#7a00ff", intensity=1.9),
+        back=dict(enabled=True, color="#00ffb3", intensity=0.8),
+        ambient_color="#0d0a1e", ambient_intensity=0.14, cel_steps=0,
+        rim_strength=0.75, specular_strength=1.5,
+        glow_strength=0.35)),
 }
 
 
@@ -866,6 +911,11 @@ PRESET_CATEGORIES = {
     "neon_night": "Night",
     "moonlight": "Night",
     "horror_red": "Genre",
+    "crimson_key": "Stage",
+    "stage_spot": "Stage",
+    "night_rim": "Night",
+    "dual_rim": "Stage",
+    "neon_stage": "Neon",
 }
 PRESET_DESCRIPTIONS = {
     "studio_anime": "Neutral studio key with cel bands — the "
@@ -880,6 +930,16 @@ PRESET_DESCRIPTIONS = {
     "moonlight": "High cool key, faint blue ambient, thin fog.",
     "horror_red": "Low red uplight with a deep shadow — underlit "
                   "and uneasy.",
+    "crimson_key": "Hard red key against a cold dim fill — "
+                   "wide-shot stage drama.",
+    "stage_spot": "High warm spot with god rays and a deep "
+                  "shadow — concert-stage pool of light.",
+    "night_rim": "Dim blue key, bright cool rim and back light "
+                 "— night silhouette edge.",
+    "dual_rim": "Warm rim from the right, cyan rim from the "
+                "left, soft frontal key.",
+    "neon_stage": "Magenta key, cyan fill, violet rim and bloom "
+                  "— neon sign glow.",
 }
 
 

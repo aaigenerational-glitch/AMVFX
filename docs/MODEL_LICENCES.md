@@ -12,7 +12,7 @@ use restrictions); `non-commercial` = weights must not be used
 commercially; `unknown` = no licence stated (silence is not permission).
 The licence named is the *weights* licence, not the code licence.
 
-Models: 42 (6 wired). Wired gate: OK
+Models: 45 (6 wired). Wired gate: OK
 
 | Model | Pass | Repo | Profile | Licence (weights) | Commercial class | Wired |
 |---|---|---|---|---|---|---|
@@ -58,8 +58,11 @@ Models: 42 (6 wired). Wired gate: OK
 | RGB-to-X (Adobe intrinsic decomposition) (`iid-rgb-to-x`) | basecolor+normal+roughness+metallic | `zheng95z/rgb-to-x` | gpu | Adobe Research License (noncommercial research purposes only) | non-commercial | discoverable (not wired) |
 | PRISM-Flux (unified RGBX decomposition, 4B) (`iid-prism-flux`) | basecolor+normal+depth+roughness+metallic | `adirik/prism-flux2-klein-4B` | gpu | Apache-2.0 | yes | discoverable (not wired) |
 | LTX-2.5 Alpha Gen IC-LoRA (video matte, beta) (`alpha-ltx-alpha-gen`) | alpha | `Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen` | gpu | LTX-2.x Community License (gated; revenue cap) | restricted | discoverable (not wired) |
+| Mike0021 PBR LoRA for Qwen-Image-Edit-2511 (`iid-mike0021-pbr-lora`) | basecolor+roughness+metallic | `Mike0021/qwen-image-edit-2511-pbr-lora` | gpu | Apache-2.0 | yes | discoverable (not wired) |
+| OmniSAM Alpha Fusion Head (needs BEN3 + SAM 3.1) (`alpha-omnisam-fusion-head`) | alpha | `StudioYebisu-ship-it/OmniSAM` | gpu | Apache-2.0 head; SAM License + DINOv3 License upstream (restricted) | restricted | discoverable (not wired) |
+| PP-MattingV2 human matting (ONNX, lite) (`alpha-pp-mattingv2-human-onnx`) | alpha | `t04glovern/ppmattingv2-human-onnx` | lite | Apache-2.0 | yes | discoverable (not wired) |
 
 ## Wired restricted models (acknowledged)
 
 - **Marigold Normals v1.1** (`normals`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile normal model since before this manifest; an Apache-2.0 normals replacement (Lotus Normal / TIPSv2 / Marigold V2 in the catalog) still needs a user-clip benchmark before it can displace it.
-- **Marigold IID Appearance v1.1** (`iid`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head, PRISM-Flux is an Apache-2.0 candidate with no published benchmark yet).
+- **Marigold IID Appearance v1.1** (`iid`, CreativeML Open RAIL++-M): CreativeML Open RAIL++-M: commercial use is allowed, but the RAIL use restrictions travel with the weights (and outputs must not be used for the prohibited purposes the licence lists). Wired as the gpu-profile basecolor/roughness/metallic model since before this manifest; no permissive replacement is benchmarked yet (Material Anything keeps an SD2.1 RAIL base, Marigold V2 has no roughness/metallic head; PRISM-Flux is an Apache-2.0 candidate with no published benchmark, and the Mike0021 PBR LoRA is an Apache-2.0 candidate whose author benchmark beats IID on metallic but not roughness - neither is benchmarked on a user clip yet).

@@ -1726,31 +1726,20 @@ function amvfxBuildTimeline(tl, opts) {
         pal.spacing = 8;
         pal.margins = 10;
 
-        pal.add("statictext", undefined, "AMVFX - VFX Passes Generator");
-        var g1 = pal.add("group");
-        g1.orientation = "column";
-        g1.alignChildren = ["fill", "top"];
-        g1.add("statictext", undefined, "AMVFX install folder:");
-        // Installer default on Windows is %LOCALAPPDATA%\AMVFX
-        // (was C:\AMVFX, where nothing is installed by default, so
-        // Generate failed until the folder was corrected by hand).
-        var defaultDir = Folder("~").fsName + "/AMVFX";
-        if (isWin) {
-            var localAppData = $.getenv("LOCALAPPDATA");
-            defaultDir = localAppData ? localAppData + "\\AMVFX"
-                                      : "C:\\AMVFX";
-        }
-        var amvfxDir = g1.add("edittext", undefined, defaultDir);
-        amvfxDir.characters = 42;
-        var gPy = pal.add("group");
-        gPy.add("statictext", undefined, "Python:");
-        // The install's own venv python (deps live there); a bare
-        // "py"/"python3" usually lacks them and failed generically.
-        var pyCmd = gPy.add("edittext", undefined,
-            defaultDir + (isWin ? "\\.venv\\Scripts\\python.exe"
-                                : "/.venv/bin/python"));
-        pyCmd.characters = 12;
-
+        pal.add("statictext", undefined, "AMVFX - Quick Panel");
+        pal.add("statictext", undefined,
+            "Job, generate, import, relight preset. Full studios: " +
+            "Window > Extensions > AMVFX (CEP) or the desktop app.");
+        var btnDoorway = pal.add("button", undefined,
+            "Open full app / CEP panel (how)");
+        btnDoorway.onClick = function () {
+            alert("Full AMVFX studios live in the CEP panel " +
+                  "(Window > Extensions > AMVFX: Generate / " +
+                  "Relight / Color Correction / Timeline / Stage / " +
+                  "Library / Customize) and in the AMVFX desktop " +
+                  "app. This ScriptUI panel stays a quick panel: " +
+                  "job, generate, import, relight preset.");
+        };
         var g2 = pal.add("group");
         g2.add("statictext", undefined, "Source file:");
         var srcPath = g2.add("edittext", undefined, "");
@@ -1819,6 +1808,9 @@ function amvfxBuildTimeline(tl, opts) {
             "Rejoin Scenes (master comp)");
         var btnZStack = pal.add("button", undefined,
             "Z-Stack (depth-sliced 3D layers + camera)");
+        var btnZStackV2 = pal.add("button", undefined,
+            "Z-Stack v2 + depth mesh export (WIP - experimental, " +
+            "may not work yet)");
 
         /* Timeline library (Library-lite, v0.254.0): saved
          * timelines from <user dir>/timelines (AMVFX_USER_DIR
@@ -2092,10 +2084,41 @@ function amvfxSafeJobName(stem) {
                       " depth pass; check AMVFX folder / Python.");
                 return;
             }
-            var res = amvfxBuildZStackJson(
-                '{"jobDir":"' + amvfxEsc(out.fsName) + '"}');
-            status.text = String(res).replace(/^(OK|ERROR):/, "");
-            if (String(res).indexOf("ERROR:") === 0) alert(res);
+            /* ScriptUI has no comp builder core (that lives in
+             * the CEP host); naming the doorway beats calling an
+             * undefined function after a successful export. */
+            status.text = "Z-Stack bands exported to " +
+                out.fsName + "/zstack - build the comp from " +
+                "Window > Extensions > AMVFX > Z-Stack.";
+        };
+        btnZStackV2.onClick = function () {
+            var out = outFolder();
+            if (!out || !out.exists) {
+                alert("Generate passes first."); return;
+            }
+            var run = q(pyCmd.text) + ' -m amvfx depth-mesh ' +
+                      q(out.fsName) + ' && ' + q(pyCmd.text) +
+                      ' -m amvfx zstack ' + q(out.fsName) +
+                      ' --layers 6';
+            var cmd = isWin
+                ? "cmd /v:off /c cd /d " + q(amvfxDir.text) +
+                  " && " + run
+                : 'cd ' + q(amvfxDir.text) + ' && ' + run;
+            status.text = "Exporting depth mesh + Z-Stack v2 " +
+                "bands (WIP - experimental, may not work yet)...";
+            pal.update();
+            system.callSystem(cmd);
+            var meta = new File(out.fsName +
+                "/depth_mesh_export/depth_mesh.json");
+            status.text = meta.exists
+                ? "Depth mesh exported to " + out.fsName +
+                  "/depth_mesh_export (OBJ/PLY + Blender Cycles " +
+                  "build script). Build the AE comp from Window > " +
+                  "Extensions > AMVFX > Z-Stack v2 - AE is layered " +
+                  "3D parallax, not a true mesh."
+                : "Depth mesh export failed - no depth_mesh.json " +
+                  "(alpha + depth passes present?)";
+            if (!meta.exists) alert(status.text);
         };
         btnImp.onClick = function () { buildPassComp(); };
         // Returns the comp it built (or null). Build Relight Comp
@@ -2402,8 +2425,7 @@ function amvfxSafeJobName(stem) {
 
         // ---------- Anime Relight (ALL passes, not depth alone) ----------
         var relPanel = pal.add("panel", undefined,
-            "Anime Relight - all passes (normal/basecolor/roughness/" +
-            "metallic/specular/ao/alpha/depth)");
+            "Relight - preset quick controls (all passes)");
         relPanel.orientation = "column";
         relPanel.alignChildren = ["fill", "top"];
         var REL_PRESETS = {
@@ -3031,6 +3053,45 @@ function amvfxSafeJobName(stem) {
                 status.text = "Build rig failed - see alert.";
             }
         };
+
+        /* Engine plumbing LAST and collapsed (Phase 4 quick
+         * panel): work first, install folder/Python only when
+         * needed. Handlers above close over amvfxDir/pyCmd, which
+         * are assigned here before any click can happen. */
+        var plumbingToggle = pal.add("checkbox", undefined,
+            "Engine setup (install folder / Python)");
+        plumbingToggle.value = false;
+        var plumbing = pal.add("panel", undefined, "Engine setup");
+        plumbing.orientation = "column";
+        plumbing.alignChildren = ["fill", "top"];
+        plumbing.visible = false;
+        plumbingToggle.onClick = function () {
+            plumbing.visible = plumbingToggle.value;
+            pal.layout.layout(true);
+        };
+        var g1 = plumbing.add("group");
+        g1.orientation = "column";
+        g1.alignChildren = ["fill", "top"];
+        g1.add("statictext", undefined, "AMVFX install folder:");
+        // Installer default on Windows is %LOCALAPPDATA%\AMVFX
+        // (was C:\AMVFX, where nothing is installed by default, so
+        // Generate failed until the folder was corrected by hand).
+        var defaultDir = Folder("~").fsName + "/AMVFX";
+        if (isWin) {
+            var localAppData = $.getenv("LOCALAPPDATA");
+            defaultDir = localAppData ? localAppData + "\\AMVFX"
+                                      : "C:\\AMVFX";
+        }
+        var amvfxDir = g1.add("edittext", undefined, defaultDir);
+        amvfxDir.characters = 42;
+        var gPy = plumbing.add("group");
+        gPy.add("statictext", undefined, "Python:");
+        // The install's own venv python (deps live there); a bare
+        // "py"/"python3" usually lacks them and failed generically.
+        var pyCmd = gPy.add("edittext", undefined,
+            defaultDir + (isWin ? "\\.venv\\Scripts\\python.exe"
+                                : "/.venv/bin/python"));
+        pyCmd.characters = 12;
 
         pal.layout.resize();
         return pal;
