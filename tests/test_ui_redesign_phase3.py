@@ -1,4 +1,4 @@
-"""UI redesign Phase 3 (v0.307.0): CC polish + Stage shell.
+"""UI redesign Phase 3 (v0.308.0): CC polish + Stage shell.
 
 CC aligned to Relight's exact grammar (overflow header, one
 deck right, flat panels, chain=rig card, group badges,
@@ -111,9 +111,9 @@ def test_geometry_centre_stack_no_page_scroll():
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read(
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read(
+    assert '"version": "0.308.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.307.0" in _read("CHANGELOG.md")
+    assert "## v0.308.0" in _read("CHANGELOG.md")

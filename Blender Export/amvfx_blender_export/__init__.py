@@ -103,6 +103,20 @@ scenes/strips are never clobbered. Panel sections follow the
 desktop mode order at host scale (Generate / Relight / Stage /
 Color / Timeline / Export).
 
+Visibility/feedback (v0.308.0): the panel is a parent
+(AMVFX_PT_workspace -- a new bl_idname, resetting any persisted
+collapsed state from the old monolith) with Generate/Relight/
+Stage/Color/Timeline/Export subpanels (Generate and Export
+open, the rest closed by default), version + loaded path in the
+header, and the last operator result kept at the top of
+Generate. Builders reveal where they landed: VSE/compositor
+builds switch to the Video Editing/Compositing workspace (or
+convert the largest 3D Viewport area when the file has no such
+workspace), the plate is selected/framed in Material Preview
+with an untouched default Cube intersecting it hidden (never
+deleted, named in the result), and empty folder fields are
+named with a folder picker on click.
+
 Install (Blender 4.2+/5.x, incl. 5.2.2 LTS): Edit > Preferences >
 Add-ons > Install from Disk... -> AMVFX_Blender_Extension.zip
 (the extension build with blender_manifest.toml at the zip root),
@@ -144,7 +158,7 @@ _persistent = bpy.app.handlers.persistent if bpy is not None \
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 307, 0),
+    "version": (0, 308, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -201,6 +215,9 @@ bl_info = {
                    "compositor as applicable.",
     "category": "Material",
 }
+
+AMVFX_VERSION = ".".join(
+    str(part) for part in bl_info["version"])
 
 CAM_NAME = "AMVFX_Camera"
 GROUND_NAME = "AMVFX_Ground"
@@ -1420,6 +1437,12 @@ def _on_frame_change_apply_dimmer(scene, depsgraph=None):
 # --------------------------------------------------------------------------
 
 class AMVFXProps(PropertyGroup):
+    last_result: StringProperty(
+        name="Last AMVFX Result",
+        description="Result of the last AMVFX operator, kept in "
+                    "the panel (Generate section) instead of "
+                    "only flashing in the status bar",
+        default="")
     job_dir: StringProperty(
         name="AMVFX Job Folder",
         description="Folder produced by an AMVFX run (contains manifest.json "
@@ -2089,6 +2112,524 @@ class AMVFXProps(PropertyGroup):
         default=1, min=1, max=10000)
 
 
+
+# --------------------------------------------------------------------------
+# visibility / feedback helpers (v0.308.0)
+# --------------------------------------------------------------------------
+# Audit root causes: builders succeeded invisibly (VSE/compositor
+# stacks built in a scene/editor the user was not looking at, the
+# plate inside the default Cube in Solid shading), feedback lived
+# only in the status bar, and the panel showed no version, so a
+# stale copy looked identical to a current one. _reveal switches
+# the window to where the build landed, _reveal_plate selects /
+# frames the plate in Material Preview and hides an untouched
+# default Cube intersecting it, and every operator result is
+# kept in props.last_result at the top of Generate.
+
+def _loaded_path():
+    try:
+        return os.path.abspath(__file__)
+    except Exception:
+        return "(loaded path unknown)"
+
+
+def _version_line():
+    return f"AMVFX v{AMVFX_VERSION} — {_loaded_path()}"
+
+
+def _duplicate_addon_copies(context=None):
+    """Enabled AMVFX module names when BOTH the legacy add-on and
+    the extension copy are enabled in this Blender (they register
+    the same operators/panels and fight). [] otherwise."""
+    try:
+        prefs = (context or bpy.context).preferences
+        addons = prefs.addons
+        keys = list(addons.keys()) if hasattr(addons, "keys") \
+            else [getattr(a, "module", "") for a in addons]
+    except Exception:
+        return []
+    copies = [k for k in keys
+              if k == "amvfx_blender_export"
+              or str(k).endswith(".amvfx_blender_export")]
+    return copies if len(copies) > 1 else []
+
+
+def _duplicate_warning(context=None):
+    copies = _duplicate_addon_copies(context)
+    if not copies:
+        return ""
+    return ("WARNING: both AMVFX copies are enabled in this "
+            "Blender (" + ", ".join(copies) + ") — disable one "
+            "in Edit > Preferences > Add-ons (keep the extension "
+            "copy on Blender 4.2+/5.x), or panels/buttons may "
+            "duplicate and the stale copy may win.")
+
+
+def _set_last_result(context, message, level="INFO"):
+    """Persistent panel feedback: the last operator result, drawn
+    at the top of Generate (status-bar reports vanish)."""
+    try:
+        props = context.scene.amvfx
+        text = str(message)
+        if level and level != "INFO":
+            text = f"{level}: {text}"
+        props.last_result = text
+        return True
+    except Exception:
+        return False
+
+
+def _job_dir_or_error(context):
+    """(job_dir, None) or (\"\", named error). Empty field and
+    not-a-folder are named separately — \"Pick a folder\" alone
+    left users guessing which field was wrong."""
+    try:
+        raw = context.scene.amvfx.job_dir or ""
+    except Exception:
+        raw = ""
+    if not str(raw).strip():
+        return "", ("Pick an AMVFX job folder first — the "
+                    "AMVFX Job Folder field is empty "
+                    "(Generate section).")
+    job = bpy.path.abspath(raw) if bpy is not None else raw
+    if not job or not os.path.isdir(job):
+        return "", ("Pick an AMVFX job folder first — "
+                    f"{job or raw!r} is not a folder.")
+    return job, None
+
+
+def _amvfx_poll(context):
+    try:
+        return bool(context is not None
+                    and getattr(context, "scene", None) is not None
+                    and getattr(context.scene, "amvfx", None)
+                    is not None)
+    except Exception:
+        return False
+
+
+def _invoke_folder_picker(operator, context, current):
+    """Open Blender's folder picker when the folder field is
+    empty/not a folder; None means \"proceed to execute\" (which
+    reports the named empty-field error if no picker exists)."""
+    try:
+        raw = str(current or "")
+        path = bpy.path.abspath(raw) if raw and bpy is not None \
+            else raw
+        if path and os.path.isdir(path):
+            return None
+        wm = getattr(context, "window_manager", None)
+        if wm is not None and hasattr(wm, "fileselect_add"):
+            operator.directory = raw
+            wm.fileselect_add(operator)
+            return {"RUNNING_MODAL"}
+    except Exception:
+        pass
+    return None
+
+
+def _invoke_file_picker(operator, context, current):
+    try:
+        raw = str(current or "")
+        path = bpy.path.abspath(raw) if raw and bpy is not None \
+            else raw
+        if path and os.path.isfile(path):
+            return None
+        wm = getattr(context, "window_manager", None)
+        if wm is not None and hasattr(wm, "fileselect_add"):
+            operator.filepath = raw
+            wm.fileselect_add(operator)
+            return {"RUNNING_MODAL"}
+    except Exception:
+        pass
+    return None
+
+
+def _apply_picked(operator, context, attr, prop_name):
+    picked = getattr(operator, attr, "") or ""
+    if picked:
+        try:
+            setattr(context.scene.amvfx, prop_name, picked)
+        except Exception:
+            pass
+    return picked
+
+
+def _area_size(area):
+    try:
+        return float(getattr(area, "width", 0) or 0) * \
+            float(getattr(area, "height", 0) or 0)
+    except Exception:
+        return 0.0
+
+
+def _screen_areas(screen):
+    try:
+        return list(getattr(screen, "areas", None) or [])
+    except Exception:
+        return []
+
+
+def _current_screen(context, window):
+    screen = getattr(window, "screen", None) if window else None
+    if screen is None:
+        screen = getattr(context, "screen", None)
+    return screen
+
+
+def _find_workspace(name):
+    try:
+        workspaces = bpy.data.workspaces
+    except Exception:
+        return None
+    try:
+        found = workspaces.get(name)
+        if found is not None:
+            return found
+    except Exception:
+        pass
+    try:
+        for ws in workspaces:
+            if getattr(ws, "name", None) == name:
+                return ws
+    except Exception:
+        pass
+    return None
+
+
+def _set_panel_category():
+    """Make AMVFX the active sidebar tab in every 3D Viewport
+    (guarded: active_panel_category lives on the UI region in
+    some Blender versions, on the space in others)."""
+    done = False
+    screens = []
+    try:
+        for ws in bpy.data.workspaces:
+            screens.extend(list(getattr(ws, "screens", None)
+                                or []))
+            screen = getattr(ws, "screen", None)
+            if screen is not None:
+                screens.append(screen)
+    except Exception:
+        pass
+    try:
+        window = bpy.context.window
+        if window is not None and getattr(window, "screen", None):
+            screens.append(window.screen)
+    except Exception:
+        pass
+    for screen in screens:
+        for area in _screen_areas(screen):
+            if getattr(area, "type", None) != "VIEW_3D":
+                continue
+            targets = list(getattr(area, "regions", None) or [])
+            space = getattr(getattr(area, "spaces", None),
+                            "active", None)
+            if space is not None:
+                targets.append(space)
+            for target in targets:
+                if hasattr(target, "active_panel_category"):
+                    try:
+                        target.active_panel_category = "AMVFX"
+                        done = True
+                    except Exception:
+                        pass
+    return done
+
+
+def _configure_editor_space(area, kind, scene, tree):
+    space = getattr(getattr(area, "spaces", None), "active", None)
+    if space is None or kind != "compositor":
+        return
+    for attr, value in (("tree_type", "CompositorNodeTree"),
+                        ("show_backdrop", True)):
+        try:
+            setattr(space, attr, value)
+        except Exception:
+            pass
+    node_tree = tree
+    if node_tree is None and scene is not None:
+        node_tree = getattr(scene, "compositing_node_group", None) \
+            or getattr(scene, "node_tree", None)
+    if node_tree is not None:
+        try:
+            space.node_tree = node_tree
+        except Exception:
+            pass
+
+
+def _reveal(context, kind, scene=None, tree=None):
+    """Switch the user to where a build landed; return a note
+    naming what was switched (or why it could not be). Never
+    raises — a reveal failure must not fail the build, but it
+    must never be silent either (invisible success was the bug).
+    kind: \"vse\" | \"compositor\" | \"viewport\"."""
+    notes = []
+    window = getattr(context, "window", None)
+    if scene is not None:
+        scene_name = getattr(scene, "name", scene)
+        if window is None:
+            notes.append(
+                f"built in scene {scene_name!r} but there is no "
+                "window to switch to it — pick it in the scene "
+                "selector")
+        else:
+            try:
+                if getattr(window, "scene", None) is not scene:
+                    window.scene = scene
+                notes.append(f"window scene is {scene_name!r}")
+            except Exception as exc:
+                notes.append(
+                    f"could not switch the window to scene "
+                    f"{scene_name!r} ({type(exc).__name__}: {exc}) "
+                    "— pick it in the scene selector")
+    targets = {"vse": ("Video Editing", "SEQUENCE_EDITOR",
+                       "Video Sequencer"),
+               "compositor": ("Compositing", "NODE_EDITOR",
+                              "Compositor"),
+               "viewport": ("Layout", "VIEW_3D", "3D Viewport")}
+    workspace_name, area_type, editor_name = targets.get(
+        kind, targets["viewport"])
+    if window is None:
+        if scene is None:
+            notes.append("no window to reveal the build in "
+                         "(headless?)")
+    else:
+        screen = _current_screen(context, window)
+        areas = _screen_areas(screen)
+        have_editor = any(getattr(a, "type", None) == area_type
+                          for a in areas)
+        current_ws = getattr(window, "workspace", None)
+        if kind == "viewport" and have_editor:
+            notes.append("plate is in the 3D Viewport")
+        elif getattr(current_ws, "name", None) == workspace_name \
+                and have_editor:
+            notes.append(f"already in the {workspace_name} "
+                         "workspace")
+        else:
+            workspace = _find_workspace(workspace_name)
+            switched = False
+            if workspace is not None:
+                try:
+                    window.workspace = workspace
+                    switched = True
+                    notes.append(f"switched to the "
+                                 f"{workspace_name} workspace")
+                except Exception as exc:
+                    notes.append(
+                        f"could not switch to the "
+                        f"{workspace_name} workspace "
+                        f"({type(exc).__name__}: {exc})")
+            if not switched:
+                screen = _current_screen(context, window)
+                areas = _screen_areas(screen)
+                candidates = [a for a in areas
+                              if getattr(a, "type", None)
+                              == "VIEW_3D"] or list(areas)
+                candidates = [a for a in candidates
+                              if getattr(a, "type", None)
+                              != area_type]
+                if candidates:
+                    area = max(candidates, key=_area_size)
+                    try:
+                        area.type = area_type
+                        notes.append(
+                            f"no {workspace_name} workspace in "
+                            f"this file, so the largest "
+                            f"3D Viewport area was converted to "
+                            f"the {editor_name}")
+                    except Exception as exc:
+                        notes.append(
+                            f"could not convert an area to the "
+                            f"{editor_name} "
+                            f"({type(exc).__name__}: {exc}) — "
+                            f"open a {editor_name} editor to "
+                            "see the build")
+                elif not have_editor:
+                    notes.append(
+                        f"no {workspace_name} workspace and no "
+                        f"area to convert — open a {editor_name} "
+                        "editor to see the build")
+        # Point the (possibly new) editor at the built tree.
+        screen = _current_screen(context, window)
+        for area in _screen_areas(screen):
+            if getattr(area, "type", None) == area_type:
+                _configure_editor_space(area, kind, scene, tree)
+                break
+    if _set_panel_category():
+        notes.append("AMVFX sidebar tab active")
+    return "; ".join(notes)
+
+
+def _vec3(value, default=(0.0, 0.0, 0.0)):
+    try:
+        items = [float(v) for v in value]
+        return tuple((items + list(default))[:3])
+    except Exception:
+        return default
+
+
+def _half_extents(obj):
+    dims = _vec3(getattr(obj, "dimensions", None))
+    if any(abs(d) > 0 for d in dims):
+        return tuple(abs(d) / 2.0 for d in dims)
+    scale = _vec3(getattr(obj, "scale", None), (1.0, 1.0, 1.0))
+    return tuple(abs(s) for s in scale)
+
+
+def _aabb_intersects(a, b):
+    ca, cb = _vec3(getattr(a, "location", None)), \
+        _vec3(getattr(b, "location", None))
+    ha, hb = _half_extents(a), _half_extents(b)
+    return all(abs(ca[i] - cb[i]) <= ha[i] + hb[i]
+               for i in range(3))
+
+
+def _is_untouched_default_cube(obj):
+    name = str(getattr(obj, "name", "") or "")
+    if name != "Cube" and not name.startswith("Cube."):
+        return False
+    if getattr(obj, "type", None) != "MESH":
+        return False
+    if getattr(obj, "parent", None) is not None:
+        return False
+    loc = _vec3(getattr(obj, "location", None))
+    rot = _vec3(getattr(obj, "rotation_euler", None))
+    scale = _vec3(getattr(obj, "scale", None), (1.0, 1.0, 1.0))
+    if any(abs(v) > 1e-6 for v in loc + rot):
+        return False
+    if any(abs(v - 1.0) > 1e-6 for v in scale):
+        return False
+    try:
+        if len(list(getattr(obj, "modifiers", None) or [])):
+            return False
+    except Exception:
+        pass
+    try:
+        materials = [m for m in
+                     (getattr(getattr(obj, "data", None),
+                              "materials", None) or []) if m]
+        if materials:
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _reveal_plate(context, obj):
+    """Select + frame the plate in Material Preview; hide (never
+    delete) an untouched default Cube intersecting it. Returns a
+    note naming everything done/left alone. Never raises."""
+    notes = []
+    try:
+        view_layer = getattr(context, "view_layer", None)
+        if view_layer is not None:
+            for other in list(getattr(view_layer, "objects",
+                                      None) or []):
+                if other is not obj:
+                    try:
+                        other.select_set(False)
+                    except Exception:
+                        pass
+            try:
+                view_layer.objects.active = obj
+            except Exception:
+                pass
+        try:
+            obj.select_set(True)
+            notes.append(f"{obj.name} selected")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    # Default Cube intersecting the plate (plate sits at origin,
+    # exactly where the factory Cube is).
+    try:
+        scene = getattr(context, "scene", None)
+        objects = list(getattr(scene, "objects", None) or [])
+        if not objects and bpy is not None:
+            objects = list(bpy.data.objects)
+    except Exception:
+        objects = []
+    for other in objects:
+        if other is obj:
+            continue
+        name = str(getattr(other, "name", "") or "")
+        if name != "Cube" and not name.startswith("Cube."):
+            continue
+        try:
+            if not _aabb_intersects(obj, other):
+                continue
+        except Exception:
+            continue
+        if not _is_untouched_default_cube(other):
+            notes.append(f"left your {name!r} alone (it looks "
+                         "modified) even though it intersects "
+                         "the plate")
+            continue
+        was_hidden = bool(getattr(other, "hide_viewport", False))
+        try:
+            was_hidden = was_hidden or bool(other.hide_get())
+        except Exception:
+            pass
+        if was_hidden:
+            continue
+        try:
+            other.hide_viewport = True
+        except Exception:
+            pass
+        try:
+            other.hide_set(True)
+        except Exception:
+            pass
+        notes.append(
+            f"hid the untouched default {name!r} intersecting "
+            "the plate (not deleted — unhide it in the "
+            "Outliner if you want it back)")
+    window = getattr(context, "window", None)
+    screen = _current_screen(context, window)
+    viewport_areas = [a for a in _screen_areas(screen)
+                      if getattr(a, "type", None) == "VIEW_3D"]
+    shaded = False
+    for area in viewport_areas:
+        space = getattr(getattr(area, "spaces", None),
+                        "active", None)
+        shading = getattr(space, "shading", None)
+        if shading is not None:
+            try:
+                shading.type = "MATERIAL"
+                shaded = True
+            except Exception:
+                pass
+    if shaded:
+        notes.append("Material Preview shading")
+    if viewport_areas:
+        framed = False
+        error = ""
+        area = max(viewport_areas, key=_area_size)
+        region = next(
+            (r for r in (getattr(area, "regions", None) or [])
+             if getattr(r, "type", None) == "WINDOW"), None)
+        space = getattr(getattr(area, "spaces", None),
+                        "active", None)
+        try:
+            view_selected = bpy.ops.view3d.view_selected
+            override = getattr(getattr(bpy, "context", None),
+                               "temp_override", None)
+            if override is not None and region is not None:
+                with override(area=area, region=region,
+                              space_data=space):
+                    view_selected()
+            else:
+                view_selected()
+            framed = True
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        notes.append("framed in the viewport" if framed else
+                     f"could not frame the plate ({error})")
+    return "; ".join(notes)
+
+
 # --------------------------------------------------------------------------
 # node graph construction
 # --------------------------------------------------------------------------
@@ -2255,9 +2796,9 @@ def build_group(job, frame_count, props, manifest=None):
 
 def build_plate(context):
     props = context.scene.amvfx
-    job = bpy.path.abspath(props.job_dir)
-    if not job or not os.path.isdir(job):
-        return None, "Pick an AMVFX job folder first."
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        return None, job_error
 
     manifest = _job_manifest(job)
     if _job_is_exr_only(job, manifest):
@@ -2335,11 +2876,17 @@ def build_plate(context):
     _sync_from_props(context)
     fps = _apply_scene_timing(context.scene, manifest, frame_count)
     fps_note = f" at {fps:g} fps" if fps is not None else ""
-    return (obj, f"Built AMVFX plate: {len(passes)} passes "
-                 f"({', '.join(passes) if passes else 'none found'}), "
-                 f"{frame_count} frame(s){fps_note}, Z-Depth "
-                 f"{'ON' if props.z_depth_enabled else 'off'}."
-                 + _missing_declared_suffix(job, manifest))
+    msg = (f"Built AMVFX plate: {len(passes)} passes "
+           f"({', '.join(passes) if passes else 'none found'}), "
+           f"{frame_count} frame(s){fps_note}, Z-Depth "
+           f"{'ON' if props.z_depth_enabled else 'off'}."
+           + _missing_declared_suffix(job, manifest))
+    reveal = "; ".join(note for note in (
+        _reveal_plate(context, obj),
+        _reveal(context, "viewport")) if note)
+    if reveal:
+        msg += f" Reveal: {reveal}."
+    return obj, msg
 
 
 def _clear_path_constraints(obj):
@@ -2376,9 +2923,9 @@ def build_camera(context):
     import math
 
     props = context.scene.amvfx
-    job = bpy.path.abspath(props.job_dir)
-    if not job or not os.path.isdir(job):
-        return None, "Pick an AMVFX job folder first."
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        return None, job_error
 
     manifest = _job_manifest(job)
     if _job_is_exr_only(job, manifest):
@@ -2565,9 +3112,9 @@ def build_depth_layers(context):
       jobs animate with the frame).
     """
     props = context.scene.amvfx
-    job = bpy.path.abspath(props.job_dir)
-    if not job or not os.path.isdir(job):
-        return None, "Pick an AMVFX job folder first."
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        return None, job_error
 
     manifest = _job_manifest(job)
     if _job_is_exr_only(job, manifest):
@@ -5468,26 +6015,49 @@ def build_animate_practical2_lamp(context):
 # operators + panel
 # --------------------------------------------------------------------------
 
+def _timeline_picker_invoke(operator, context):
+    """File picker for Timeline Stacks when nothing resolvable is
+    picked yet; None = proceed to execute (named error there)."""
+    try:
+        if getattr(operator, "entry_path", ""):
+            return None
+        props = context.scene.amvfx
+        job = bpy.path.abspath(props.job_dir) if props.job_dir \
+            else ""
+        explicit = getattr(props, "timeline_json_path", "") or \
+            getattr(props, "library_entry", "")
+        if find_timeline_path(job, explicit):
+            return None
+        return _invoke_file_picker(
+            operator, context,
+            getattr(props, "timeline_json_path", ""))
+    except Exception:
+        return None
+
+
 def _run_build_operator(operator, builder, context):
     """Run a (result, message[, level]) builder as an operator.
 
     A builder that raises reports ERROR and cancels instead of
     dumping a traceback into the panel; a builder returning None
     reports its message as ERROR; a three-tuple's level (Build
-    Everything's partial WARNING) is reported as-is.
+    Everything's partial WARNING) is reported as-is. Every
+    outcome also lands in props.last_result (top of Generate) —
+    status-bar-only feedback was invisible-success root cause.
     """
     try:
         outcome = builder(context)
     except Exception as exc:
-        operator.report(
-            {"ERROR"},
-            f"{operator.bl_label} failed: "
-            f"{type(exc).__name__}: {exc}")
+        msg = (f"{operator.bl_label} failed: "
+               f"{type(exc).__name__}: {exc}")
+        operator.report({"ERROR"}, msg)
+        _set_last_result(context, msg, "ERROR")
         return {"CANCELLED"}
     result, msg = outcome[0], outcome[1]
     level = outcome[2] if len(outcome) > 2 else (
         "INFO" if result is not None else "ERROR")
     operator.report({level}, msg)
+    _set_last_result(context, msg, level)
     return {"FINISHED"} if result is not None else {"CANCELLED"}
 
 
@@ -5502,7 +6072,21 @@ class AMVFX_OT_build_everything(Operator):
                       "their own buttons")
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "job_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "job_dir")
         return _run_build_operator(self, build_everything, context)
 
 
@@ -5511,7 +6095,21 @@ class AMVFX_OT_build(Operator):
     bl_label = "Build AMVFX Plate"
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "job_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "job_dir")
         return _run_build_operator(self, build_plate, context)
 
 
@@ -5943,9 +6541,9 @@ def build_compositor(context):
     builder contract as build_plate/build_camera, so Build
     Everything and the operator wrapper can drive it.
     """
-    job = bpy.path.abspath(context.scene.amvfx.job_dir)
-    if not job or not os.path.isdir(job):
-        return None, "Pick an AMVFX job folder first."
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        return None, job_error
     files = _exr_files(job)
     if not files:
         return None, "No EXR sequence in <job>/exr."
@@ -5966,9 +6564,14 @@ def build_compositor(context):
     wired_note = ("wired to " + " + ".join(wired)
                   if wired else
                   "wire its layer sockets to a Viewer/output")
-    return (node, f"EXR sequence added ({len(files)} frames"
-                  f"{fps_note}, {wired_note}; repeat clicks "
-                  "replace the AMVFX EXR nodes).")
+    msg = (f"EXR sequence added ({len(files)} frames"
+           f"{fps_note}, {wired_note}; repeat clicks "
+           "replace the AMVFX EXR nodes).")
+    reveal = _reveal(context, "compositor", scene=scene,
+                     tree=tree)
+    if reveal:
+        msg += f" Reveal: {reveal}."
+    return node, msg
 
 
 def build_everything(context):
@@ -5986,9 +6589,9 @@ def build_everything(context):
     built and where it stopped; complete -> (last_object, message).
     """
     props = context.scene.amvfx
-    job = bpy.path.abspath(props.job_dir)
-    if not job or not os.path.isdir(job):
-        return None, "Pick an AMVFX job folder first."
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        return None, job_error
     status = _job_status(job)
     plan = _build_everything_plan(status)
     if not plan:
@@ -6024,14 +6627,28 @@ def build_everything(context):
             if not done:
                 return None, (f"Build Everything stopped at the "
                               f"{label}: {msg} No later steps ran.")
+            reveal = _reveal(
+                context,
+                "compositor" if done == ["EXR compositor"]
+                else "viewport",
+                scene=getattr(context, "scene", None))
             return (last,
                     f"Build Everything built {', '.join(done)}; "
                     f"stopped at the {label}: {msg} "
-                    "Later steps did not run.", "WARNING")
+                    "Later steps did not run."
+                    + (f" Reveal: {reveal}." if reveal else ""),
+                    "WARNING")
         done.append(label)
         last = result
-    return (last, f"Build Everything: {', '.join(done)}."
-                  + _missing_declared_suffix(job))
+    msg = (f"Build Everything: {', '.join(done)}."
+           + _missing_declared_suffix(job))
+    reveal = _reveal(
+        context,
+        "compositor" if done == ["EXR compositor"] else "viewport",
+        scene=getattr(context, "scene", None))
+    if reveal:
+        msg += f" Reveal: {reveal}."
+    return last, msg
 
 
 class AMVFX_OT_compositor(Operator):
@@ -6039,232 +6656,442 @@ class AMVFX_OT_compositor(Operator):
     bl_label = "Add Multi-Layer EXR to Compositor"
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "job_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "job_dir")
         return _run_build_operator(self, build_compositor, context)
 
 
+def _draw_wrapped(layout, text, width=54):
+    """Word-wrapped labels (Blender labels do not wrap; a long
+    last-result/diagnostic must stay readable in the sidebar)."""
+    words, line = str(text).split(), ""
+    for word in words:
+        if line and len(line) + 1 + len(word) > width:
+            layout.label(text=line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    if line:
+        layout.label(text=line)
+
+
 class AMVFX_PT_panel(Panel):
+    """Parent panel. bl_idname is NEW in v0.308.0
+    (AMVFX_PT_workspace, was AMVFX_PT_panel): Blender persists
+    collapsed state by bl_idname, so the old monolith could stay
+    collapsed/invisible forever; a new id resets that state.
+    Sections are subpanels below (Generate/Export open, the
+    rest DEFAULT_CLOSED) instead of one endless scroll."""
     bl_label = "AMVFX Blender Export"
-    bl_idname = "AMVFX_PT_panel"
+    bl_idname = "AMVFX_PT_workspace"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "AMVFX"
+    bl_options = set()
+
+    def draw_header(self, context):
+        try:
+            self.layout.label(text=f"v{AMVFX_VERSION}")
+            props = context.scene.amvfx
+            job = getattr(props, "job_dir", "") or ""
+            self.layout.label(
+                text=os.path.basename(job.rstrip("/\\"))
+                if job else "no job picked")
+        except Exception:
+            pass
 
     def draw(self, context):
         layout = self.layout
-        props = context.scene.amvfx
-        layout.label(text="Generate", icon="RENDERLAYERS")
-        layout.prop(props, "job_dir")
-        layout.prop(props, "prefer_mp4")
-        status_box = layout.box()
-        status_box.label(text="Job Status", icon="INFO")
         try:
-            header = _status_header_lines(
-                _job_status(bpy.path.abspath(props.job_dir)))
-        except Exception:
-            header = ["Job status unavailable"]
-        for line in header:
-            status_box.label(text=line)
-        layout.operator("amvfx.build_everything", icon="PLAY")
-        plan_box = layout.box()
-        plan_box.label(text="Relight — Scene Planning Lights", icon="LIGHT")
-        plan_box.prop(props, "preset")
-        plan_box.operator("amvfx.apply_lighting_preset", icon="LIGHT")
-        plan_box.prop(props, "master_dimmer", slider=True)
-        plan_box.operator("amvfx.animate_master_dimmer", icon="PLAY")
-        plan_box.prop(props, "dimmer_fade_from")
-        plan_box.prop(props, "dimmer_fade_to")
-        plan_box.prop(props, "dimmer_fade_frames")
-        plan_box.prop(props, "dimmer_fade_start_frame")
-        plan_box.prop(props, "dimmer_fade_easing")
-        plan_box.operator("amvfx.animate_master_dimmer_envelope",
-                          icon="PLAY")
-        plan_box.prop(props, "dimmer_envelope_floor")
-        plan_box.prop(props, "dimmer_envelope_peak")
-        plan_box.prop(props, "dimmer_envelope_fade_in_frames")
-        plan_box.prop(props, "dimmer_envelope_hold_frames")
-        plan_box.prop(props, "dimmer_envelope_fade_out_frames")
-        plan_box.prop(props, "dimmer_envelope_start_frame")
-        plan_box.operator("amvfx.add_camera", icon="CAMERA_DATA")
-        plan_box.operator("amvfx.add_ground_plane", icon="MESH_PLANE")
-        plan_box.prop(props, "ground_depth")
-        plan_box.operator("amvfx.add_depth_layers", icon="RENDERLAYERS")
-        plan_box.operator("amvfx.build_depth_mesh_scene",
-                          icon="MESH_GRID")
-        plan_box.label(text="WIP - experimental, may not work yet")
-        plan_box.prop(props, "depth_layers")
-        plan_box.prop(props, "depth_spread")
-        plan_box.operator("amvfx.add_key_light", icon="LIGHT_SUN")
-        plan_box.prop(props, "light_azimuth")
-        plan_box.prop(props, "light_elevation")
-        plan_box.prop(props, "light_strength")
-        plan_box.prop(props, "light_gel")
-        plan_box.operator("amvfx.animate_key_light_on_arc", icon="PLAY")
-        plan_box.prop(props, "light_arc")
-        plan_box.prop(props, "light_frames")
-        plan_box.prop(props, "light_start_frame")
-        plan_box.label(text="Fill Light", icon="LIGHT_SUN")
-        plan_box.operator("amvfx.add_fill_light", icon="LIGHT_SUN")
-        plan_box.prop(props, "fill_azimuth")
-        plan_box.prop(props, "fill_elevation")
-        plan_box.prop(props, "fill_strength")
-        plan_box.prop(props, "fill_gel")
-        plan_box.operator("amvfx.animate_fill_light_on_arc", icon="PLAY")
-        plan_box.prop(props, "fill_arc")
-        plan_box.prop(props, "fill_frames")
-        plan_box.prop(props, "fill_start_frame")
-        plan_box.label(text="Rim Light", icon="LIGHT_SUN")
-        plan_box.operator("amvfx.add_rim_light", icon="LIGHT_SUN")
-        plan_box.prop(props, "rim_azimuth")
-        plan_box.prop(props, "rim_elevation")
-        plan_box.prop(props, "rim_strength")
-        plan_box.prop(props, "rim_gel")
-        plan_box.operator("amvfx.animate_rim_light_on_arc", icon="PLAY")
-        plan_box.prop(props, "rim_arc")
-        plan_box.prop(props, "rim_frames")
-        plan_box.prop(props, "rim_start_frame")
-        plan_box.label(text="Background Light", icon="LIGHT_SUN")
-        plan_box.operator("amvfx.add_background_light", icon="LIGHT_SUN")
-        plan_box.prop(props, "bg_azimuth")
-        plan_box.prop(props, "bg_elevation")
-        plan_box.prop(props, "bg_strength")
-        plan_box.prop(props, "bg_gel")
-        plan_box.operator("amvfx.animate_background_light_on_arc",
-                          icon="PLAY")
-        plan_box.prop(props, "bg_arc")
-        plan_box.prop(props, "bg_frames")
-        plan_box.prop(props, "bg_start_frame")
-        plan_box.label(text="Second Background Wash", icon="LIGHT_SUN")
-        plan_box.operator("amvfx.add_second_background_light",
-                          icon="LIGHT_SUN")
-        plan_box.prop(props, "bg2_azimuth")
-        plan_box.prop(props, "bg2_elevation")
-        plan_box.prop(props, "bg2_strength")
-        plan_box.prop(props, "bg2_gel")
-        plan_box.operator("amvfx.animate_second_background_light_on_arc",
-                          icon="PLAY")
-        plan_box.prop(props, "bg2_arc")
-        plan_box.prop(props, "bg2_frames")
-        plan_box.prop(props, "bg2_start_frame")
-        plan_box.label(text="Practical Lamp", icon="LIGHT_AREA")
-        plan_box.operator("amvfx.add_practical_lamp", icon="LIGHT_AREA")
-        plan_box.prop(props, "practical_azimuth")
-        plan_box.prop(props, "practical_distance")
-        plan_box.prop(props, "practical_height")
-        plan_box.prop(props, "practical_strength")
-        plan_box.prop(props, "lamp_gel")
-        plan_box.operator("amvfx.animate_practical_lamp_on_arc",
-                          icon="PLAY")
-        plan_box.prop(props, "practical_arc")
-        plan_box.prop(props, "practical_frames")
-        plan_box.prop(props, "practical_start_frame")
-        plan_box.label(text="Second Practical Lamp", icon="LIGHT_AREA")
-        plan_box.operator("amvfx.add_practical2_lamp", icon="LIGHT_AREA")
-        plan_box.prop(props, "practical2_azimuth")
-        plan_box.prop(props, "practical2_distance")
-        plan_box.prop(props, "practical2_height")
-        plan_box.prop(props, "practical2_strength")
-        plan_box.prop(props, "lamp2_gel")
-        plan_box.operator("amvfx.animate_practical2_lamp_on_arc",
-                          icon="PLAY")
-        plan_box.prop(props, "practical2_arc")
-        plan_box.prop(props, "practical2_frames")
-        plan_box.prop(props, "practical2_start_frame")
-        plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
-        plan_box.prop(props, "path_type")
-        plan_box.prop(props, "path_steps")
-        plan_box.prop(props, "path_length")
-        plan_box.prop(props, "path_arc")
-        plan_box.operator("amvfx.animate_camera_on_path", icon="PLAY")
-        plan_box.prop(props, "path_frames")
-        plan_box.prop(props, "path_start_frame")
-        plan_box.label(text="Subject Path", icon="ARMATURE_DATA")
-        plan_box.operator("amvfx.add_subject_path", icon="CURVE_PATH")
-        plan_box.prop(props, "subject_path_type")
-        plan_box.prop(props, "subject_path_steps")
-        plan_box.prop(props, "subject_path_span")
-        plan_box.prop(props, "subject_path_depth")
-        plan_box.operator("amvfx.animate_subject_on_path", icon="PLAY")
-        plan_box.prop(props, "subject_frames")
-        plan_box.prop(props, "subject_start_frame")
-        # Desktop mode order at host scale: Generate / Relight /
-        # Stage / Color / Timeline / Export (Library entries live
-        # in the Timeline box; no Customize box in Blender).
-        stage_box = layout.box()
-        stage_box.label(text="Stage", icon="MATERIAL")
-        stage_box.operator("amvfx.build_plate", icon="MATERIAL")
-        box = layout.box()
-        box.label(text="Color — Z-Depth Displacement", icon="MOD_DISPLACE")
-        box.prop(props, "z_depth_enabled")
-        col = box.column()
-        col.enabled = props.z_depth_enabled
-        col.prop(props, "z_depth_strength")
-        col.prop(props, "z_depth_midlevel")
-        col.prop(props, "subdiv_levels")
-        layout.prop(props, "normal_strength")
-        layout.operator("amvfx.add_exr_compositor", icon="NODE_COMPOSITING")
-        tl_box = layout.box()
-        tl_box.label(text="Timeline — Stacks (WIP)", icon="SEQUENCE")
-        tl_box.label(text="WIP: not yet verified in real Blender.")
-        tl_box.prop(props, "timeline_json_path")
-        tl_box.prop(props, "library_entry")
-        tl_box.operator("amvfx.build_vse_stack", icon="SEQUENCE")
-        tl_box.operator("amvfx.build_compositor_stack",
-                        icon="NODE_COMPOSITING")
-        tl_box.label(text="Sequencer overrides compositor "
-                          "rendering in its scene.")
-        tl_box.operator("amvfx.list_timeline_library",
-                        icon="FILE_FOLDER")
+            layout.label(text=_version_line(), icon="INFO")
+            warning = _duplicate_warning(context)
+            if warning:
+                _draw_wrapped(layout, warning)
+        except Exception as exc:
+            layout.label(
+                text=f"AMVFX header failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_generate(layout, context):
+    props = context.scene.amvfx
+    layout.label(text="Generate", icon="RENDERLAYERS")
+    last_result = getattr(props, "last_result", "")
+    if last_result:
+        result_box = layout.box()
+        result_box.label(text="Last result", icon="INFO")
+        _draw_wrapped(result_box, last_result)
+    layout.prop(props, "job_dir")
+    layout.prop(props, "prefer_mp4")
+    status_box = layout.box()
+    status_box.label(text="Job Status", icon="INFO")
+    try:
+        header = _status_header_lines(
+            _job_status(bpy.path.abspath(props.job_dir)))
+    except Exception:
+        header = ["Job status unavailable"]
+    for line in header:
+        status_box.label(text=line)
+    layout.operator("amvfx.build_everything", icon="PLAY")
+
+
+class AMVFX_PT_generate(Panel):
+    bl_label = "Generate"
+    bl_idname = "AMVFX_PT_generate"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 0
+    bl_options = set()
+
+    def draw(self, context):
+        layout = self.layout
         try:
-            entries = timeline_library_entries()[:12]
-        except Exception:
-            entries = []
-        for entry in entries:
-            if entry["error"]:
-                tl_box.label(text=f"{entry['id']}: corrupt "
-                                  "(see List report)")
-                continue
-            row = tl_box.row(align=True)
-            row.label(text=f"{entry['name']} "
-                           f"({entry['layer_count']} layers)")
-            op = row.operator("amvfx.build_vse_stack",
-                              text="VSE")
-            op.entry_path = entry["path"]
-            op = row.operator("amvfx.build_compositor_stack",
-                              text="Comp")
-            op.entry_path = entry["path"]
-        export_box = layout.box()
-        export_box.label(text="Export — Pieces Import (WIP)",
-                         icon="EXPORT")
+            _draw_generate(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Generate section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_relight(layout, context):
+    props = context.scene.amvfx
+    plan_box = layout.box()
+    plan_box.label(text="Relight — Scene Planning Lights", icon="LIGHT")
+    plan_box.prop(props, "preset")
+    plan_box.operator("amvfx.apply_lighting_preset", icon="LIGHT")
+    plan_box.prop(props, "master_dimmer", slider=True)
+    plan_box.operator("amvfx.animate_master_dimmer", icon="PLAY")
+    plan_box.prop(props, "dimmer_fade_from")
+    plan_box.prop(props, "dimmer_fade_to")
+    plan_box.prop(props, "dimmer_fade_frames")
+    plan_box.prop(props, "dimmer_fade_start_frame")
+    plan_box.prop(props, "dimmer_fade_easing")
+    plan_box.operator("amvfx.animate_master_dimmer_envelope",
+                      icon="PLAY")
+    plan_box.prop(props, "dimmer_envelope_floor")
+    plan_box.prop(props, "dimmer_envelope_peak")
+    plan_box.prop(props, "dimmer_envelope_fade_in_frames")
+    plan_box.prop(props, "dimmer_envelope_hold_frames")
+    plan_box.prop(props, "dimmer_envelope_fade_out_frames")
+    plan_box.prop(props, "dimmer_envelope_start_frame")
+    plan_box.operator("amvfx.add_camera", icon="CAMERA_DATA")
+    plan_box.operator("amvfx.add_ground_plane", icon="MESH_PLANE")
+    plan_box.prop(props, "ground_depth")
+    plan_box.operator("amvfx.add_depth_layers", icon="RENDERLAYERS")
+    plan_box.operator("amvfx.build_depth_mesh_scene",
+                      icon="MESH_GRID")
+    plan_box.label(text="WIP - experimental, may not work yet")
+    plan_box.prop(props, "depth_layers")
+    plan_box.prop(props, "depth_spread")
+    plan_box.operator("amvfx.add_key_light", icon="LIGHT_SUN")
+    plan_box.prop(props, "light_azimuth")
+    plan_box.prop(props, "light_elevation")
+    plan_box.prop(props, "light_strength")
+    plan_box.prop(props, "light_gel")
+    plan_box.operator("amvfx.animate_key_light_on_arc", icon="PLAY")
+    plan_box.prop(props, "light_arc")
+    plan_box.prop(props, "light_frames")
+    plan_box.prop(props, "light_start_frame")
+    plan_box.label(text="Fill Light", icon="LIGHT_SUN")
+    plan_box.operator("amvfx.add_fill_light", icon="LIGHT_SUN")
+    plan_box.prop(props, "fill_azimuth")
+    plan_box.prop(props, "fill_elevation")
+    plan_box.prop(props, "fill_strength")
+    plan_box.prop(props, "fill_gel")
+    plan_box.operator("amvfx.animate_fill_light_on_arc", icon="PLAY")
+    plan_box.prop(props, "fill_arc")
+    plan_box.prop(props, "fill_frames")
+    plan_box.prop(props, "fill_start_frame")
+    plan_box.label(text="Rim Light", icon="LIGHT_SUN")
+    plan_box.operator("amvfx.add_rim_light", icon="LIGHT_SUN")
+    plan_box.prop(props, "rim_azimuth")
+    plan_box.prop(props, "rim_elevation")
+    plan_box.prop(props, "rim_strength")
+    plan_box.prop(props, "rim_gel")
+    plan_box.operator("amvfx.animate_rim_light_on_arc", icon="PLAY")
+    plan_box.prop(props, "rim_arc")
+    plan_box.prop(props, "rim_frames")
+    plan_box.prop(props, "rim_start_frame")
+    plan_box.label(text="Background Light", icon="LIGHT_SUN")
+    plan_box.operator("amvfx.add_background_light", icon="LIGHT_SUN")
+    plan_box.prop(props, "bg_azimuth")
+    plan_box.prop(props, "bg_elevation")
+    plan_box.prop(props, "bg_strength")
+    plan_box.prop(props, "bg_gel")
+    plan_box.operator("amvfx.animate_background_light_on_arc",
+                      icon="PLAY")
+    plan_box.prop(props, "bg_arc")
+    plan_box.prop(props, "bg_frames")
+    plan_box.prop(props, "bg_start_frame")
+    plan_box.label(text="Second Background Wash", icon="LIGHT_SUN")
+    plan_box.operator("amvfx.add_second_background_light",
+                      icon="LIGHT_SUN")
+    plan_box.prop(props, "bg2_azimuth")
+    plan_box.prop(props, "bg2_elevation")
+    plan_box.prop(props, "bg2_strength")
+    plan_box.prop(props, "bg2_gel")
+    plan_box.operator("amvfx.animate_second_background_light_on_arc",
+                      icon="PLAY")
+    plan_box.prop(props, "bg2_arc")
+    plan_box.prop(props, "bg2_frames")
+    plan_box.prop(props, "bg2_start_frame")
+    plan_box.label(text="Practical Lamp", icon="LIGHT_AREA")
+    plan_box.operator("amvfx.add_practical_lamp", icon="LIGHT_AREA")
+    plan_box.prop(props, "practical_azimuth")
+    plan_box.prop(props, "practical_distance")
+    plan_box.prop(props, "practical_height")
+    plan_box.prop(props, "practical_strength")
+    plan_box.prop(props, "lamp_gel")
+    plan_box.operator("amvfx.animate_practical_lamp_on_arc",
+                      icon="PLAY")
+    plan_box.prop(props, "practical_arc")
+    plan_box.prop(props, "practical_frames")
+    plan_box.prop(props, "practical_start_frame")
+    plan_box.label(text="Second Practical Lamp", icon="LIGHT_AREA")
+    plan_box.operator("amvfx.add_practical2_lamp", icon="LIGHT_AREA")
+    plan_box.prop(props, "practical2_azimuth")
+    plan_box.prop(props, "practical2_distance")
+    plan_box.prop(props, "practical2_height")
+    plan_box.prop(props, "practical2_strength")
+    plan_box.prop(props, "lamp2_gel")
+    plan_box.operator("amvfx.animate_practical2_lamp_on_arc",
+                      icon="PLAY")
+    plan_box.prop(props, "practical2_arc")
+    plan_box.prop(props, "practical2_frames")
+    plan_box.prop(props, "practical2_start_frame")
+    plan_box.operator("amvfx.add_motion_path", icon="CURVE_PATH")
+    plan_box.prop(props, "path_type")
+    plan_box.prop(props, "path_steps")
+    plan_box.prop(props, "path_length")
+    plan_box.prop(props, "path_arc")
+    plan_box.operator("amvfx.animate_camera_on_path", icon="PLAY")
+    plan_box.prop(props, "path_frames")
+    plan_box.prop(props, "path_start_frame")
+    plan_box.label(text="Subject Path", icon="ARMATURE_DATA")
+    plan_box.operator("amvfx.add_subject_path", icon="CURVE_PATH")
+    plan_box.prop(props, "subject_path_type")
+    plan_box.prop(props, "subject_path_steps")
+    plan_box.prop(props, "subject_path_span")
+    plan_box.prop(props, "subject_path_depth")
+    plan_box.operator("amvfx.animate_subject_on_path", icon="PLAY")
+    plan_box.prop(props, "subject_frames")
+    plan_box.prop(props, "subject_start_frame")
+
+
+class AMVFX_PT_relight(Panel):
+    bl_label = "Relight"
+    bl_idname = "AMVFX_PT_relight"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 1
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            _draw_relight(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Relight section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_stage(layout, context):
+    props = context.scene.amvfx
+    # Desktop mode order at host scale: Generate / Relight /
+    # Stage / Color / Timeline / Export (Library entries live
+    # in the Timeline box; no Customize box in Blender).
+    stage_box = layout.box()
+    stage_box.label(text="Stage", icon="MATERIAL")
+    stage_box.operator("amvfx.build_plate", icon="MATERIAL")
+
+
+class AMVFX_PT_stage(Panel):
+    bl_label = "Stage"
+    bl_idname = "AMVFX_PT_stage"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 2
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            _draw_stage(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Stage section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_color(layout, context):
+    props = context.scene.amvfx
+    box = layout.box()
+    box.label(text="Color — Z-Depth Displacement", icon="MOD_DISPLACE")
+    box.prop(props, "z_depth_enabled")
+    col = box.column()
+    col.enabled = props.z_depth_enabled
+    col.prop(props, "z_depth_strength")
+    col.prop(props, "z_depth_midlevel")
+    col.prop(props, "subdiv_levels")
+    layout.prop(props, "normal_strength")
+    layout.operator("amvfx.add_exr_compositor", icon="NODE_COMPOSITING")
+
+
+class AMVFX_PT_color(Panel):
+    bl_label = "Color"
+    bl_idname = "AMVFX_PT_color"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 3
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            _draw_color(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Color section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_timeline(layout, context):
+    props = context.scene.amvfx
+    tl_box = layout.box()
+    tl_box.label(text="Timeline — Stacks (WIP)", icon="SEQUENCE")
+    tl_box.label(text="WIP: not yet verified in real Blender.")
+    tl_box.prop(props, "timeline_json_path")
+    tl_box.prop(props, "library_entry")
+    tl_box.operator("amvfx.build_vse_stack", icon="SEQUENCE")
+    tl_box.operator("amvfx.build_compositor_stack",
+                    icon="NODE_COMPOSITING")
+    tl_box.label(text="Sequencer overrides compositor "
+                      "rendering in its scene.")
+    tl_box.operator("amvfx.list_timeline_library",
+                    icon="FILE_FOLDER")
+    try:
+        entries = timeline_library_entries()[:12]
+    except Exception:
+        entries = []
+    for entry in entries:
+        if entry["error"]:
+            tl_box.label(text=f"{entry['id']}: corrupt "
+                              "(see List report)")
+            continue
+        row = tl_box.row(align=True)
+        row.label(text=f"{entry['name']} "
+                       f"({entry['layer_count']} layers)")
+        op = row.operator("amvfx.build_vse_stack",
+                          text="VSE")
+        op.entry_path = entry["path"]
+        op = row.operator("amvfx.build_compositor_stack",
+                          text="Comp")
+        op.entry_path = entry["path"]
+
+
+class AMVFX_PT_timeline(Panel):
+    bl_label = "Timeline"
+    bl_idname = "AMVFX_PT_timeline"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 4
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            _draw_timeline(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Timeline section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
+
+
+def _draw_export(layout, context):
+    props = context.scene.amvfx
+    export_box = layout.box()
+    export_box.label(text="Export — Pieces Import (WIP)",
+                     icon="EXPORT")
+    export_box.label(
+        text="WIP - experimental, may not work yet")
+    export_box.prop(props, "export_pieces_dir")
+    pieces_dir = getattr(props, "export_pieces_dir", "")
+    if pieces_dir:
+        try:
+            summary = export_pieces_summary(
+                bpy.path.abspath(pieces_dir))
+            summary_lines = summary["lines"]
+        except Exception as exc:
+            summary_lines = [str(exc)]
+        for line in summary_lines:
+            export_box.label(text=line)
+    else:
         export_box.label(
-            text="WIP - experimental, may not work yet")
-        export_box.prop(props, "export_pieces_dir")
-        pieces_dir = getattr(props, "export_pieces_dir", "")
-        if pieces_dir:
-            try:
-                summary = export_pieces_summary(
-                    bpy.path.abspath(pieces_dir))
-                summary_lines = summary["lines"]
-            except Exception as exc:
-                summary_lines = [str(exc)]
-            for line in summary_lines:
-                export_box.label(text=line)
-        else:
-            export_box.label(
-                text="Pick the folder Export layers wrote "
-                     "(manifest.json).")
-        export_box.operator("amvfx.import_export_pieces_vse",
-                            icon="SEQUENCE")
-        export_box.operator(
-            "amvfx.import_export_pieces_compositor",
-            icon="NODE_COMPOSITING")
-        export_box.label(
-            text="Chain pieces enabled bottom-to-top; "
-                 "composite/passes are muted guides below.")
-        export_box.label(
-            text="New scene each import; existing scenes kept.")
-        layout.label(text="Tip: the same Z-Depth controls also live on")
-        layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
+            text="Pick the folder Export layers wrote "
+                 "(manifest.json).")
+    export_box.operator("amvfx.import_export_pieces_vse",
+                        icon="SEQUENCE")
+    export_box.operator(
+        "amvfx.import_export_pieces_compositor",
+        icon="NODE_COMPOSITING")
+    export_box.label(
+        text="Chain pieces enabled bottom-to-top; "
+             "composite/passes are muted guides below.")
+    export_box.label(
+        text="New scene each import; existing scenes kept.")
+    layout.label(text="Tip: the same Z-Depth controls also live on")
+    layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
+
+
+class AMVFX_PT_export(Panel):
+    bl_label = "Export"
+    bl_idname = "AMVFX_PT_export"
+    bl_parent_id = "AMVFX_PT_workspace"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AMVFX"
+    bl_order = 5
+    bl_options = set()
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            _draw_export(layout, context)
+        except Exception as exc:
+            layout.label(
+                text="Export section failed to draw: "
+                     f"{type(exc).__name__}: {exc}",
+                icon="ERROR")
 
 
 # --------------------------------------------------------------------------
@@ -6834,10 +7661,7 @@ def _build_vse_from_timeline(context, tl, headline,
             except Exception:
                 pass
         built.append(row["name"])
-    try:
-        context.window.scene = scene
-    except Exception:
-        pass
+    reveal = _reveal(context, "vse", scene=scene)
     msg = (f"{headline} built in new scene {scene.name!r}: "
            f"{len(built)} strip(s), channels bottom->top"
            + (f"; skipped {', '.join(skipped)}" if skipped else "")
@@ -6845,7 +7669,8 @@ def _build_vse_from_timeline(context, tl, headline,
               "built as a sibling (re-import never clobbers)"
               if scene.name != plan["scene_name"] else "")
            + ". Note: the sequencer overrides the compositor "
-             "for rendering in this scene.")
+             "for rendering in this scene."
+           + (f" Reveal: {reveal}." if reveal else ""))
     warnings = list(extra_warnings) + plan["warnings"]
     if warnings:
         msg += " Warnings: " + "; ".join(warnings[:6])
@@ -7049,10 +7874,8 @@ def _build_compositor_from_timeline(context, tl, headline,
             sink.label = label
             if _link_image_output(tree, current, sink):
                 wired.append(label.rsplit(" ", 1)[-1])
-    try:
-        context.window.scene = scene
-    except Exception:
-        pass
+    reveal = _reveal(context, "compositor", scene=scene,
+                     tree=tree)
     msg = (f"{headline} built in new scene "
            f"{scene.name!r}: {len(sources)} source node(s), "
            f"{len(plan['merges'])}-layer merge chain"
@@ -7061,7 +7884,8 @@ def _build_compositor_from_timeline(context, tl, headline,
            + (f"; existing {plan['scene_name']!r} scene kept, "
               "built as a sibling (re-import never clobbers)"
               if scene.name != plan["scene_name"] else "")
-           + "; guides muted/labelled.")
+           + "; guides muted/labelled."
+           + (f" Reveal: {reveal}." if reveal else ""))
     warnings = list(extra_warnings) + plan["warnings"]
     if warnings:
         msg += " Warnings: " + "; ".join(warnings[:6])
@@ -7312,9 +8136,10 @@ def _resolve_export_pieces_dir(context, export_dir=""):
     folder = bpy.path.abspath(folder) if folder else ""
     if not folder:
         raise ValueError(
-            "No export pieces folder picked: choose the folder "
-            "Export layers wrote in the AMVFX Workspace "
-            "timeline (it holds manifest.json + piece folders).")
+            "No export pieces folder picked — the Export Pieces "
+            "Folder field is empty: choose the folder Export "
+            "layers wrote in the AMVFX Workspace timeline "
+            "(it holds manifest.json + piece folders).")
     return folder
 
 
@@ -7372,7 +8197,9 @@ def build_depth_mesh_scene(context):
     from plate FOV + Cycles rig lights).  Mock-tested only; real
     Cycles verification is the user's Blender."""
     import os as _os
-    job = bpy.path.abspath(context.scene.amvfx.job_dir)
+    job, job_error = _job_dir_or_error(context)
+    if job_error:
+        raise ValueError(job_error)
     export_dir, error = depth_mesh_export_dir(job)
     if error:
         raise ValueError(error)
@@ -7401,7 +8228,21 @@ class AMVFX_OT_build_depth_mesh(Operator):
                       "lights from the job's depth-mesh export")
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "job_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "job_dir")
         return _run_build_operator(self, build_depth_mesh_scene,
                                    context)
 
@@ -7417,7 +8258,22 @@ class AMVFX_OT_build_vse_stack(Operator):
     bl_options = {"REGISTER", "UNDO"}
     entry_path: StringProperty(options={"HIDDEN"})
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    filepath: StringProperty(
+        subtype="FILE_PATH", options={"HIDDEN"})
+    filter_glob: StringProperty(
+        default="*.json", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _timeline_picker_invoke(self, context)
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "filepath",
+                      "timeline_json_path")
         return _run_build_operator(
             self,
             lambda ctx: build_vse_stack(ctx, self.entry_path),
@@ -7433,7 +8289,22 @@ class AMVFX_OT_build_compositor_stack(Operator):
     bl_options = {"REGISTER", "UNDO"}
     entry_path: StringProperty(options={"HIDDEN"})
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    filepath: StringProperty(
+        subtype="FILE_PATH", options={"HIDDEN"})
+    filter_glob: StringProperty(
+        default="*.json", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _timeline_picker_invoke(self, context)
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "filepath",
+                      "timeline_json_path")
         return _run_build_operator(
             self,
             lambda ctx: build_compositor_stack(
@@ -7453,7 +8324,21 @@ class AMVFX_OT_import_export_pieces_vse(Operator):
                       "existing scenes are never clobbered)")
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "export_pieces_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "export_pieces_dir")
         return _run_build_operator(
             self, build_export_pieces_vse, context)
 
@@ -7469,7 +8354,21 @@ class AMVFX_OT_import_export_pieces_compositor(Operator):
                       "clobbered)")
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
+    directory: StringProperty(
+        subtype="DIR_PATH", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        picked = _invoke_folder_picker(
+            self, context,
+            getattr(context.scene.amvfx, "export_pieces_dir", ""))
+        return picked if picked else self.execute(context)
+
     def execute(self, context):
+        _apply_picked(self, context, "directory", "export_pieces_dir")
         return _run_build_operator(
             self, build_export_pieces_compositor, context)
 
@@ -7483,14 +8382,18 @@ class AMVFX_OT_list_timeline_library(Operator):
                       "buttons below")
     bl_options = {"REGISTER"}
 
+    @classmethod
+    def poll(cls, context):
+        return _amvfx_poll(context)
+
     def execute(self, context):
         entries = timeline_library_entries()
         if not entries:
-            self.report(
-                {"WARNING"},
-                f"No saved timelines in "
-                f"{timeline_library_dir()} yet — save one from "
-                "the AMVFX desktop Library first.")
+            msg = (f"No saved timelines in "
+                   f"{timeline_library_dir()} yet — save one "
+                   "from the AMVFX desktop Library first.")
+            self.report({"WARNING"}, msg)
+            _set_last_result(context, msg, "WARNING")
             return {"CANCELLED"}
         parts = []
         for entry in entries:
@@ -7501,8 +8404,9 @@ class AMVFX_OT_list_timeline_library(Operator):
                 parts.append(
                     f"{entry['id']} ({entry['layer_count']} "
                     f"layers)")
-        self.report({"INFO"},
-                    "Timeline library: " + "; ".join(parts))
+        msg = "Timeline library: " + "; ".join(parts)
+        self.report({"INFO"}, msg)
+        _set_last_result(context, msg)
         return {"FINISHED"}
 
 
@@ -7526,27 +8430,78 @@ classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camer
            AMVFX_OT_import_export_pieces_vse,
            AMVFX_OT_import_export_pieces_compositor,
            AMVFX_OT_list_timeline_library,
-           AMVFX_PT_panel)
+           AMVFX_PT_panel, AMVFX_PT_generate,
+           AMVFX_PT_relight, AMVFX_PT_stage,
+           AMVFX_PT_color, AMVFX_PT_timeline,
+           AMVFX_PT_export)
 
 
 def register():
-    for cls in classes:
-        bpy.utils.register_class(cls)
-    bpy.types.Scene.amvfx = PointerProperty(type=AMVFXProps)
-    if _on_frame_change_apply_dimmer not in \
-            bpy.app.handlers.frame_change_post:
-        bpy.app.handlers.frame_change_post.append(
-            _on_frame_change_apply_dimmer)
+    """Register everything, or nothing: a failure part-way used
+    to leave a half-registered add-on (some operators/panels
+    live, Scene.amvfx missing) that then failed cryptically.
+    Roll back in reverse and re-raise the original error."""
+    registered = []
+    scene_prop_set = False
+    handler_added = False
+    try:
+        for cls in classes:
+            bpy.utils.register_class(cls)
+            registered.append(cls)
+        bpy.types.Scene.amvfx = PointerProperty(type=AMVFXProps)
+        scene_prop_set = True
+        if _on_frame_change_apply_dimmer not in \
+                bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.append(
+                _on_frame_change_apply_dimmer)
+            handler_added = True
+    except Exception:
+        if handler_added:
+            try:
+                bpy.app.handlers.frame_change_post.remove(
+                    _on_frame_change_apply_dimmer)
+            except Exception:
+                pass
+        if scene_prop_set:
+            try:
+                del bpy.types.Scene.amvfx
+            except Exception:
+                pass
+        for cls in reversed(registered):
+            try:
+                bpy.utils.unregister_class(cls)
+            except Exception:
+                pass
+        raise
+    warning = _duplicate_warning()
+    if warning:
+        print(warning)
 
 
 def unregister():
-    if _on_frame_change_apply_dimmer in \
-            bpy.app.handlers.frame_change_post:
-        bpy.app.handlers.frame_change_post.remove(
-            _on_frame_change_apply_dimmer)
-    del bpy.types.Scene.amvfx
+    """Guarded: every step is attempted even if an earlier one
+    fails (partial registration, double-disable), and the list
+    of failures is returned instead of aborting half-way."""
+    failures = []
+    try:
+        if _on_frame_change_apply_dimmer in \
+                bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.remove(
+                _on_frame_change_apply_dimmer)
+    except Exception as exc:
+        failures.append(f"frame-change handler: {exc}")
+    try:
+        if hasattr(bpy.types.Scene, "amvfx"):
+            del bpy.types.Scene.amvfx
+    except Exception as exc:
+        failures.append(f"Scene.amvfx: {exc}")
     for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception as exc:
+            failures.append(
+                f"{getattr(cls, '__name__', cls)}: {exc}")
+    return failures
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ Zips are gitignored (*.zip, snapshot push is text-only): rebuild here
 after any add-on change. Run: python3 "Blender Export/build_zip.py"
 """
 import os
+import re
 import zipfile
 from pathlib import Path
 
@@ -24,6 +25,31 @@ LEGACY_OUT = HERE / "AMVFX_Blender_Export.zip"
 
 _JUNK_SUFFIXES = (".tmp", ".pyc", ".zip")
 _JUNK_NAMES = {".DS_Store", "Thumbs.db"}
+
+
+def _assert_version_coherence():
+    """Release gate: the manual zips in this folder sat at
+    v0.288 while the add-on moved on, because nothing checked
+    the built zip against VERSION. Fail the build when the
+    manifest / bl_info disagree with ../VERSION (when present),
+    so a stale-version zip can never be produced silently."""
+    version_file = HERE.parent / "VERSION"
+    if not version_file.is_file():
+        return
+    version = version_file.read_text(encoding="utf-8").strip()
+    manifest = (SRC / "blender_manifest.toml").read_text(
+        encoding="utf-8")
+    match = re.search(r'(?m)^version = "([^"]+)"', manifest)
+    assert match and match.group(1) == version, (
+        f"blender_manifest.toml version "
+        f"{match.group(1) if match else '(none)'} != VERSION "
+        f"{version} — bump both before building the zip")
+    init = (SRC / "__init__.py").read_text(encoding="utf-8")
+    tuple_version = "(" + ", ".join(version.split(".")) + ")"
+    assert f'"version": {tuple_version}' in init, (
+        f"bl_info version != VERSION {version} "
+        f"(expected {tuple_version}) — bump both before "
+        "building the zip")
 
 
 def _files():
@@ -47,6 +73,7 @@ def _write_zip(out, entries):
 
 
 def build_extension(out=EXT_OUT):
+    _assert_version_coherence()
     files = _files()
     names = [p.relative_to(SRC).as_posix() for p in files]
     assert "blender_manifest.toml" in names and "__init__.py" in names
@@ -55,6 +82,7 @@ def build_extension(out=EXT_OUT):
 
 
 def build_legacy(out=LEGACY_OUT):
+    _assert_version_coherence()
     files = _files()
     _write_zip(out, [(p, p.relative_to(HERE)) for p in files])
     return out, [p.relative_to(HERE).as_posix() for p in files]

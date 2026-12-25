@@ -36,7 +36,7 @@ CSS = _read("desktop", "renderer", "styles.css")
 
 
 def test_color_correction_tab_between_stage_and_presets():
-    # v0.307.0 Unified Workspace: Color is a mode tab inside
+    # v0.308.0 Unified Workspace: Color is a mode tab inside
     # Workspace (Generate/Relight/Stage/Color), not a nav peer.
     assert 'data-ws-mode="color"' in HTML
     assert HTML.index('data-ws-mode="generate"') < \

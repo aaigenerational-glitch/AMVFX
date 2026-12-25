@@ -458,15 +458,15 @@ def test_jsx_and_client_syntax(tmp_path, user_dir):
 
 
 def test_version_0_254_0_everywhere():
-    assert read("VERSION").strip() == "0.307.0"
+    assert read("VERSION").strip() == "0.308.0"
     from amvfx import __version__
-    assert __version__ == "0.307.0"
+    assert __version__ == "0.308.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.307.0" in read(*rel.split("/")), rel
-    assert "(0, 307, 0)" in read(
+        assert "0.308.0" in read(*rel.split("/")), rel
+    assert "(0, 308, 0)" in read(
         "Blender Export", "amvfx_blender_export", "__init__.py")
     assert "## v0.254.0" in read("CHANGELOG.md")

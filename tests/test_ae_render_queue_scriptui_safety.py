@@ -60,16 +60,19 @@ def test_render_queue_isolated_in_both_hosts():
         assert "queued[i].render = false" in src
         assert "disabled[i].render = true" in src
         assert "could not be re-queued" in src
-        # Unique temp, delete-first, freshness + DONE + non-empty:
+        # Unique temp stem, sibling pre-delete, freshness gate on
+        # the ACTUAL om.file path + DONE + non-empty (v0.308.0:
+        # the guessed-.mov gate rejected Lossless .avi output):
         # a stale/partial movie is discarded, never returned.
         assert '"/AMVFX_selected_" + safe + ".mp4"' not in src
-        assert "amvfxUniqueTempFile(safe," in src
+        assert "amvfxUniqueTempStem(safe)" in src
         assert "Math.random()" in src
-        assert "if (tmp.exists) tmp.remove();  // delete-first" in src
+        assert "amvfxRemoveRenderFiles(" in src
         assert "rqStatus !== RQItemStatus.DONE" in src
-        assert "tmp.modified.getTime() < renderStarted - 2000" in src
-        assert "!(tmp.length > 0)" in src
+        assert "f.modified.getTime() >= renderStarted - 2000" in src
+        assert "f.length > 0" in src
         assert "partial temp" in src
+        assert 'om.applyTemplate("H.264")' not in src
         # Warnings: multi-select, layer effects, alpha flattening.
         assert "layers are selected; only the" in src
         assert "ADBE Effect Parade" in src
@@ -125,7 +128,8 @@ def test_resume_success_and_undo_and_preset_sync():
 def test_panel_host_helper_parity():
     for name in ("amvfxJoinNotes", "amvfxSelectedWarnings",
                  "amvfxDisableOtherQueueItems",
-                 "amvfxRestoreQueueItems", "amvfxUniqueTempFile",
+                 "amvfxRestoreQueueItems", "amvfxUniqueTempStem",
+                 "amvfxRenderCompCore",
                  "amvfxManifestMatchesJob"):
         assert _dedent(_extract(HOST, name)) == \
             _dedent(_extract(PANEL, name)), name
@@ -223,13 +227,13 @@ def test_host_helpers_executed_under_node(tmp_path):
             false; } catch (e) { out.renderingThrew = true; }
         out.afterRenderingRefusal = items.map(function (i) {
             return i.render; });
-        // unique temp + warnings
+        // unique temp stem + warnings
         File._exists = false;
-        var t1 = amvfxUniqueTempFile("My Comp", ".mp4").fsName;
-        var t2 = amvfxUniqueTempFile("My Comp", ".mp4").fsName;
+        var t1 = amvfxUniqueTempStem("My Comp");
+        var t2 = amvfxUniqueTempStem("My Comp");
         out.tempUnique = t1 !== t2 &&
             t1.indexOf("/tmp/AMVFX_selected_My Comp_") === 0 &&
-            /\\.mp4$/.test(t1);
+            !/\\.(mp4|mov|avi)$/.test(t1);
         var layer = {name: "L1", property: function () {
             return {numProperties: 2}; }};
         out.warnings = amvfxSelectedWarnings([layer, layer], layer);

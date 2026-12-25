@@ -308,7 +308,7 @@ def test_scriptui_tilde_defaults_and_empty_source_guard():
 
 
 def test_cep_light_drag_is_absolute_one_to_one():
-    # v0.307.0 (John: circles "move away"): relative dAz made the
+    # v0.308.0 (John: circles "move away"): relative dAz made the
     # handle move ~2.64x the mouse. Absolute grab-offset tracking
     # with continuity-branch asin inverse replaces it; the old
     # snap-180-to-0 inverse chose the front branch unconditionally.

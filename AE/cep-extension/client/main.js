@@ -475,7 +475,7 @@ function previewSource(p) {
   var box = $("srcPreview"); box.innerHTML = "";
   if (!p) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
-  if (/\.(mp4|mov|webm|m4v)$/i.test(p)) {
+  if (/\.(mp4|mov|webm|m4v|avi)$/i.test(p)) {
     box.innerHTML = '<video controls loop muted src="' + fileUrl(p) + '"></video>';
   } else if (/\.(png|jpe?g|gif|webp)$/i.test(p)) {
     box.innerHTML = '<img src="' + fileUrl(p) + '">';
@@ -849,7 +849,7 @@ $("systemCheck").addEventListener("click", function () {
 
 /* ---------- import / library ---------- */
 /* Output Module modes: sequence (png/jpg/tif), per-pass video
- * (mp4/mov/webm/mkv) or multi-layer EXR — the old PNG-or-.mp4 scan
+ * (mp4/mov/webm/mkv/avi) or multi-layer EXR — the old PNG-or-.mp4 scan
  * reported ProRes/VP9/JPEG/TIFF/EXR jobs as "no passes". */
 /* Sequence frames are frame_<number>.<ext> only (host audit
  * #4): any *.png in a pass folder (contact sheet/preview/stray)
@@ -880,7 +880,7 @@ function naturalCompare(a, b) {
   if (bi < bn.length) return -1;
   return an < bn ? -1 : (an > bn ? 1 : 0);
 }
-var VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+var VID_EXTS = ["mp4", "mov", "webm", "mkv", "avi"];
 function readManifest(jobDir) {
   try {
     return JSON.parse(node.fs.readFileSync(jobDir + "/manifest.json", "utf8"));
@@ -1114,7 +1114,7 @@ function importJob(jobDir, relightComp) {
     if (!found.length) {
       done();
       status("No passes found in “" + dir + "”. Expected subfolders like " +
-             "source/ alpha/ depth/, per-pass movies (.mp4/.mov/.webm/.mkv) " +
+             "source/ alpha/ depth/, per-pass movies (.mp4/.mov/.webm/.mkv/.avi) " +
              "or an exr/ sequence. Generate passes first, or pick the " +
              "…_amvfx folder.", "err"); return;
     }
@@ -2925,7 +2925,7 @@ function loadCustomize() {
 function bgMediaKind(p) {
   var ext = String(p || "").split("?")[0].split(".").pop()
     .toLowerCase();
-  if (["mp4", "webm", "mov", "m4v", "mkv"].indexOf(ext) >= 0)
+  if (["mp4", "webm", "mov", "m4v", "mkv", "avi"].indexOf(ext) >= 0)
     return "video";
   if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]
       .indexOf(ext) >= 0)
@@ -2993,7 +2993,7 @@ function setBackground(p, silent) {
     // Unsupported type: name it instead of feeding it to an <img>
     // that silently shows nothing over the theme background.
     if (note) note.textContent = "Panel background not shown: " +
-      p + " \u2014 use mp4/webm/mov/m4v/mkv, " +
+      p + " \u2014 use mp4/webm/mov/m4v/mkv/avi, " +
       "png/jpg/gif/webp/bmp/avif.";
   } else if (p) {
     if (bgMediaKind(p) === "video") {

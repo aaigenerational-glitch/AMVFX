@@ -644,6 +644,31 @@ def blender_install_plan(addons_dirs):
     return plan
 
 
+def blender_enable_expr():
+    """Headless Blender expression enabling exactly ONE AMVFX
+    copy in that Blender: the extension module on 4.2+/5.x, the
+    legacy module below, disabling the other copy first. Both
+    layouts may exist on disk (different Blender versions / env
+    relocation), but both enabled in one Blender register the
+    same operators/panels twice and the stale copy can win."""
+    return (
+        "import bpy\n"
+        "_ext = 'bl_ext.user_default.amvfx_blender_export'\n"
+        "_legacy = 'amvfx_blender_export'\n"
+        "_want, _other = ((_ext, _legacy) "
+        "if bpy.app.version >= (4, 2, 0) "
+        "else (_legacy, _ext))\n"
+        "try:\n"
+        "    bpy.ops.preferences.addon_disable(module=_other)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "try:\n"
+        "    bpy.ops.preferences.addon_enable(module=_want)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "bpy.ops.wm.save_userpref()\n")
+
+
 def install_blender_addon(target, dry):
     dirs = detect_blender_addons_dirs()
     plan = blender_install_plan(dirs)
@@ -654,10 +679,8 @@ def install_blender_addon(target, dry):
             "Install from Disk with AMVFX_Blender_Extension.zip "
             "(build it: python \"Blender Export/build_zip.py\").")
         return
-    modules = []
-    for dst, module in plan:
+    for dst, _module in plan:
         log(f"Blender add-on -> {dst}")
-        modules.append(module)
         if dry:
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -666,15 +689,11 @@ def install_blender_addon(target, dry):
         shutil.copytree(src, dst, ignore=IGNORE)
     binary = detect_blender_binary()
     if binary and not dry:
-        log("Blender add-on: enabling in Blender preferences...")
+        log("Blender add-on: enabling in Blender preferences "
+            "(exactly one copy: extension on 4.2+/5.x, legacy "
+            "below; the other copy is disabled if it was on)...")
         # NOTE: no --factory-startup (would overwrite user prefs).
-        enables = "; ".join(
-            "bpy.ops.preferences.addon_enable(module=%r)" % m
-            for m in sorted(set(modules)))
-        expr = ("import bpy; "
-                "try:\n " + enables.replace("; ", "\nexcept Exception: pass\ntry:\n ")
-                + "\nexcept Exception: pass\n"
-                "bpy.ops.wm.save_userpref()")
+        expr = blender_enable_expr()
         try:
             done = subprocess.run([binary, "-b", "--python-expr", expr],
                                   capture_output=True, timeout=300)

@@ -1,4 +1,4 @@
-"""Unified Workspace Phase 3 (v0.307.0): Stage + Color modes +
+"""Unified Workspace Phase 3 (v0.308.0): Stage + Color modes +
 flow wiring.
 
 Stage sources left / inspector right / composite always in the
@@ -93,4 +93,4 @@ def test_follow_key_override_toggle_and_auto_offer():
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.307.0"
+    assert _read("VERSION").strip() == "0.308.0"

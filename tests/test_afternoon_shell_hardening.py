@@ -90,7 +90,7 @@ def test_installer_csp_names_its_inline_script():
 
 
 def test_version_pins():
-    assert read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in read("desktop", "package.json")
+    assert read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
+    assert '"version": "0.308.0"' in read("desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")

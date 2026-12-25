@@ -1,5 +1,58 @@
 # AMVFX Changelog
 
+## v0.308.0 — AE precomp render fix + Blender visibility
+
+- **AE selected-precomp render fixed (CEP + ScriptUI).** Root
+  cause: `applyTemplate("H.264")` named no stock template
+  (stock is "H.264 – Match Render Settings – 15 Mbps"), the
+  throw was swallowed, the Lossless fallback on Windows writes
+  AVI, the temp name was guessed `.mov`, `om.file` was never
+  read back, and the freshness gate checked the guessed path —
+  so a good `.avi` was rejected as "did not produce a fresh
+  movie file" and orphaned. Both hosts now share one render
+  core (parity-tested): enumerate `om.templates` and pick a
+  real H.264 template (15, then 40, then 5 Mbps; custom H.264;
+  Lossless with Alpha / Lossless / default), re-fetch the
+  output module after `applyTemplate`, derive the extension
+  from the actual `Format` setting, read `om.file` back as the
+  actual path, pre-delete and clean up `.mp4`/`.mov`/`.avi`
+  siblings of the unique temp stem, and accept a fresh
+  non-empty actual file whatever its extension. Every failure
+  names templates tried/applied, output module, Format,
+  expected vs actual path, queue status and caught errors —
+  error code 6662 is undocumented officially and was
+  unattributable while errors were swallowed; no meaning is
+  invented for it. CEP preview/`VID_EXTS` accept `.avi`.
+- **Blender panel split + builders reveal where they landed.**
+  The monolith panel (whose collapsed state persisted by
+  bl_idname) is now a parent panel with a NEW bl_idname
+  (`AMVFX_PT_workspace`, resetting persisted state) and
+  Generate/Relight/Stage/Color/Timeline/Export subpanels
+  (Generate and Export open, the rest closed by default),
+  version + loaded path in the header, guarded draw per
+  section, and the last operator result kept at the top of
+  Generate instead of only flashing in the status bar.
+  VSE/compositor/export/Build Everything switch the window to
+  the built scene and the Video Editing/Compositing workspace
+  (or convert the largest 3D Viewport area when the file has
+  no such workspace, naming it); the plate is selected and
+  framed in Material Preview, with an untouched default Cube
+  intersecting it hidden — never deleted, named in the result.
+  Empty folder fields are named and open a folder picker;
+  entry operators have `poll`; registration rolls back on
+  failure and unregister is guarded; both legacy+extension
+  copies enabled in one Blender now warn in the panel, and the
+  installer enables exactly one copy (extension on 4.2+/5.x).
+- **Manual zips can no longer go stale silently.** The CEP and
+  Blender zip builders fail when their manifest/bl_info
+  version disagrees with `VERSION` (the in-tree zips sat at
+  v0.288), and tests build the zips and assert the version
+  inside. Zips remain gitignored; rebuild with
+  `python3 AE/build_cep.py` and
+  `python3 "Blender Export/build_zip.py"`.
+- Mock/static verified only; real After Effects and Blender
+  on John's machine are the gate.
+
 ## v0.307.0 — Unified Workspace Phase 6: Blender Export section
 
 - **Blender imports export pieces directly** — no more CLI

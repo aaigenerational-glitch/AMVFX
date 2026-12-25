@@ -1,4 +1,4 @@
-"""Unified Workspace Phase 1 (v0.307.0): one AE-like frame.
+"""Unified Workspace Phase 1 (v0.308.0): one AE-like frame.
 
 John 2026-12-24 16:59 photos: CC preview 0-height, Relight strip,
 Stage void, Generate scroll, Timeline good. Workspace generalises
@@ -102,4 +102,4 @@ def test_no_page_scroll_internal_only():
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.307.0"
+    assert _read("VERSION").strip() == "0.308.0"

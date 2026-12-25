@@ -244,10 +244,10 @@ def test_bundle12_css_walls():
 
 
 def test_version_0_270_0_everywhere():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.308.0"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 307, 0)" in _read(
+    assert "(0, 308, 0)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

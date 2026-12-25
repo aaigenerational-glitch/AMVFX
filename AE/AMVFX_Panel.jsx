@@ -337,18 +337,367 @@
         }
         return failures;
     }
-    function amvfxUniqueTempFile(safe, ext) {
+    /* AMVFX-RENDER-CORE-BEGIN */
+    /* Precomp temp-render core (v0.308.0), shared verbatim (modulo
+     * indentation) by the CEP host and the ScriptUI panel -- parity
+     * is test-asserted, edit both or neither.
+     *
+     * Root cause of "did not produce a fresh movie file": the old
+     * code applyTemplate("H.264"), but no stock template has that
+     * name (stock is "H.264 - Match Render Settings - 15 Mbps" with
+     * en dashes), the throw was swallowed, the Lossless fallback on
+     * Windows writes AVI, the temp name was guessed .mov, om.file
+     * was never read back, and the freshness gate checked the
+     * guessed path -- so a perfectly good .avi was rejected and
+     * orphaned. Now: enumerate om.templates and pick a real name,
+     * re-fetch the output module after applyTemplate (applying a
+     * template can invalidate the old reference), derive the
+     * extension from the module's actual Format setting, read
+     * om.file back as the actual path, and accept a fresh non-empty
+     * actual file whatever its extension. Every failure names the
+     * templates tried/applied, the output module, its Format, the
+     * expected vs actual path, the queue status and every caught
+     * error, so a host error code is attributable instead of
+     * swallowed. */
+    function amvfxRenderErrText(e) {
+        return String(e && e.toString ? e.toString() : e);
+    }
+    function amvfxOutputTemplateCandidates(templates) {
+        var patterns = [
+            /^H\.264.*15\s*Mbps/i,
+            /^H\.264.*40\s*Mbps/i,
+            /^H\.264.*[^0-9]5\s*Mbps/i,
+            /^H\.264$/i,
+            /^H\.264(\s|[-\u2013\u2014]|$)/i,
+            /^Lossless with Alpha/i,
+            /^Lossless$/i,
+            /^Lossless\b/i
+        ];
+        var out = [], i, j, name;
+        for (i = 0; i < patterns.length; i++) {
+            for (j = 0; j < templates.length; j++) {
+                name = String(templates[j]);
+                if (patterns[i].test(name) &&
+                        ("|" + out.join("|") + "|").indexOf(
+                            "|" + name + "|") < 0) {
+                    out.push(name);
+                    break;
+                }
+            }
+        }
+        if (!templates.length) {
+            /* Enumeration unavailable/empty: try the documented
+             * stock names (en dash = \u2013) rather than the old
+             * nonexistent bare "H.264". */
+            out = ["H.264 \u2013 Match Render Settings \u2013 15 Mbps",
+                   "H.264 \u2013 Match Render Settings \u2013 40 Mbps",
+                   "H.264 \u2013 Match Render Settings \u2013 5 Mbps",
+                   "Lossless with Alpha", "Lossless"];
+        }
+        out.push(null);  // default output-module settings, last resort
+        return out;
+    }
+    function amvfxFormatExt(format) {
+        var f = String(format || "");
+        if (/h\.?264/i.test(f)) return ".mp4";
+        if (/quicktime/i.test(f)) return ".mov";
+        if (/video for windows|\bavi\b/i.test(f)) return ".avi";
+        if (/mpeg-?4|\bmp4\b/i.test(f)) return ".mp4";
+        if (/windows media|\bwmv\b/i.test(f)) return ".wmv";
+        return "";
+    }
+    function amvfxReadOutputFormat(om, diag) {
+        try {
+            if (!om || typeof om.getSettings !== "function") {
+                diag.errors.push("getSettings unavailable on the " +
+                                 "output module");
+                return "";
+            }
+            var fmt = (typeof GetSettingsFormat !== "undefined" &&
+                       GetSettingsFormat.STRING !== undefined)
+                ? GetSettingsFormat.STRING : "STRING";
+            var settings = om.getSettings(fmt);
+            if (!settings) return "";
+            var value = settings.Format;
+            if (value === undefined) value = settings.format;
+            return value === undefined || value === null
+                ? "" : String(value);
+        } catch (e) {
+            diag.errors.push("getSettings(STRING): " +
+                             amvfxRenderErrText(e));
+            return "";
+        }
+    }
+    function amvfxUniqueTempStem(safe) {
         var stem = String(safe || "comp").slice(0, 60);
         var stamp = new Date().getTime();
+        var exts = [".mp4", ".mov", ".avi"];
         for (var attempt = 0; attempt < 100; attempt++) {
-            var f = new File(Folder.temp.fsName + "/AMVFX_selected_" +
-                stem + "_" + stamp + "_" +
-                Math.floor(Math.random() * 1000000000) + "_" + attempt + ext);
-            if (!f.exists) return f;
+            var base = Folder.temp.fsName + "/AMVFX_selected_" + stem +
+                "_" + stamp + "_" +
+                Math.floor(Math.random() * 1000000000) + "_" + attempt;
+            /* Pre-delete every sibling of this unique stem: a stale
+             * .avi/.mov/.mp4 from an earlier run must never pass
+             * the freshness gate, and a sibling we cannot delete
+             * means this stem is not safely ours -- try another. */
+            var clear = true;
+            for (var i = 0; i < exts.length; i++) {
+                var f = new File(base + exts[i]);
+                try { if (f.exists) f.remove(); } catch (e) {}
+                if (f.exists) clear = false;
+            }
+            if (clear) return base;
         }
         throw new Error("Could not find a free temp file name in " +
                         Folder.temp.fsName);
     }
+    function amvfxRemoveRenderFiles(stem, extraPaths) {
+        var paths = [], i, p;
+        if (stem) {
+            paths.push(stem + ".mp4");
+            paths.push(stem + ".mov");
+            paths.push(stem + ".avi");
+        }
+        for (i = 0; i < (extraPaths || []).length; i++)
+            if (extraPaths[i]) paths.push(extraPaths[i]);
+        var failures = [];
+        for (i = 0; i < paths.length; i++) {
+            p = paths[i];
+            var seen = false;
+            for (var j = 0; j < i; j++)
+                if (paths[j] === p) seen = true;
+            if (seen) continue;
+            try {
+                var f = new File(p);
+                if (f.exists) f.remove();
+                if (f.exists) failures.push(p);
+            } catch (e) { failures.push(p); }
+        }
+        return failures;
+    }
+    function amvfxRenderDiagnostics(diag) {
+        var tried = [];
+        for (var i = 0; i < diag.tried.length; i++)
+            tried.push(diag.tried[i] === null
+                ? "(default output module settings)"
+                : '"' + diag.tried[i] + '"');
+        return "Diagnostics: template tried=" +
+            (tried.length ? tried.join(", ") : "(none)") +
+            "; template applied=" +
+            (diag.applied ? '"' + diag.applied + '"' : "(none)") +
+            "; output module=" +
+            (diag.omName ? '"' + diag.omName + '"' : "(unknown)") +
+            "; Format=" +
+            (diag.format ? '"' + diag.format + '"' : "(not reported)") +
+            "; expected=" + (diag.expected || "(none)") +
+            "; actual=" + (diag.actual || "(none)") +
+            "; queue status=" +
+            (diag.status === null || diag.status === undefined ||
+             diag.status === "" ? "(unknown)" : diag.status) +
+            "; errors=" +
+            (diag.errors.length ? diag.errors.join(" | ") : "(none)") +
+            ".";
+    }
+    function amvfxQueueStatusText(status) {
+        if (status === null || status === undefined) return "";
+        try {
+            if (typeof RQItemStatus !== "undefined") {
+                var names = ["DONE", "FAILED", "QUEUED", "UNQUEUED",
+                             "RENDERING", "USER_STOPPED"];
+                for (var i = 0; i < names.length; i++)
+                    if (RQItemStatus[names[i]] !== undefined &&
+                            status === RQItemStatus[names[i]])
+                        return names[i] + " (" + status + ")";
+            }
+        } catch (e) {}
+        return String(status);
+    }
+    function amvfxRenderCompCore(src, safe, subject) {
+        var diag = {tried: [], applied: "", omName: "", format: "",
+                    expected: "", actual: "", status: "", errors: []};
+        var disabled = [], rqItem = null, stem = null;
+        var renderStarted = 0, rqStatus = null, renderError = null;
+        try {
+            /* Unqueue the user's items BEFORE adding ours, so
+             * render() renders only this precomp. */
+            disabled = amvfxDisableOtherQueueItems();
+            rqItem = app.project.renderQueue.items.add(src);
+            var om = rqItem.outputModules[1];
+            if (!om)
+                throw new Error("The render queue item has no " +
+                                "output module.");
+            var templates = [];
+            try {
+                var listed = om.templates;
+                if (listed)
+                    for (var ti = 0; ti < listed.length; ti++)
+                        templates.push(String(listed[ti]));
+            } catch (e0) {
+                diag.errors.push("listing output module templates: " +
+                                 amvfxRenderErrText(e0));
+            }
+            var candidates = amvfxOutputTemplateCandidates(templates);
+            for (var ci = 0; ci < candidates.length; ci++) {
+                var candidate = candidates[ci];
+                diag.tried.push(candidate);
+                if (candidate === null) {
+                    diag.applied = "default";
+                    break;
+                }
+                try {
+                    om.applyTemplate(candidate);
+                    diag.applied = candidate;
+                    break;
+                } catch (e1) {
+                    diag.errors.push('applyTemplate "' + candidate +
+                                     '": ' + amvfxRenderErrText(e1));
+                }
+            }
+            /* applyTemplate can invalidate the output-module
+             * reference; always re-fetch before reading settings
+             * or setting the file. */
+            try {
+                var refetched = rqItem.outputModules[1];
+                if (refetched) om = refetched;
+            } catch (e2) {
+                diag.errors.push("re-fetching output module after " +
+                                 "applyTemplate: " +
+                                 amvfxRenderErrText(e2));
+            }
+            try { diag.omName = String(om.name || ""); }
+            catch (e3) {
+                diag.errors.push("reading output module name: " +
+                                 amvfxRenderErrText(e3));
+            }
+            diag.format = amvfxReadOutputFormat(om, diag);
+            var ext = amvfxFormatExt(diag.format);
+            if (!ext)
+                ext = /^H\.264/i.test(diag.applied) ? ".mp4" : ".mov";
+            stem = amvfxUniqueTempStem(safe);
+            var expectedFile = new File(stem + ext);
+            diag.expected = expectedFile.fsName;
+            om.file = expectedFile;
+            /* AE rewrites the extension to match the real format
+             * (Lossless on Windows -> .avi): the read-back path is
+             * the actual path for the gate, the return value and
+             * cleanup -- never the guessed one. */
+            try {
+                if (om.file && om.file.fsName)
+                    diag.actual = om.file.fsName;
+            } catch (e4) {
+                diag.errors.push("reading back om.file: " +
+                                 amvfxRenderErrText(e4));
+            }
+            if (!diag.actual) diag.actual = diag.expected;
+            rqItem.render = true;
+            renderStarted = new Date().getTime();
+            app.project.renderQueue.render();
+            rqStatus = rqItem.status;
+            diag.status = amvfxQueueStatusText(rqStatus);
+            /* Re-read after the render too: the file AE actually
+             * wrote wins over anything predicted before it. */
+            try {
+                var omAfter = rqItem.outputModules[1] || om;
+                if (omAfter && omAfter.file && omAfter.file.fsName)
+                    diag.actual = omAfter.file.fsName;
+                if (omAfter && omAfter.name)
+                    diag.omName = String(omAfter.name);
+            } catch (e5) {
+                diag.errors.push("reading back om.file after " +
+                                 "render: " + amvfxRenderErrText(e5));
+            }
+        } catch (e6) { renderError = e6; }
+        try { if (rqItem) rqItem.remove(); }
+        catch (e7) {
+            diag.errors.push("removing render queue item: " +
+                             amvfxRenderErrText(e7));
+        }
+        var restoreFailures = amvfxRestoreQueueItems(disabled);
+        function fail(message) {
+            var left = amvfxRemoveRenderFiles(
+                stem, [diag.expected, diag.actual]);
+            if (left.length)
+                diag.errors.push("could not delete temp file(s): " +
+                                 left.join(", "));
+            return {error: message + " " +
+                    amvfxRenderDiagnostics(diag),
+                    diagnostics: diag};
+        }
+        if (renderError) {
+            diag.errors.push(amvfxRenderErrText(renderError));
+            return fail("Could not render " + subject + ": " +
+                        amvfxRenderErrText(renderError) + ".");
+        }
+        if (typeof RQItemStatus !== "undefined" &&
+                rqStatus !== RQItemStatus.DONE) {
+            return fail("Rendering " + subject + " did not finish " +
+                        "(render queue status " + diag.status +
+                        ") -- the partial temp movie was discarded, " +
+                        "not used as the source.");
+        }
+        /* Freshness gate on the ACTUAL file (any of .avi/.mov/.mp4
+         * -- extension alone never rejects). Siblings of the unique
+         * stem were pre-deleted, so a fresh sibling is this render's
+         * output even if the read-back path was wrong. */
+        var gatePaths = [diag.actual, diag.expected];
+        if (stem) {
+            gatePaths.push(stem + ".mp4");
+            gatePaths.push(stem + ".mov");
+            gatePaths.push(stem + ".avi");
+        }
+        var winner = null;
+        for (var gi = 0; gi < gatePaths.length && !winner; gi++) {
+            var path = gatePaths[gi];
+            if (!path) continue;
+            var dup = false;
+            for (var gj = 0; gj < gi; gj++)
+                if (gatePaths[gj] === path) dup = true;
+            if (dup) continue;
+            var f = new File(path);
+            if (f.exists && f.length > 0 &&
+                    (!f.modified ||
+                     f.modified.getTime() >= renderStarted - 2000))
+                winner = f;
+        }
+        if (!winner) {
+            return fail("Rendering " + subject + " did not produce " +
+                        "a fresh movie file.");
+        }
+        diag.actual = winner.fsName;
+        var actualExt = "";
+        var dot = diag.actual.lastIndexOf(".");
+        if (dot >= 0) actualExt = diag.actual.slice(dot).toLowerCase();
+        var formatName = diag.format || diag.applied || "default";
+        var note;
+        if (/h\.?264/i.test(diag.format) ||
+                /^H\.264/i.test(diag.applied)) {
+            note = "Precomp rendered to an H.264 temp movie " +
+                "(template \"" + diag.applied + "\", Format \"" +
+                formatName + "\", " + (actualExt || ".mp4") +
+                "): the comp's layers/effects are baked in, but " +
+                "alpha/transparency is flattened "
+                "(H.264 has no alpha).";
+        } else {
+            note = "Precomp rendered to a " + formatName +
+                " temp movie (template \"" + diag.applied +
+                "\", Format \"" + formatName + "\", " +
+                (actualExt || "unknown extension") +
+                "): the comp's layers/effects are baked in; alpha " +
+                "is preserved only if that template outputs " +
+                "RGB+Alpha.";
+        }
+        if (diag.errors.length)
+            note += " Template/output-module errors along the way: " +
+                diag.errors.join(" | ") + ".";
+        if (restoreFailures)
+            note += " WARNING: " + restoreFailures + " render queue " +
+                "item(s) could not be re-queued afterwards -- " +
+                "re-check the Render column.";
+        return {path: diag.actual, note: note,
+                template: diag.applied, format: diag.format,
+                diagnostics: diag};
+    }
+    /* AMVFX-RENDER-CORE-END */
     /* ---------- split / rejoin scenes (manifest scene_cuts) ----
      * Mirrors the CEP host: Split builds one comp per shot
      * (<base>_Scene01...) with every pass layer copied from the
@@ -935,7 +1284,7 @@ var AMVFX_TL_EFFECT_MAP = {
     invert: [["ADBE Invert", "Invert"]]};
 var AMVFX_TL_SEQ_EXTS = ["png", "jpg", "jpeg", "tif", "tiff",
                          "exr"];
-var AMVFX_TL_VID_EXTS = ["mp4", "mov", "webm", "mkv"];
+var AMVFX_TL_VID_EXTS = ["mp4", "mov", "webm", "mkv", "avi"];
 function amvfxTlNum(v, fallback) {
     var n = (typeof v === "number") ? v : parseFloat(v);
     return isFinite(n) ? n : fallback;
@@ -2396,7 +2745,7 @@ function amvfxSafeJobName(stem) {
                         if (fn.indexOf(name + ".") !== 0) continue;
                         var ext = fn.slice(name.length + 1)
                             .toLowerCase();
-                        if (" mp4 mov webm mkv ".indexOf(
+                        if (" mp4 mov webm mkv avi ".indexOf(
                                 " " + ext + " ") === -1) continue;
                         var cand = new File(out.fsName + "/" + fn);
                         if (cand.exists) f = cand;
@@ -2413,7 +2762,7 @@ function amvfxSafeJobName(stem) {
                     if (files.length) {
                         f = files[0]; seq = files.length > 1;
                     }
-                    var vexts = ["mp4", "mov", "webm", "mkv"];
+                    var vexts = ["mp4", "mov", "webm", "mkv", "avi"];
                     for (ei = 0; ei < vexts.length && !f; ei++) {
                         var movie = new File(out.fsName + "/" + name +
                                              "." + vexts[ei]);
@@ -3009,7 +3358,7 @@ function amvfxSafeJobName(stem) {
                 var container = String(record.video_container || "")
                     .toLowerCase();
                 declaredName = "relit." + (container || "?");
-                if (" mp4 mov webm mkv ".indexOf(
+                if (" mp4 mov webm mkv avi ".indexOf(
                         " " + container + " ") !== -1) {
                     var cand = new File(out.fsName + "/relit." +
                                         container);
@@ -3017,7 +3366,8 @@ function amvfxSafeJobName(stem) {
                 }
             } else {
                 var relitExts = ["/relit.mp4", "/relit.mov",
-                                 "/relit.mkv", "/relit.webm"];
+                                 "/relit.mkv", "/relit.webm",
+                                 "/relit.avi"];
                 for (var ri = 0; ri < relitExts.length; ri++) {
                     var legacy = new File(out.fsName + relitExts[ri]);
                     if (legacy.exists) { relitMovie = legacy; break; }
@@ -3373,72 +3723,12 @@ function amvfxSafeJobName(stem) {
         }
         if (src instanceof CompItem) {
             var safe = src.name.replace(/[^\w\- ]+/g, "_");
-            var tmp = null, rqItem = null, disabled = [];
-            var templateName = "H.264", renderStarted = 0;
-            var rqStatus = null, renderError = null;
-            try {
-                // Unqueue the user's items BEFORE adding ours, so
-                // render() renders only the selected precomp.
-                disabled = amvfxDisableOtherQueueItems();
-                rqItem = app.project.renderQueue.items.add(src);
-                var om = rqItem.outputModules[1];
-                try { om.applyTemplate("H.264"); }
-                catch (e1) {
-                    templateName = "Lossless";
-                    try { om.applyTemplate("Lossless"); }
-                    catch (e2) { templateName = "default"; }
-                }
-                tmp = amvfxUniqueTempFile(safe,
-                    templateName === "H.264" ? ".mp4" : ".mov");
-                if (tmp.exists) tmp.remove();  // delete-first
-                if (tmp.exists)
-                    throw new Error("Temp file already exists and " +
-                        "could not be deleted: " + tmp.fsName);
-                om.file = tmp;
-                rqItem.render = true;
-                renderStarted = new Date().getTime();
-                app.project.renderQueue.render();
-                rqStatus = rqItem.status;
-            } catch (e) { renderError = e; }
-            try { if (rqItem) rqItem.remove(); } catch (e3) {}
-            var restoreFailures = amvfxRestoreQueueItems(disabled);
-            if (renderError) {
-                try { if (tmp && tmp.exists) tmp.remove(); }
-                catch (e4) {}
-                return {error: "Could not render the selected " +
-                               "composition: " +
-                               renderError.toString()};
-            }
-            if (typeof RQItemStatus !== "undefined" &&
-                    rqStatus !== RQItemStatus.DONE) {
-                try { if (tmp && tmp.exists) tmp.remove(); }
-                catch (e5) {}
-                return {error: "Rendering the selected composition " +
-                               "did not finish (render queue status " +
-                               rqStatus + ") - the partial temp " +
-                               "movie was discarded, not used."};
-            }
-            if (!tmp.exists || !(tmp.length > 0) ||
-                    (tmp.modified &&
-                     tmp.modified.getTime() < renderStarted - 2000)) {
-                try { if (tmp && tmp.exists) tmp.remove(); }
-                catch (e6) {}
-                return {error: "Rendering the selected composition " +
-                               "did not produce a fresh movie file."};
-            }
-            warnings.push(templateName === "H.264"
-                ? "Precomp rendered to an H.264 temp movie: the " +
-                  "comp's layers/effects are baked in, but alpha/" +
-                  "transparency is flattened (H.264 has no alpha)."
-                : "Precomp rendered to a " + templateName +
-                  " .mov temp movie: the comp's layers/effects " +
-                  "are baked in; alpha is preserved only if that " +
-                  "template outputs RGB+Alpha.");
-            if (restoreFailures)
-                warnings.push("WARNING: " + restoreFailures +
-                    " render queue item(s) could not be re-queued " +
-                    "afterwards - re-check the Render column.");
-            return {path: tmp.fsName,
+            var rendered = amvfxRenderCompCore(
+                src, safe, "the selected composition");
+            if (rendered.error)
+                return {error: rendered.error};
+            warnings.push(rendered.note);
+            return {path: rendered.path,
                     label: layer.name + " (rendered comp: " +
                            src.name + ")",
                     startFrame: range.start, endFrame: range.end,

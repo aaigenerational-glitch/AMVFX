@@ -19,6 +19,7 @@ cep-extension/ to the CEP extensions folder as com.amvfx.panel and
 set PlayerDebugMode=1 — the AMVFX installer does both (AE/README.md).
 """
 import os
+import re
 import zipfile
 from pathlib import Path
 
@@ -43,6 +44,24 @@ _JUNK_SUFFIXES = (".tmp", ".pyc", ".zip")
 _JUNK_NAMES = {".DS_Store", "Thumbs.db"}
 
 
+def _assert_version_coherence():
+    """Release gate: AMVFX_CEP_Source.zip sat at v0.288 while
+    the panel moved on. Fail the build when the CEP manifest
+    version disagrees with ../VERSION (when present)."""
+    version_file = HERE.parent / "VERSION"
+    if not version_file.is_file():
+        return
+    version = version_file.read_text(encoding="utf-8").strip()
+    manifest = (SRC / "CSXS" / "manifest.xml").read_text(
+        encoding="utf-8")
+    match = re.search(r'ExtensionBundleVersion="([^"]+)"',
+                      manifest)
+    assert match and match.group(1) == version, (
+        f"CEP manifest ExtensionBundleVersion "
+        f"{match.group(1) if match else '(none)'} != VERSION "
+        f"{version} — bump both before building the zip")
+
+
 def _files():
     return sorted(
         p for p in SRC.rglob("*")
@@ -52,6 +71,7 @@ def _files():
 
 
 def build(out=OUT):
+    _assert_version_coherence()
     files = _files()
     names = [p.relative_to(SRC).as_posix() for p in files]
     missing = [r for r in REQUIRED if r not in names]

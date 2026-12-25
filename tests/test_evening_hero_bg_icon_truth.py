@@ -80,7 +80,9 @@ console.log(JSON.stringify({
     assert out["bad"] == {} and out["badAccent"] == {}
     assert out["notObject"] == {} and out["nul"] == {}
     assert out["bgVideo"] == "video" and out["bgImg"] == "image"
-    assert out["bgBad"] == "" and out["bgAvi"] == ""
+    # v0.308.0: .avi accepted (AE Lossless on Windows
+    # writes AVI; preview must not reject the extension).
+    assert out["bgBad"] == "" and out["bgAvi"] == "video"
     assert out["bgEmpty"] == ""
 
 

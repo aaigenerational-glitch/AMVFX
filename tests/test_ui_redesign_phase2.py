@@ -1,4 +1,4 @@
-"""UI redesign Phase 2 (v0.307.0): Relight MBL re-skin.
+"""UI redesign Phase 2 (v0.308.0): Relight MBL re-skin.
 
 Relight onto CC's exact MBL grammar: shared preset browser
 component, light tools grid, rig chain bottom strip, grouped
@@ -97,9 +97,9 @@ def test_preserved_relight_surfaces():
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read(
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read(
+    assert '"version": "0.308.0"' in _read(
         "desktop", "package.json")
-    assert "## v0.307.0" in _read("CHANGELOG.md")
+    assert "## v0.308.0" in _read("CHANGELOG.md")

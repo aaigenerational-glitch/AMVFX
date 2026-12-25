@@ -1,4 +1,4 @@
-"""CEP relight drag fix + timeline-synced Stage/Relight (v0.307.0).
+"""CEP relight drag fix + timeline-synced Stage/Relight (v0.308.0).
 
 John 2026-12-24: relight circles "move away and don't actually
 drag with the mouse"; Stage should pick character + plate from
@@ -346,6 +346,6 @@ console.log(JSON.stringify({
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read("desktop", "package.json")
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.308.0"' in _read("desktop", "package.json")

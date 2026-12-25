@@ -55,8 +55,8 @@ def test_summary_doc_complete_through_bundle25():
 
 
 def test_version_truth():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read(
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read(
+    assert '"version": "0.308.0"' in _read(
         "desktop", "package.json")

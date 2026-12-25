@@ -33,7 +33,7 @@ def _nav_sections():
 
 def test_nav_grouped_work_library_system_order():
     nav, sections = _nav_sections()
-    # v0.307.0 Unified Workspace supersedes studio nav peers:
+    # v0.308.0 Unified Workspace supersedes studio nav peers:
     # Workspace is the Work home, modes live inside it.
     assert sections == ["workspace", "home", "presets", "models",
                         "extensions", "updates", "settings"]
@@ -111,8 +111,8 @@ def test_stage_and_presets_renamed():
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.307.0"
-    assert '__version__ = "0.307.0"' in _read(
+    assert _read("VERSION").strip() == "0.308.0"
+    assert '__version__ = "0.308.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.307.0"' in _read(
+    assert '"version": "0.308.0"' in _read(
         "desktop", "package.json")
