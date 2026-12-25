@@ -259,7 +259,7 @@ def test_shell_vendored_libs_offline():
         assert os.path.isfile(os.path.join(
             RENDERER, "vendor", lib, "LICENSE"))
     # Split.js: vendored + licence kept, but NOT loaded since
-    # v0.318.0 (Step 3 verify: its percentage widths were
+    # v0.319.0 (Step 3 verify: its percentage widths were
     # overridden by flex-basis, so rail drag did nothing).
     assert "splitjs-1.6.5/split.min.js" not in index
     assert os.path.isfile(os.path.join(
@@ -285,7 +285,7 @@ def test_installer_still_present():
 
 
 def test_step3_geometry_centre_floor_and_gutters():
-    """Step 3 verify (v0.318.0): centre preview >=55% at 1280.
+    """Step 3 verify (v0.319.0): centre preview >=55% at 1280.
 
     Reproduced defect: default rails 280+320 left centre 680px
     (53.1%) at 1280, and Split.js percentage widths were

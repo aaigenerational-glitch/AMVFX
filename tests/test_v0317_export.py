@@ -1,4 +1,4 @@
-"""v0.318.0 Export piece sections: per-piece preview thumbnails
+"""v0.319.0 Export piece sections: per-piece preview thumbnails
 + toggles (exclude_pieces), looks/starter-preset previews on the
 current frame."""
 import json
@@ -114,4 +114,4 @@ def test_export_renderer_wiring():
         assert marker in app, marker
     css = read("desktop", "renderer", "styles.css")
     assert ".piece-grid" in css and "object-fit:contain" in css
-    assert read("VERSION").strip() == "0.318.0"
+    assert read("VERSION").strip() == "0.319.0"

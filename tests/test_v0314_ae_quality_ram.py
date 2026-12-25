@@ -1,4 +1,4 @@
-"""v0.318.0 AE Quality RAM/traceback fix.
+"""v0.319.0 AE Quality RAM/traceback fix.
 
 John: AE panel generate -> unable allocate 1.000 MB + traceback
 popups, wants Quality renders completable.
@@ -154,4 +154,4 @@ def test_desktop_job_error_structured():
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.318.0"
+    assert _read("VERSION").strip() == "0.319.0"

@@ -1,4 +1,4 @@
-"""v0.318.0 Stage: richer shadow, rig-driven shadow/blend,
+"""v0.319.0 Stage: richer shadow, rig-driven shadow/blend,
 character/bg colour match.
 
 Pins: shadow length/direction/contact/floor/colour change the

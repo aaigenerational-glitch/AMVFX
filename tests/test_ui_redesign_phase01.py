@@ -32,8 +32,8 @@ def _nav_sections():
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.318.0"
-    assert '__version__ = "0.318.0"' in _read(
+    assert _read("VERSION").strip() == "0.319.0"
+    assert '__version__ = "0.319.0"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.318.0"' in _read(
+    assert '"version": "0.319.0"' in _read(
         "desktop", "package.json")

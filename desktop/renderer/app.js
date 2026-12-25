@@ -102,6 +102,10 @@ const S = {
               preloaded: new Map() },
   preflight: null, preflightError: "",
   activeJob: null,     // {id,kind,label,percent,stage,cancellable}
+  cudaJob: null,       // last CUDA install job truth (v0.319.0):
+                       // {status,percent,stage,detail,log_tail,
+                       //  stall,last_output_age_s} for System Check
+  cudaRetryPending: false,
   genOutDir: "",
   effects: null, effectsError: "", looks: [], looksError: "",
   colorTab: "looks", colorSearch: "", toolCategory: "All",
@@ -707,7 +711,14 @@ async function startJob(kind, body, label, onDone) {
   try {
     const r = await api("POST", "/api/job/start", { kind, ...body });
     S.activeJob = { id: r.job_id, kind, label, percent: 0,
-      stage: "Starting…", cancellable: !!r.cancellable, onDone };
+      stage: "Starting…", cancellable: !!r.cancellable, onDone,
+      detail: "", log_tail: [], stall: false,
+      last_output_age_s: 0 };
+    if (kind === "install-cuda-torch") {
+      S.cudaJob = { status: "running", percent: 0,
+        stage: "Checking what's already installed…", detail: "",
+        log_tail: [], stall: false, last_output_age_s: 0 };
+    }
     setStatus(`${label} started.`);
     render();
     pollJob();
@@ -723,8 +734,19 @@ async function pollJob() {
   try {
     const r = await api("GET", `/api/job?id=${encodeURIComponent(job.id)}`);
     if (S.activeJob !== job) return;
-    job.percent = r.percent || 0;
+    job.percent = Math.max(job.percent || 0, r.percent || 0);
     job.stage = r.stage || "";
+    job.detail = r.detail || job.detail || "";
+    if (Array.isArray(r.log_tail)) job.log_tail = r.log_tail;
+    job.stall = !!r.stall;
+    job.last_output_age_s = r.last_output_age_s || 0;
+    if (job.kind === "install-cuda-torch") {
+      S.cudaJob = { status: r.status, percent: job.percent,
+        stage: job.stage, detail: job.detail,
+        log_tail: job.log_tail, stall: job.stall,
+        last_output_age_s: job.last_output_age_s,
+        error: r.error || "" };
+    }
     if (r.status === "running") {
       renderProgress();
       // While generating, preview updates as pass frames land.
@@ -744,6 +766,10 @@ async function pollJob() {
       setStatus(`${job.label} cancelled — previous output left intact.`,
         "warn");
       render();
+      if (S.cudaRetryPending && job.kind === "install-cuda-torch") {
+        S.cudaRetryPending = false;
+        startCudaInstall(false);
+      }
     } else {
       setStatus(`${job.label} failed: ${r.error || r.stage || "unknown error"}`,
         "error");
@@ -785,6 +811,18 @@ function progressOverlayHtml() {
       <div style="min-width:0;flex:0 1 auto">
         <div style="font-weight:700">${esc(job.label)}</div>
         <div class="small muted" data-progress-stage>${esc(job.stage)}</div>
+        ${job.stall ? `<div class="small" data-progress-stall
+          style="color:var(--warn,#c80)">No output for
+          ${esc(job.last_output_age_s)}s — network/antivirus/lock
+          may be stalling; Cancel then Retry resumes from pip
+          cache.</div>` : `<div class="small" data-progress-stall
+          style="display:none"></div>`}
+        ${(job.log_tail || []).length ? `<details
+          data-progress-log><summary class="small muted">Install
+          log (last ${job.log_tail.length} lines)</summary>
+          <pre class="mono small" data-progress-logtail
+          style="white-space:pre-wrap;max-height:160px;overflow:auto">${
+          esc(job.log_tail.join("\n"))}</pre></details>` : ""}
       </div>
       <div class="progress-track"><div class="progress-fill"
         data-progress-fill style="width:${clamp(job.percent, 0, 100)}%"></div></div>
@@ -792,6 +830,9 @@ function progressOverlayHtml() {
       ${job.cancellable
         ? `<button class="btn btn-sm" data-action="cancel-job">Cancel</button>`
         : ""}
+      ${job.kind === "install-cuda-torch" && job.stall
+        ? `<button class="btn btn-sm"
+             data-action="install-cuda-retry">Retry</button>` : ""}
     </div></div>`;
 }
 function renderProgress() {
@@ -803,6 +844,22 @@ function renderProgress() {
   $$("[data-progress-stage]").forEach((el) => { el.textContent = job.stage; });
   $$("[data-progress-pct]").forEach((el) => {
     el.textContent = `${Math.round(job.percent)}%`;
+  });
+  $$("[data-cuda-stage]").forEach((el) => {
+    el.textContent = job.stage; });
+  $$("[data-cuda-fill]").forEach((el) => {
+    el.style.width = `${clamp(job.percent, 0, 100)}%`; });
+  $$("[data-cuda-pct]").forEach((el) => {
+    el.textContent = `${Math.round(job.percent)}%`; });
+  $$("[data-cuda-logtail]").forEach((el) => {
+    el.textContent = (job.log_tail || []).join("\n"); });
+  $$("[data-progress-logtail]").forEach((el) => {
+    el.textContent = (job.log_tail || []).join("\n"); });
+  $$("[data-progress-stall]").forEach((el) => {
+    el.style.display = job.stall ? "" : "none";
+    if (job.stall) el.textContent = `No output for ` +
+      `${job.last_output_age_s}s — network/antivirus/lock may ` +
+      `be stalling; Cancel then Retry resumes from pip cache.`;
   });
   renderStatus();
 }
@@ -1162,6 +1219,60 @@ function buildsHtml() {
      <div class="row-desc">${esc(b.build || "")}${b.detail ? " · " + esc(b.detail) : ""}</div></div>
      <span class="badge ${b.installed ? "ok" : "warn"}">${b.installed ? "installed" : "missing"}</span></div>`).join("");
 }
+function cudaJobHtml() {
+  const j = S.cudaJob;
+  if (!j) return "";
+  const running = j.status === "running";
+  const failed = ["error", "cancelled"].includes(j.status);
+  if (!running && !failed && !j.stall) return "";
+  return `<div class="note ${j.stall || failed ? "warn" : "info"}"
+      data-cuda-job>
+    <strong>CUDA runtime install</strong>
+    <div class="small" data-cuda-stage>${esc(j.stage || "")}</div>
+    <div class="progress-track"><div class="progress-fill"
+      data-cuda-fill style="width:${clamp(j.percent || 0, 0, 100)}%">
+      </div></div>
+    <span class="mono small" data-cuda-pct>${Math.round(j.percent || 0)}%</span>
+    ${j.stall ? `<div class="small">No output for
+      ${esc(j.last_output_age_s)}s — network/antivirus/lock may be
+      stalling; Cancel then Retry resumes from pip cache.</div>` : ""}
+    ${failed ? `<div class="small">${esc(j.error || j.stage || "")}
+      Retry resumes from the pip cache — already-downloaded wheels
+      are not fetched again.</div>` : ""}
+    <div style="display:flex;gap:6px;margin-top:6px">
+      ${running ? `<button class="btn btn-sm"
+        data-action="cancel-job">Cancel</button>` : ""}
+      ${j.stall || failed ? `<button class="btn btn-sm"
+        data-action="install-cuda-retry">Retry</button>` : ""}
+    </div>
+    ${(j.log_tail || []).length ? `<details>
+      <summary class="small muted">Install log (last
+      ${j.log_tail.length} lines)</summary>
+      <pre class="mono small" data-cuda-logtail
+        style="white-space:pre-wrap;max-height:200px;overflow:auto">${
+        esc(j.log_tail.join("\n"))}</pre></details>` : ""}
+  </div>`;
+}
+async function startCudaInstall(force) {
+  await startJob("install-cuda-torch", force ? { force: true } : {},
+    force ? "Force reinstall CUDA runtime" : "Install CUDA runtime",
+    async (result) => {
+      setStatus(result.already
+        ? `Already installed — CUDA ready: ${result.detail || result.headline || ""} Nothing downloaded.`
+        : `CUDA runtime installed, verified=${result.verified}: ` +
+          `${result.detail || ""} ${result.note || ""}`,
+        result.verified || result.already ? "" : "warn");
+      S.system.check = null;
+      // Already-installed too: restart so a stale CPU torch import
+      // in this engine is replaced, then refresh the headline.
+      if (bridge && bridge.restartEngine) {
+        try { await bridge.restartEngine(); } catch (e) { /* named below */ }
+      }
+      await loadStatus(); render();
+      if (S.gpu) setStatus(`After engine restart: ${S.gpu.headline}`,
+        S.gpu.blockers && S.gpu.blockers.length ? "warn" : "");
+    });
+}
 function viewGenerate() {
   const rows = S.passesCat.map((pass) => `
     <div class="row ${S.selectedPass === pass.id ? "selected" : ""}"
@@ -1217,7 +1328,9 @@ function viewGenerate() {
             (b) => b.action === "install-cuda-torch")
           ? `<button class="btn btn-sm"
                data-action="install-cuda-torch">
-               Install CUDA runtime (torch + ONNX GPU)</button>` : ""}
+               Install CUDA runtime (checks first, installs only
+               what's missing)</button>` : ""}
+        ${cudaJobHtml()}
       </div></div>
     ${torchSwitchHtml()}
     <div class="field"><label>Speed</label>
@@ -3746,13 +3859,16 @@ function viewSystem() {
           <strong>${esc(check.gpu.headline)}</strong>
           <div class="small muted">${esc(
             (check.gpu.defaults || {}).note || "")}</div>
-          ${(check.gpu.blockers || []).some(
-              (b) => b.action === "install-cuda-torch")
-            ? `<button class="btn btn-sm"
-                 data-action="install-cuda-torch">
-                 Install CUDA runtime (torch + ONNX GPU)</button>` : ""}
+          <button class="btn btn-sm"
+               data-action="install-cuda-torch">
+               Check / install CUDA runtime (only what's
+               missing)</button>
+          <button class="btn btn-sm"
+               data-action="install-cuda-force">
+               Force reinstall CUDA runtime</button>
           <button class="btn btn-sm" data-action="system-recheck">
-            Re-run check</button></div>` : ""}` + rows.map((r) => `
+            Re-run check</button>
+          ${cudaJobHtml()}</div>` : ""}` + rows.map((r) => `
         <div class="row">
           <span class="badge ${r.status === "ok" ? "ok"
             : r.status === "warn" ? "warn" : "accent"}">${esc(r.status)}</span>
@@ -4972,20 +5088,27 @@ async function handleAction(action, el) {
       break;
     }
     case "install-cuda-torch": {
-      await startJob("install-cuda-torch", {},
-        "Install CUDA runtime", async (result) => {
-          setStatus(result.already
-            ? `CUDA already ready: ${result.headline || ""}`
-            : `CUDA torch installed, verified=${result.verified}: ` +
-              `${result.detail || ""} ${result.note || ""}`,
-            result.verified || result.already ? "" : "warn");
-          S.system.check = null;
-          if (bridge && bridge.restartEngine && !result.already) {
-            try { await bridge.restartEngine(); } catch (e) { /* status below names it */ }
-          }
-          await loadStatus(); render();
-          if (S.gpu) setStatus(`After engine restart: ${S.gpu.headline}`, S.gpu.blockers && S.gpu.blockers.length ? "warn" : "");
-        });
+      await startCudaInstall(false);
+      break;
+    }
+    case "install-cuda-force": {
+      if (!window.confirm(
+          "Force reinstall the CUDA runtime? This re-downloads " +
+          "torch + ONNX GPU even if already installed and " +
+          "verified. The normal Check / install button skips " +
+          "what's already there.")) break;
+      await startCudaInstall(true);
+      break;
+    }
+    case "install-cuda-retry": {
+      if (S.activeJob && S.activeJob.kind === "install-cuda-torch") {
+        // Stalled but running: cancel first, pollJob restarts it;
+        // pip cache makes the retry resume, not restart from zero.
+        S.cudaRetryPending = true;
+        await cancelActiveJob();
+      } else {
+        await startCudaInstall(false);
+      }
       break;
     }
     case "restart-engine": {

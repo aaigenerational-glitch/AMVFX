@@ -346,6 +346,6 @@ console.log(JSON.stringify({
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.318.0"
-    assert '__version__ = "0.318.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.318.0"' in _read("desktop", "package.json")
+    assert _read("VERSION").strip() == "0.319.0"
+    assert '__version__ = "0.319.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.319.0"' in _read("desktop", "package.json")

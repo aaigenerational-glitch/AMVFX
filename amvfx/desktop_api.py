@@ -423,6 +423,8 @@ def _register_job(kind, body):
                "error": None, "target": target,
                "cancellable": kind in CANCELLABLE_KINDS,
                "cancel_requested": False,
+               "detail": "", "log_tail": [],
+               "last_output_age_s": 0, "stall": False,
                "started_at": time.time()}
         cancel_event = threading.Event()
         JOBS[job_id] = job
@@ -521,8 +523,9 @@ def _run_sync(kind, body):
     collected and returned as progress_log for API clients."""
     stages = []
 
-    def progress(stage, percent=None):
-        stages.append({"stage": stage, "percent": percent})
+    def progress(stage, percent=None, detail=None):
+        stages.append({"stage": stage, "percent": percent,
+                       **({"detail": detail} if detail else {})})
 
     with _sync_job(kind, body):
         result = _run_job(kind, body, progress)
@@ -541,6 +544,10 @@ def running_jobs():
                  "stage": j.get("stage", ""),
                  "cancellable": bool(j.get("cancellable")),
                  "cancel_requested": bool(j.get("cancel_requested")),
+                 "detail": j.get("detail", ""),
+                 "log_tail": list(j.get("log_tail") or []),
+                 "last_output_age_s": j.get("last_output_age_s", 0),
+                 "stall": bool(j.get("stall")),
                  "started_at": j.get("started_at"),
                  "elapsed_seconds": _elapsed_seconds(j)}
                 for j in JOBS.values() if j.get("status") == "running"]
@@ -550,9 +557,24 @@ def start_job(kind, body):
     job, cancel_event = _register_job(kind, body)
     job_id = job["id"]
 
-    def progress(message, fraction=None):
+    def progress(message, fraction=None, detail=None):
         with _JOBS_LOCK:
             job["stage"] = str(message)
+            if isinstance(detail, dict) and detail:
+                # Streaming install truth (v0.319.0): stage detail,
+                # pip log tail, last-output age, stall flag ride the
+                # job record so System Check can render them live.
+                job["detail"] = str(detail.get("detail")
+                                    or message)
+                if isinstance(detail.get("log_tail"), list):
+                    job["log_tail"] = [str(x)[:300] for x in
+                                       detail["log_tail"][-40:]]
+                try:
+                    job["last_output_age_s"] = int(
+                        detail.get("last_output_age_s") or 0)
+                except (TypeError, ValueError):
+                    job["last_output_age_s"] = 0
+                job["stall"] = bool(detail.get("stall"))
             frac = None
             if fraction is not None:
                 try:
@@ -1534,7 +1556,8 @@ def _run_job(kind, body, progress, cancel_event=None):
     if kind == "install-cuda-torch":
         from . import gpu_probe
         return gpu_probe.install_cuda_torch(
-            progress=progress, cancel_event=cancel_event)
+            progress=progress, cancel_event=cancel_event,
+            force=body.get("force") is True)
     if kind == "verify-model":
         from . import models_library
         return models_library.verify_model(

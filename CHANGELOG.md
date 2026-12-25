@@ -1,5 +1,41 @@
 # AMVFX Changelog
 
+## v0.319.0 — CUDA install live progress + already-installed check
+
+- **Root cause (stuck at 10%)**: `_pip_install` looped on
+  `communicate(timeout=0.5)`, reporting a fixed 10% while pip's
+  stdout/stderr pipes went unread until exit (buffered output,
+  possible pipe-fill deadlock) — a 2–3 GB torch wheel sat at 10%
+  for the whole download with no MB/speed/ETA.
+- **Streaming pip**: `python -u -m pip install --progress-bar on`,
+  `PYTHONUNBUFFERED=1`, stderr merged into stdout, read chunk-wise
+  in a reader thread. pip's rich bar only live-renders to a
+  terminal, so `FORCE_COLOR=1` makes it stream `\r` updates
+  (ANSI stripped) that are parsed: Collecting / Downloading
+  (size) / `612 MB/2.50 GB · 45.2 MB/s · ETA 0:00:42` / Installing
+  / Successfully installed. Overall % is monotonic and truthful
+  (torch 5–65%, ONNX 65–85%, verify 90–100%; unknown sizes use a
+  stage floor + elapsed, never fake-complete).
+- **Heartbeat + stall truth**: progress at least every second
+  with elapsed and last-output age; >90 s with no output and no
+  byte movement flags "no output for Ns — network/antivirus/lock
+  may be stalling; Cancel then Retry resumes from pip cache"
+  (warns, never auto-kills before the named 45 min hard cap).
+  System Check (and Generate) show the job area: bar, stage,
+  Cancel + Retry during/after a stall or failure, and the last
+  ~40 pip log lines. Cancel kills the process tree
+  (Windows `taskkill /T` fallback); Retry reuses the pip cache.
+- **Already installed? Checked first** (John 2026-12-25): a
+  fresh-interpreter probe verifies torch CUDA build + a tiny
+  device op and that the ONNX GPU provider actually runs, plus
+  driver/arch match. Already installed + verified reports
+  "Already installed — CUDA ready" with versions and downloads
+  nothing (engine restart/refresh only). Only missing/broken
+  pieces install (torch ok + ONNX missing = ONNX only, and vice
+  versa). Force reinstall is a separate explicit button, never
+  the default. Tests: test_v0319_cuda_install_progress 9 (fake
+  pip slow/stall/fail/cancel, already-installed skip, partials).
+
 ## v0.318.0 — CUDA runtime install persistence + Torch switch
 
 - **Root cause**: "Install CUDA torch" only replaced torch (cu128

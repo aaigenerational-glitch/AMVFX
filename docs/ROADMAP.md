@@ -1,3 +1,4 @@
+- v0.319.0 CUDA install streaming progress (live MB/speed/ETA, heartbeat, 90s stall flag, cancel/retry from pip cache, log tail) + already-installed check (only missing pieces; force reinstall explicit). Local, no push.
 - v0.318.0 CUDA runtime install (driver-matched, torch+ONNX, verified, engine restart) + Torch Auto/CUDA/CPU switch + builds list. Local, no push.
 # AMVFX Roadmap
 

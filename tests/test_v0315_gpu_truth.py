@@ -1,4 +1,4 @@
-"""v0.318.0 GPU detection truth: mock probe matrix.
+"""v0.319.0 GPU detection truth: mock probe matrix.
 
 John's GTX 1660 Super Ti 6GB + CUDA installed read as generic
 "needs a CUDA/MPS GPU visible". Diagnosis must name the card,

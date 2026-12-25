@@ -413,64 +413,582 @@ def gpu_summary(verify=False, use_cache=True, torch_preference="auto"):
     diag=diagnose(facts, torch_preference=torch_preference); diag["builds"]=builds(facts); return diag
 
 
-def _pip_install(cmd, progress=None, cancel_event=None, label="CUDA runtime"):
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    started = time.monotonic()
-    while True:
-        try:
-            _out, stderr = proc.communicate(timeout=0.5); break
-        except subprocess.TimeoutExpired:
-            if cancel_event is not None and cancel_event.is_set():
-                proc.terminate()
-                try: proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill(); proc.communicate()
-                from .pipeline import CancelledError
-                raise CancelledError(f"{label} install cancelled - pip was stopped; run it again to resume")
-            if progress: progress(f"Installing {label}… {int(time.monotonic()-started)}s elapsed", 0.1)
-    if proc.returncode != 0:
-        raise RuntimeError(f"{label} install failed. Run manually: {' '.join(cmd)}\n{(stderr or '')[-800:]}")
 
-def install_cuda_torch(progress=None, cancel_event=None):
-    """Install CUDA torch + GPU ONNX into THIS interpreter (the exact
-    one the engine runs), driver-matched wheel family, force-reinstall
-    so a newer CPU wheel cannot no-op, verify in a FRESH interpreter
-    with a tiny CUDA tensor op; fail loudly if not verified."""
-    facts = probe_all(); diag = diagnose(facts)
+# ---- CUDA runtime install (v0.319.0: streaming pip progress) ----
+# Root cause of John's stuck-at-10%: the old _pip_install looped on
+# proc.communicate(timeout=0.5) -- which re-reads NOTHING until exit
+# (stdout/stderr pipes unread: output buffered, and a chatty pip can
+# fill the pipe and deadlock) -- while reporting a fixed 0.1. A
+# 2-3 GB torch wheel therefore sat at "10%" for the whole download.
+#
+# pip progress format (pip 24 source, _internal/cli/progress_bars.py
+# + cmdoptions.py): --progress-bar takes only on|off (no "raw");
+# "on" renders a rich bar: "<bar> 1.2/2.5 GB 45.2 MB/s eta 0:00:29".
+# Rich only live-renders to a terminal; piped, it prints just the
+# final line. FORCE_COLOR=1 makes rich's Console treat the pipe as a
+# terminal (rich/console.py is_terminal), so updates stream as
+# \r-separated ANSI lines we strip and parse. Older pip's classic
+# bar ("45% |...| 1.1GB/2.5GB 12MB/s eta ...") is parsed too.
+import collections as _collections
+import queue as _queue
+import threading as _threading
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+_SIZE_RE = r"([\d,]+(?:\.\d+)?)\s*(kB|KB|MB|GB|B)"
+_UNIT_BYTES = {"b": 1, "kb": 1000, "mb": 1000 ** 2, "gb": 1000 ** 3}
+STALL_AFTER_S = 90.0
+PIP_TIMEOUT_S = 45 * 60  # generous hard cap, named in the error
+
+
+def _to_bytes(value, unit):
+    try:
+        return float(str(value).replace(",", "")) * \
+            _UNIT_BYTES.get(str(unit).lower(), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_mb(nbytes):
+    if nbytes is None:
+        return "?"
+    return f"{nbytes / 1000 ** 2:.0f} MB" if nbytes < 1000 ** 3 \
+        else f"{nbytes / 1000 ** 3:.2f} GB"
+
+
+def _emit(progress, message, fraction, detail=None):
+    """Progress callback, backward compatible: old 2-arg callbacks
+    (message, fraction) keep working; new ones also get detail."""
+    if not progress:
+        return
+    try:
+        import inspect
+        params = [p for p in inspect.signature(progress).parameters
+                  .values() if p.kind in (p.POSITIONAL_ONLY,
+                                          p.POSITIONAL_OR_KEYWORD,
+                                          p.VAR_POSITIONAL)]
+        takes_detail = len(params) >= 3 or any(
+            p.kind == p.VAR_POSITIONAL for p in params)
+    except (TypeError, ValueError):
+        takes_detail = False
+    if takes_detail:
+        progress(message, fraction, detail or {})
+    else:
+        progress(message, fraction)
+
+
+class _PipState:
+    """Parsed pip output -> stage label + truthful fraction."""
+
+    def __init__(self, label):
+        self.label = label
+        self.stage = "resolving"
+        self.package = ""
+        self.downloaded = 0.0       # cumulative bytes, all packages
+        self.total = 0.0            # cumulative known bytes
+        self._pkg_done = {}         # package -> bytes counted done
+        self._pkg_total = {}
+        self.speed = ""
+        self.eta = ""
+        self.detail = f"Resolving {label}…"
+        self.last_byte_move = None  # monotonic, set by caller clock
+
+    def _recount(self):
+        self.downloaded = sum(self._pkg_done.values())
+        self.total = sum(self._pkg_total.values())
+
+    def fraction(self):
+        """Fraction of this pip run, or None when unknown (caller
+        then uses stage floor + elapsed, never fake-complete)."""
+        if self.stage == "resolving":
+            return 0.02
+        if self.stage == "downloading":
+            if self.total > 0:
+                return 0.05 + 0.78 * min(1.0,
+                                         self.downloaded / self.total)
+            return None
+        if self.stage == "installing":
+            return 0.88
+        if self.stage == "done":
+            return 1.0
+        return None
+
+    def message(self):
+        if self.stage == "downloading" and self.total > 0:
+            msg = (f"Downloading {self.package or self.label} "
+                   f"{_fmt_mb(self.downloaded)}/{_fmt_mb(self.total)}")
+            if self.speed:
+                msg += f" · {self.speed}"
+            if self.eta:
+                msg += f" · ETA {self.eta}"
+            return msg
+        return self.detail
+
+    def feed(self, line):
+        """Parse one pip line (ANSI already stripped). Returns True
+        if bytes moved."""
+        text = line.strip()
+        if not text:
+            return False
+        low = text.lower()
+        moved = False
+        m = re.match(r"Collecting\s+([A-Za-z0-9_.\-]+)", text)
+        if m:
+            self.stage, self.package = "resolving", m.group(1)
+            self.detail = f"Resolving {self.package}…"
+            return False
+        m = re.match(r"(?:Downloading|Using cached)\s+(\S+)"
+                     r"(?:\s+\(" + _SIZE_RE + r"\))?", text)
+        if m:
+            name = m.group(1).rstrip("/").split("/")[-1]
+            pkg = re.split(r"[-_]\d", name)[0] or name
+            self.stage, self.package = "downloading", pkg
+            if m.group(2):
+                total = _to_bytes(m.group(2), m.group(3))
+                if total:
+                    self._pkg_total[pkg] = max(
+                        total, self._pkg_total.get(pkg, 0))
+                    if low.startswith("using cached"):
+                        self._pkg_done[pkg] = self._pkg_total[pkg]
+                        moved = True
+                    self._recount()
+            self.detail = self.message()
+            return moved
+        # Rich bar: "... 1.2/2.5 GB 45.2 MB/s eta 0:00:29" (the
+        # DownloadColumn prints done/total in ONE unit) or classic
+        # pip: "45% |...| 1.1GB/2.5GB" / "|...| 2.5 GB 12 MB/s eta".
+        m = re.search(_SIZE_RE + r"\s*/\s*" + _SIZE_RE, text)
+        if m:
+            done = _to_bytes(m.group(1), m.group(2))
+            total = _to_bytes(m.group(3), m.group(4))
+            # Rich "1.2/2.5 GB": first number has no unit of its own
+            # in some renderings -- handled by the pattern below.
+            if done is not None and total:
+                pkg = self.package or self.label
+                prev = self._pkg_done.get(pkg, 0)
+                self._pkg_total[pkg] = max(
+                    total, self._pkg_total.get(pkg, 0))
+                self._pkg_done[pkg] = max(prev, min(done, total))
+                moved = self._pkg_done[pkg] > prev
+                self.stage = "downloading"
+                self._recount()
+        else:
+            m = re.search(r"([\d,]+(?:\.\d+)?)\s*/\s*" + _SIZE_RE, text)
+            if m:
+                total = _to_bytes(m.group(2), m.group(3))
+                done = _to_bytes(m.group(1), m.group(3))
+                if done is not None and total:
+                    pkg = self.package or self.label
+                    prev = self._pkg_done.get(pkg, 0)
+                    self._pkg_total[pkg] = max(
+                        total, self._pkg_total.get(pkg, 0))
+                    self._pkg_done[pkg] = max(prev, min(done, total))
+                    moved = self._pkg_done[pkg] > prev
+                    self.stage = "downloading"
+                    self._recount()
+            else:
+                m = re.search(r"(\d+(?:\.\d+)?)\s*%", text)
+                if m and self.total > 0 and \
+                        self.stage == "downloading":
+                    pkg = self.package or self.label
+                    done = self._pkg_total.get(pkg, 0) * \
+                        float(m.group(1)) / 100.0
+                    prev = self._pkg_done.get(pkg, 0)
+                    if done > prev:
+                        self._pkg_done[pkg] = done
+                        moved = True
+                        self._recount()
+        m = re.search(_SIZE_RE + r"/s\b", text)
+        if m:
+            self.speed = f"{m.group(1)} {m.group(2)}/s"
+        m = re.search(r"eta\s+(\d+:\d{2}(?::\d{2})?)", low)
+        if m:
+            self.eta = m.group(1)
+        if low.startswith(("installing collected packages",
+                           "attempting uninstall", "uninstalling",
+                           "building wheel", "preparing metadata",
+                           "running setup.py")):
+            self.stage = "installing"
+            self.detail = f"Installing {self.label}…"
+        elif low.startswith("successfully installed"):
+            self.stage = "done"
+            self.detail = f"Installed {self.label}: " + \
+                text.split("installed", 1)[-1].strip()[:160]
+        elif low.startswith("requirement already satisfied"):
+            self.detail = text[:160]
+        elif self.stage == "downloading":
+            self.detail = self.message()
+        return moved
+
+
+def _kill_tree(proc):
+    """Terminate pip and its children; Windows taskkill /T first
+    (pip spawns build/download children terminate() alone misses)."""
+    if proc.poll() is not None:
+        return
+    if sys.platform.startswith("win"):
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid),
+                            "/T", "/F"], capture_output=True,
+                           timeout=10)
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=5)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _pip_install(cmd, progress=None, cancel_event=None,
+                 label="CUDA runtime", base=0.05, span=0.80,
+                 stall_after_s=STALL_AFTER_S, timeout_s=PIP_TIMEOUT_S,
+                 heartbeat_s=1.0, clock=time.monotonic, popen=None):
+    """Run pip streaming: merged stderr->stdout read chunk-wise in a
+    reader thread (never blocks on a full pipe), parsed byte
+    progress mapped into [base, base+span], heartbeat at least every
+    heartbeat_s with elapsed + last-output age, stall flag after
+    stall_after_s with no output AND no byte movement (warns, does
+    not kill before timeout_s). Cancel kills the process tree;
+    retry reuses the pip cache (cache kept)."""
+    env = dict(os.environ)
+    env.update(PYTHONUNBUFFERED="1",
+               PIP_DISABLE_PIP_VERSION_CHECK="1",
+               FORCE_COLOR="1", COLUMNS="160")
+    env.pop("NO_COLOR", None)
+    spawn = popen or subprocess.Popen
+    proc = spawn(cmd, stdout=subprocess.PIPE,
+                 stderr=subprocess.STDOUT, env=env)
+    chunks = _queue.Queue()
+
+    def reader():
+        try:
+            while True:
+                data = proc.stdout.read1(8192) \
+                    if hasattr(proc.stdout, "read1") \
+                    else proc.stdout.read(8192)
+                if not data:
+                    break
+                chunks.put(data)
+        except Exception:
+            pass
+        finally:
+            chunks.put(None)
+
+    _threading.Thread(target=reader, daemon=True).start()
+    state = _PipState(label)
+    log_tail = _collections.deque(maxlen=40)
+    started = clock()
+    last_output = started
+    last_move = started
+    best = base
+    buf = ""
+    eof = False
+
+    def emit(now, force_msg=None):
+        nonlocal best
+        frac = state.fraction()
+        if frac is None:
+            # Unknown size: stage floor + slow elapsed creep capped
+            # well below the next stage -- never fake-complete.
+            floor = 0.05 if state.stage == "downloading" else 0.02
+            frac = floor + min(0.03, (now - started) / 600.0 * 0.03)
+        overall = base + span * max(0.0, min(1.0, frac))
+        best = max(best, overall)
+        age = now - last_output
+        stall = age >= stall_after_s and \
+            (now - last_move) >= stall_after_s
+        msg = force_msg or state.message()
+        if stall:
+            msg = (f"{msg} — no output for {int(age)}s — network/"
+                   "antivirus/lock may be stalling; Cancel then "
+                   "Retry resumes from pip cache")
+        detail = {"stage": state.stage, "detail": msg,
+                  "package": state.package,
+                  "downloaded_mb": round(state.downloaded / 1e6, 1),
+                  "total_mb": round(state.total / 1e6, 1),
+                  "speed": state.speed, "eta": state.eta,
+                  "elapsed_s": int(now - started),
+                  "last_output_age_s": int(age), "stall": bool(stall),
+                  "log_tail": list(log_tail)}
+        _emit(progress, msg, best, detail)
+        return detail
+
+    emit(started)
+    last_emit = started
+    while True:
+        now = clock()
+        if cancel_event is not None and cancel_event.is_set():
+            _kill_tree(proc)
+            from .pipeline import CancelledError
+            raise CancelledError(
+                f"{label} install cancelled — pip was stopped; "
+                "Retry resumes from the pip cache")
+        if now - started > timeout_s:
+            _kill_tree(proc)
+            raise RuntimeError(
+                f"{label} install timed out after "
+                f"{int(timeout_s // 60)} min (hard cap) — last "
+                f"output {int(now - last_output)}s ago. Retry "
+                "resumes from the pip cache.\n"
+                + "\n".join(list(log_tail)[-10:]))
+        try:
+            data = chunks.get(timeout=0.1)
+        except _queue.Empty:
+            data = b""
+        now = clock()
+        if data is None:
+            eof = True
+        elif data:
+            last_output = now
+            buf += data.decode("utf-8", "replace") \
+                if isinstance(data, (bytes, bytearray)) else data
+            parts = re.split(r"[\r\n]+", buf)
+            buf = parts.pop() if parts else ""
+            for part in parts:
+                clean = _ANSI_RE.sub("", part).strip()
+                if not clean:
+                    continue
+                # Rich bar redraws would flood the log tail; keep
+                # real lines, the bar lives in the stage message.
+                is_bar = bool(re.search(
+                    _SIZE_RE + r"\s*/\s*" + _SIZE_RE, clean)) or \
+                    ("eta" in clean.lower() and "/s" in clean)
+                prev_stage = state.stage
+                if state.feed(clean):
+                    last_move = now
+                if not is_bar:
+                    log_tail.append(clean[:300])
+                if state.stage != prev_stage:
+                    # Stage transitions (installing/done) are never
+                    # swallowed by the emit throttle, even when pip
+                    # prints them in one chunk.
+                    emit(now)
+                    emit._stage = state.stage
+                    last_emit = now
+            if now - last_emit >= 0.25 or \
+                    state.stage != getattr(emit, "_stage", None):
+                emit(now)
+                emit._stage = state.stage
+                last_emit = now
+        if eof and proc.poll() is not None:
+            break
+        if now - last_emit >= heartbeat_s:
+            emit(now)
+            last_emit = now
+    if buf.strip():
+        clean = _ANSI_RE.sub("", buf).strip()
+        if clean:
+            state.feed(clean)
+            log_tail.append(clean[:300])
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"{label} install failed (pip exit {proc.returncode}). "
+            f"Retry resumes from the pip cache; manual command: "
+            f"{' '.join(cmd)}\n" + "\n".join(list(log_tail)[-12:]))
+    state.stage = "done"
+    emit(clock())
+    return {"log_tail": list(log_tail)}
+
+
+_FRESH_PROBE_SRC = (
+    "import base64, json, sys\n"
+    "info={'torch_version':'','cuda_build':None,'available':False,"
+    "'verified':False,'name':'','arch_list':[],'providers':[],"
+    "'onnx_version':'','onnx_usable':{},'python':sys.executable,"
+    "'torch_file':'','error':''}\n"
+    "try:\n import torch\n"
+    " info.update(torch_version=torch.__version__,"
+    "cuda_build=torch.version.cuda,available=torch.cuda.is_available(),"
+    "arch_list=list(torch.cuda.get_arch_list()),"
+    "torch_file=torch.__file__)\n"
+    " if info['available']:\n"
+    "  x=torch.zeros(1,device='cuda')+1; torch.cuda.synchronize()\n"
+    "  info['verified']=float(x.item())==1.0\n"
+    "  info['name']=torch.cuda.get_device_name(0)\n"
+    "except Exception as e: info['error']=str(e)\n"
+    "try:\n import onnxruntime as ort, numpy as np\n"
+    " info['onnx_version']=ort.__version__\n"
+    " info['providers']=ort.get_available_providers()\n"
+    " model=base64.b64decode(%r)\n"
+    " for p in ('CUDAExecutionProvider','DmlExecutionProvider'):\n"
+    "  if p in info['providers']:\n"
+    "   try:\n"
+    "    o=ort.SessionOptions(); o.log_severity_level=3\n"
+    "    s=ort.InferenceSession(model,sess_options=o,providers=[p])\n"
+    "    out=s.run(None,{'x':np.ones((1,),dtype=np.float32)})[0]\n"
+    "    info['onnx_usable'][p]=bool(p in s.get_providers() "
+    "and float(out[0])==1.0)\n"
+    "   except Exception: info['onnx_usable'][p]=False\n"
+    "except Exception as e: info['error']=(info['error']+' '+str(e)).strip()\n"
+    "print(json.dumps(info))\n")
+
+
+def _fresh_cuda_probe():
+    """Installed-on-disk truth from a FRESH interpreter (the running
+    engine may still hold a CPU torch imported before an install):
+    CUDA build + device op verified + ONNX GPU provider usable."""
+    import json
+    src = _FRESH_PROBE_SRC % base64.b64encode(_TINY_ONNX).decode()
+    try:
+        check = subprocess.run([sys.executable, "-c", src],
+                               capture_output=True, text=True,
+                               timeout=180)
+        return json.loads((check.stdout or "").strip()
+                          .splitlines()[-1])
+    except Exception:
+        return None
+
+
+def install_cuda_torch(progress=None, cancel_event=None, force=False):
+    """Check first, install only what's missing/broken (John
+    2026-12-25: "check if it's already installed as well").
+
+    Fresh-interpreter probe: torch CUDA build + tiny device op,
+    ONNX GPU provider actually usable, driver/arch match. Already
+    installed+verified -> report and skip download entirely (caller
+    restarts the engine / refreshes the headline). Partial -> only
+    the missing piece. force=True is the explicit separate
+    Force-reinstall option, never the default."""
+    facts = probe_all()
+    diag = diagnose(facts)
     if not facts["nvidia"].get("present"):
         raise RuntimeError("no NVIDIA GPU found by nvidia-smi -- installing CUDA torch would not help; " + diag["headline"])
     wheel = cuda_wheel_index(facts["nvidia"].get("driver"))
-    torch_ok = bool(facts["torch"].get("cuda_build") and facts["torch"].get("cuda_available"))
-    providers = facts["onnx"].get("providers") or []
-    onnx_ok = any(p in providers for p in ("CUDAExecutionProvider", "DmlExecutionProvider"))
-    if torch_ok and onnx_ok:
-        return {"installed": False, "already": True, "verified": True, "headline": diag["headline"], "python": sys.executable}
-    if not torch_ok:
-        if progress: progress(f"Installing CUDA torch from {wheel} into {sys.executable} (large download)…", 0.1)
-        _pip_install([sys.executable, "-m", "pip", "install", "--force-reinstall", "torch", "--index-url", wheel], progress, cancel_event, "CUDA torch")
-    if not onnx_ok:
-        pkg = "onnxruntime-directml" if sys.platform.startswith("win") else "onnxruntime-gpu"
-        if progress: progress(f"Installing {pkg} so alpha/depth use the GPU too…", 0.6)
-        _pip_install([sys.executable, "-m", "pip", "install", "--force-reinstall", pkg], progress, cancel_event, pkg)
-    if progress: progress("Verifying CUDA in a fresh interpreter…", 0.9)
-    check = subprocess.run([sys.executable, "-c",
-        "import torch, json, sys\n"
-        "ok=False; name=''\n"
-        "try:\n x=torch.zeros(1,device='cuda')+1; torch.cuda.synchronize(); ok=float(x.item())==1.0; name=torch.cuda.get_device_name(0)\n"
-        "except Exception as e: name=str(e)\n"
-        "try:\n import onnxruntime as ort; prov=ort.get_available_providers()\n"
-        "except Exception: prov=[]\n"
-        "print(json.dumps({'cuda_build':torch.version.cuda,'available':torch.cuda.is_available(),'verified':ok,'name':name,'providers':prov,'python':sys.executable,'torch_file':torch.__file__}))"],
-        capture_output=True, text=True, timeout=180)
-    import json
-    try: info = json.loads((check.stdout or "").strip().splitlines()[-1])
-    except Exception: info = {}
+    _emit(progress, "Checking what's already installed (fresh "
+          "interpreter: torch CUDA + device op, ONNX GPU provider)…",
+          0.02, {"stage": "checking", "log_tail": [], "stall": False,
+                 "last_output_age_s": 0})
+    info = _fresh_cuda_probe()
+    if info is None:
+        # Fresh probe could not run at all: fall back to in-process
+        # verified facts rather than blindly re-downloading GBs.
+        facts = probe_all(verify=True)
+        th, ox = facts["torch"], facts["onnx"]
+        info = {"torch_version": th.get("version", ""),
+                "cuda_build": th.get("cuda_build"),
+                "available": bool(th.get("cuda_available")),
+                "verified": bool(th.get("verified")),
+                "name": th.get("device_name", ""),
+                "arch_list": th.get("arch_list") or [],
+                "providers": ox.get("providers") or [],
+                "onnx_version": ox.get("version", ""),
+                "onnx_usable": {p: bool((ox.get("usable") or {})
+                                        .get(p, {}).get("ok"))
+                                for p in (ox.get("usable") or {})},
+                "python": sys.executable, "error": ""}
+    driver = facts["nvidia"].get("driver")
+    sm = _sm(facts["nvidia"].get("compute_cap"))
+    torch_ok = bool(info.get("cuda_build") and info.get("available")
+                    and info.get("verified")
+                    and _driver_ok(driver, info.get("cuda_build"))
+                    is not False
+                    and arch_compatible(sm, info.get("arch_list"))
+                    is not False)
+    usable = info.get("onnx_usable") or {}
+    onnx_ok = any(usable.get(p) for p in
+                  ("CUDAExecutionProvider", "DmlExecutionProvider"))
+    versions = (f"torch {info.get('torch_version') or '?'} "
+                f"(CUDA {info.get('cuda_build')}), "
+                f"onnxruntime {info.get('onnx_version') or '?'} "
+                f"providers={info.get('providers')}, "
+                f"driver {driver}, {info.get('name') or diag['card']}")
+    if torch_ok and onnx_ok and not force:
+        _emit(progress, f"Already installed — CUDA ready: {versions}",
+              1.0, {"stage": "already", "log_tail": [],
+                    "stall": False, "last_output_age_s": 0})
+        _CACHE.update(at=0.0, facts=None)
+        return {"installed": False, "already": True, "verified": True,
+                "headline": diag["headline"], "detail": versions,
+                "python": sys.executable,
+                "note": "nothing downloaded; restart the engine / "
+                        "refresh so AMVFX uses the installed CUDA "
+                        "runtime"}
+    need_torch = force or not torch_ok
+    need_onnx = force or not onnx_ok
+    pkg = "onnxruntime-directml" if sys.platform.startswith("win") \
+        else "onnxruntime-gpu"
+    # Truthful overall mapping: torch 0.05-0.65, ONNX 0.65-0.85,
+    # verify 0.90-1.0; a single missing piece gets 0.05-0.85.
+    if need_torch and need_onnx:
+        spans = {"torch": (0.05, 0.60), "onnx": (0.65, 0.20)}
+    elif need_torch:
+        spans = {"torch": (0.05, 0.80)}
+    else:
+        spans = {"onnx": (0.05, 0.80)}
+    pip = [sys.executable, "-u", "-m", "pip", "install",
+           "--progress-bar", "on", "--no-input"]
+    if need_torch:
+        base, span = spans["torch"]
+        why = "force reinstall" if force else \
+            ("torch CUDA verified, skipping" if torch_ok else
+             "torch missing/CPU/broken")
+        _emit(progress, f"Installing CUDA torch from {wheel} into "
+              f"{sys.executable} ({why}; large download, live "
+              "MB/speed/ETA below)…", base,
+              {"stage": "resolving", "log_tail": [], "stall": False,
+               "last_output_age_s": 0})
+        cmd = pip + (["--force-reinstall"] if force or
+                     info.get("torch_version") or
+                     facts["torch"].get("installed") else []) + \
+            ["torch", "--index-url", wheel]
+        _pip_install(cmd, progress, cancel_event, "CUDA torch",
+                     base=base, span=span)
+    elif torch_ok:
+        _emit(progress, f"torch CUDA already verified "
+              f"({versions}) — installing ONNX GPU only", 0.05,
+              {"stage": "checking", "log_tail": [], "stall": False,
+               "last_output_age_s": 0})
+    if need_onnx:
+        base, span = spans["onnx"]
+        _emit(progress, f"Installing {pkg} so alpha/depth use the "
+              "GPU too…", base,
+              {"stage": "resolving", "log_tail": [], "stall": False,
+               "last_output_age_s": 0})
+        cmd = pip + (["--force-reinstall"] if force or
+                     info.get("onnx_version") or
+                     facts["onnx"].get("installed") else []) + [pkg]
+        _pip_install(cmd, progress, cancel_event, pkg,
+                     base=base, span=span)
+    _emit(progress, "Verifying CUDA in a fresh interpreter "
+          "(tiny CUDA tensor op + ONNX GPU session)…", 0.90,
+          {"stage": "verifying", "log_tail": [], "stall": False,
+           "last_output_age_s": 0})
+    info = _fresh_cuda_probe() or {}
     _CACHE.update(at=0.0, facts=None)
-    verified = bool(info.get("available") and info.get("verified"))
-    detail = (f"{info.get('name')} CUDA build {info.get('cuda_build')} available={info.get('available')} "
-              f"providers={info.get('providers')} python={info.get('python') or sys.executable}")
-    if not verified:
-        raise RuntimeError("CUDA runtime installed into " + sys.executable + " but fresh-interpreter verification failed: " + detail + " " + (check.stderr or "")[-400:] + " Check driver vs wheel family " + wheel + " and CUDA_VISIBLE_DEVICES, then re-run Install CUDA runtime.")
-    if progress: progress(f"CUDA runtime verified: {detail}", 1.0)
-    return {"installed": True, "verified": True, "detail": detail, "python": sys.executable, "wheel_index": wheel,
-            "note": "restart the engine (button in System) so AMVFX imports the new CUDA torch"}
+    usable = info.get("onnx_usable") or {}
+    onnx_verified = any(usable.get(p) for p in
+                        ("CUDAExecutionProvider",
+                         "DmlExecutionProvider"))
+    detail = (f"{info.get('name')} torch "
+              f"{info.get('torch_version')} CUDA build "
+              f"{info.get('cuda_build')} available="
+              f"{info.get('available')} verified="
+              f"{info.get('verified')} onnxruntime "
+              f"{info.get('onnx_version')} providers="
+              f"{info.get('providers')} python="
+              f"{info.get('python') or sys.executable}")
+    if not (info.get("available") and info.get("verified")) \
+            or (need_onnx and not onnx_verified):
+        raise RuntimeError("CUDA runtime installed into " + sys.executable + " but fresh-interpreter verification failed: " + detail + " " + str(info.get("error") or "")[-400:] + " Check driver vs wheel family " + wheel + " and CUDA_VISIBLE_DEVICES, then Retry Install CUDA runtime (resumes from pip cache).")
+    _emit(progress, f"CUDA runtime verified: {detail}", 0.98,
+          {"stage": "restarting", "log_tail": [], "stall": False,
+           "last_output_age_s": 0})
+    return {"installed": True, "verified": True, "detail": detail,
+            "python": sys.executable, "wheel_index": wheel,
+            "installed_pieces": [p for p, need in
+                                 (("torch", need_torch),
+                                  (pkg, need_onnx)) if need],
+            "note": "restarting the engine so AMVFX imports the "
+                    "new CUDA torch"}
