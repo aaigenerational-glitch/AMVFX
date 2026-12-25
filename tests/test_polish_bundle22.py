@@ -146,8 +146,8 @@ def test_tool_id_lists_validated_and_capped():
 
 def test_bundle22_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.317.2"
-    assert __version__ == "0.317.2"
-    assert '"version": "0.317.2"' in _read(
+    assert _read("VERSION").strip() == "0.318.0"
+    assert __version__ == "0.318.0"
+    assert '"version": "0.318.0"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

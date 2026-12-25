@@ -214,7 +214,7 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
                    encode_preset="", alpha_source="auto",
                    keep_blinks=True,
                    settings_in_output_name=False,
-                   onnx_provider="auto", onnx_fp16=False):
+                   onnx_provider="auto", onnx_fp16=False, torch_device="auto"):
     """Probe a generate request. Returns {ok, errors, warnings, info}.
 
     ``passes`` is the already-validated pass list (pipeline.validate_request);
@@ -252,6 +252,9 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         onnx_fp16 = False
     info["onnx_provider"] = onnx_provider
     info["onnx_fp16"] = onnx_fp16
+    try: torch_device = devices.validate_torch_preference(torch_device)
+    except ValueError as exc: errors.append(str(exc)); torch_device="auto"
+    info["torch_device"] = torch_device
     # Effective speed settings: what will actually run after the
     # profile + per-pass overrides + legacy alpha_quality resolve,
     # including overrides that get ignored. Computed up front (not
@@ -633,13 +636,13 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
     try:
         report = devices.device_report(
             device, provider_preference=onnx_provider,
-            fp16=onnx_fp16)
+            fp16=onnx_fp16, torch_preference=torch_device)
         info["devices"] = report
         for leg in ("onnx", "torch"):
             reason = (report.get(leg) or {}).get("fallback_reason")
             if reason and (str(device).lower() == "gpu"
-                           or (leg == "onnx"
-                               and onnx_provider != "auto")):
+                           or (leg == "onnx" and onnx_provider != "auto")
+                           or (leg == "torch" and torch_device != "auto")):
                 warnings.append(reason)
         precision_reason = (report.get("onnx") or {}).get(
             "precision_fallback_reason")

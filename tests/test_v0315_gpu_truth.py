@@ -1,4 +1,4 @@
-"""v0.317.2 GPU detection truth: mock probe matrix.
+"""v0.318.0 GPU detection truth: mock probe matrix.
 
 John's GTX 1660 Super Ti 6GB + CUDA installed read as generic
 "needs a CUDA/MPS GPU visible". Diagnosis must name the card,
@@ -54,7 +54,7 @@ def test_cpu_torch_build_is_the_named_blocker():
     cause = d["blockers"][0]["cause"]
     assert "GTX 1660 Super Ti 6GB" in cause
     assert "CPU-only build" in cause and "sm_75" in cause
-    assert "cu128" in d["blockers"][0]["fix"]
+    assert "cu126" in d["blockers"][0]["fix"]
     assert d["blockers"][0]["action"] == "install-cuda-torch"
 
 
@@ -141,7 +141,7 @@ def test_system_check_headline_and_verdict_blocker():
         include_workspace=False)
     gpu_row = next(r for r in report["rows"] if r["name"] == "GPU")
     assert "GTX 1660 Super Ti 6GB" in gpu_row["detail"]
-    assert "cu128" in gpu_row["fix"]
+    assert "cu126" in gpu_row["fix"]
     gpu_verdict = next(v for v in report["verdicts"]
                        if v["profile"] == "gpu"
                        and v["speed_profile"] == "balanced")
@@ -156,6 +156,6 @@ def test_renderer_gpu_surfaces():
         os.path.abspath(__file__)))
     app = open(os.path.join(
         root, "desktop", "renderer", "app.js")).read()
-    for needle in ("install-cuda-torch", "Install CUDA torch",
+    for needle in ("install-cuda-torch", "Install CUDA runtime",
                    "S.gpu.headline", "check.gpu.headline"):
         assert needle in app, needle

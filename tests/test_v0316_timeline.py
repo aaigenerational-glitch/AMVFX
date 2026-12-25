@@ -1,4 +1,4 @@
-"""v0.317.2 Timeline AE/CapCut: media bin, blend/unmult/key,
+"""v0.318.0 Timeline AE/CapCut: media bin, blend/unmult/key,
 transform, split/trim/duplicate, live composite.
 
 Pins: bin probe/add (image/video/audio), external media layers

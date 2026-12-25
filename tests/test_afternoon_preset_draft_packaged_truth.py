@@ -65,12 +65,12 @@ def test_project_strips_parked_drafts():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.317.2"
-    assert '__version__ = "0.317.2"' in read(
+    assert read("VERSION").strip() == "0.318.0"
+    assert '__version__ = "0.318.0"' in read(
         "amvfx", "__init__.py")
-    assert '"version": "0.317.2"' in read(
+    assert '"version": "0.318.0"' in read(
         "desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")
-    assert re.search(r"ExtensionBundleVersion=\"0\.317\.2\"",
+    assert re.search(r"ExtensionBundleVersion=\"0\.318\.0\"",
                      read("AE", "cep-extension", "CSXS",
                           "manifest.xml"))

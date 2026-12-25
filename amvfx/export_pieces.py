@@ -714,7 +714,7 @@ GROUP_LABELS = {
 def piece_previews(tl, preview_dir, job_dir=None, frame=0,
                    width=256, force=False):
     """One thumbnail per exportable piece at the current frame,
-    grouped into sections for the Export studio (v0.317.2).
+    grouped into sections for the Export studio (v0.318.0).
 
     Reuses the exact _collect renderers the export uses, so a
     thumbnail is the piece itself, not an icon. Clean plate is

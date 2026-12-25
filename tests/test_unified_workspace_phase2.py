@@ -22,4 +22,4 @@ CSS = _read("desktop", "renderer", "styles.css")
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.317.2"
+    assert _read("VERSION").strip() == "0.318.0"

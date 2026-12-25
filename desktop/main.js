@@ -82,7 +82,7 @@ function startApiOnce() {
         // updates in a packaged build (shell/renderer load from
         // the asar; the updater would swap the resources copy
         // nothing loads). See amvfx/updater.py PACKAGED_NOTE.
-        env: { ...process.env, AMVFX_API_TOKEN: apiToken,
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !["PYTHONPATH","PYTHONHOME"].includes(k))), AMVFX_API_TOKEN: apiToken,
                AMVFX_PACKAGED: app.isPackaged ? "1" : "0" } });
     let buf = "", errTail = "";
     apiProc.stdout.on("data", (chunk) => {
@@ -100,14 +100,15 @@ function startApiOnce() {
     // A missing/unrunnable Python emits 'error', not 'exit': with no
     // handler that was an uncaught main-process exception and the
     // start promise only settled on the 30s timeout.
-    apiProc.on("error", (e) => {
-      apiPort = null; apiProc = null;
+    const proc = apiProc;
+    proc.on("error", (e) => {
+      if (apiProc === proc) { apiPort = null; apiProc = null; }
       settle(reject, new Error("could not launch the AMVFX engine (" +
         pythonCmd() + "): " + e.message));
     });
-    apiProc.on("exit", (code) => {
-      const wasUp = !!apiPort;
-      apiPort = null; apiProc = null;
+    proc.on("exit", (code) => {
+      const wasUp = !!apiPort && apiProc === proc;
+      if (apiProc === proc) { apiPort = null; apiProc = null; }
       if (!wasUp) settle(reject, new Error(
         "AMVFX engine exited (code " + code + ")" +
         (errTail.trim() ? ":\n" + errTail.trim() : "")));
@@ -459,6 +460,11 @@ function createWindow() {
 
 ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
 ipcMain.handle("api-port", () => apiPort);
+ipcMain.handle("restart-engine", async () => {
+  const old = apiProc; apiPort = null;
+  if (old) { await new Promise((res) => { old.once("exit", res); old.kill(); setTimeout(res, 5000); }); if (apiProc === old) apiProc = null; }
+  return startApi();
+});
 ipcMain.handle("api-token", () => apiToken);
 // Dialogs parent to the window that asked: hardcoding mainWindow
 // made installer-window dialogs modal to the main window (or

@@ -1,4 +1,4 @@
-"""LUT library (v0.317.2): ~/.amvfx/luts auto-sync folder.
+"""LUT library (v0.318.0): ~/.amvfx/luts auto-sync folder.
 
 Drop .cube files into the folder (or use Find LUT in Color) and
 they appear in the LUT tool with a preview thumbnail rendered on

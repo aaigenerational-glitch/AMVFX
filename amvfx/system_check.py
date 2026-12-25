@@ -255,7 +255,7 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
                  ram_gb=None, disk_free_gb=None, ffmpeg=None,
                  include_workspace=True, device="auto",
                  provider_preference="auto", fp16=False,
-                 gpu_facts=None):
+                 gpu_facts=None, torch_preference="auto"):
     """One readiness report. Probe arguments are injectable for
     tests (None = probe the real machine); include_workspace=False
     skips the workspace scan."""
@@ -373,7 +373,7 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
                      "providers": providers, "usable": {},
                      "error": ""},
             "env": {}, "python": sys.executable}
-    gpu_diag = _gpu.diagnose(gpu_facts)
+    gpu_diag = _gpu.diagnose(gpu_facts, torch_preference=torch_preference); gpu_diag["builds"]=_gpu.builds(gpu_facts)
     row("GPU", "ok" if not gpu_diag["blockers"] else "warn",
         gpu_diag["headline"]
         + (f" (driver {gpu_diag['driver']}, {gpu_diag['sm']})"
@@ -582,7 +582,7 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
             "verdicts": verdicts, "app_dir": app_dir,
             "chosen_provider": chosen_provider,
             "available_providers": providers,
-            "provider_preference": provider_preference,
+            "provider_preference": provider_preference, "torch_device": torch_preference, "builds": gpu_diag.get("builds") or [],
             "precision": onnx_info.get("precision", "fp32"),
             "precision_requested":
                 onnx_info.get("precision_requested", "fp32"),

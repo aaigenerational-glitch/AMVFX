@@ -292,7 +292,7 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                         settings_in_output_name=False,
                         settings_suffix="",
                         temporal_deflicker=0.0,
-                        onnx_provider="auto", onnx_fp16=False,
+                        onnx_provider="auto", onnx_fp16=False, torch_device="auto",
                         output_options=None,
                         model_choices=None):
     """Everything that decides a job's output, for resume matching.
@@ -461,6 +461,7 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                 if depth_stage or birefnet else None),
             "onnx_fp16": (devices.validate_fp16(onnx_fp16)
                           if depth_stage or birefnet else None),
+            "torch_device": (devices.validate_torch_preference(torch_device) if profile=="gpu" else None),
             # Opt-in settings-in-output-name: the suffix is part
             # of the job's identity (a suffixed folder must never
             # resume an unsuffixed job or a different variant),
@@ -933,7 +934,7 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
                      key_smoothness=0.15, device="auto",
                      alpha_quality=False, depth_polarity="near-white",
                      alpha_source="auto", onnx_provider="auto",
-                     onnx_fp16=False):
+                     onnx_fp16=False, torch_device="auto"):
     """Validate a generate/run request before any model or file work.
 
     Returns the normalised pass list. Historically an empty list meant
@@ -945,6 +946,7 @@ def validate_request(profile="lite", passes=None, marigold_steps=4,
     devices.validate_device(device)
     devices.validate_provider_preference(onnx_provider)
     devices.validate_fp16(onnx_fp16)
+    devices.validate_torch_preference(torch_device)
     if profile not in PROFILES:
         raise ValueError(f"profile must be one of {PROFILES}, "
                          f"got {profile!r}")
@@ -1225,7 +1227,7 @@ def generate(frames, profile: str = "lite", passes=None,
             keep_blinks: bool = True,
             temporal_deflicker: float = 0.0,
             onnx_provider: str = "auto",
-            onnx_fp16: bool = False,
+            onnx_fp16: bool = False, torch_device: str = "auto",
             checkpoint_dir: str = None,
             checkpoint_key: str = ""):
     """Generate passes for a list of RGB float frames.
@@ -1279,7 +1281,7 @@ def generate(frames, profile: str = "lite", passes=None,
                               depth_polarity=depth_polarity,
                               alpha_source=alpha_source,
                               onnx_provider=onnx_provider,
-                              onnx_fp16=onnx_fp16)
+                              onnx_fp16=onnx_fp16, torch_device=torch_device)
     device = devices.validate_device(device)
     onnx_provider = devices.validate_provider_preference(
         onnx_provider)
@@ -1518,7 +1520,7 @@ def generate(frames, profile: str = "lite", passes=None,
             0.05 + 0.9 * (idx + 1) / total_stages)
         return out
 
-    device_info = {"requested": device,
+    device_info = {"requested": device, "torch_preference": devices.validate_torch_preference(torch_device),
                    "provider_preference": onnx_provider,
                    "precision_requested":
                        "fp16" if onnx_fp16 else "fp32"}
@@ -1699,7 +1701,7 @@ def generate(frames, profile: str = "lite", passes=None,
         need_normals = "normal" in passes
         if need_iid or need_normals:
             from .backends import MarigoldBackend
-            marigold = MarigoldBackend(device=device)
+            marigold = MarigoldBackend(device=device, **({"torch_preference": torch_device} if torch_device != "auto" else {}))
             device_info["torch"] = marigold.device_info
         if need_iid:
             _loaded = _ckpt_load(
@@ -1960,7 +1962,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         settings_in_output_name: bool = False,
         temporal_deflicker: float = 0.0,
         onnx_provider: str = "auto",
-        onnx_fp16: bool = False,
+        onnx_fp16: bool = False, torch_device: str = "auto",
         output_options=None, model_choices=None):
     """Full job: load input, generate passes, export Beeble-style outputs.
 
@@ -2024,7 +2026,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                               depth_polarity=depth_polarity,
                               alpha_source=alpha_source,
                               onnx_provider=onnx_provider,
-                              onnx_fp16=onnx_fp16)
+                              onnx_fp16=onnx_fp16, torch_device=torch_device)
     onnx_provider = devices.validate_provider_preference(
         onnx_provider)
     onnx_fp16 = devices.validate_fp16(onnx_fp16)
@@ -2257,7 +2259,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
             encode_preset=encode_preset,
             alpha_source=alpha_source, keep_blinks=keep_blinks,
             settings_in_output_name=settings_in_output_name,
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
     if not preflight_report.get("ok", True):
         raise RuntimeError("preflight failed: "
                            + "; ".join(preflight_report.get("errors")
@@ -2847,7 +2849,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "profile": profile,
         "device": device,
         "onnx_provider": onnx_provider,
-        "onnx_fp16": onnx_fp16,
+        "onnx_fp16": onnx_fp16, "torch_device": torch_device,
         "devices": provenance.get("devices", {"requested": device}),
         "alpha_quality": bool(alpha_quality),
         "model_choices": provenance.get("model_choices") or {},

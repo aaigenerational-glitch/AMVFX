@@ -763,6 +763,13 @@ def _onnx_provider(body):
         (body or {}).get("onnx_provider"))
 
 
+def _torch_device(body):
+    from . import devices
+    if body and "torch_device" in body:
+        return devices.validate_torch_preference(body.get("torch_device"))
+    from . import settings as _s
+    return devices.validate_torch_preference(_s.load_settings().get("torch_device") or "auto")
+
 def _onnx_fp16(body):
     """Strict onnx_fp16 from a request body (absent = off).
 
@@ -820,7 +827,7 @@ def _persist_generate_settings(profile, requested_mode, om, nums,
                                collision_policy=None, resume=None,
                                keep_blinks=None,
                                settings_in_output_name=None,
-                               onnx_provider=None, onnx_fp16=None):
+                               onnx_provider=None, onnx_fp16=None, torch_device=None):
     """Save the Generate choices so a restart restores them.
 
     settings.py has carried output_mode/container/codec/crf/fps
@@ -894,6 +901,9 @@ def _persist_generate_settings(profile, requested_mode, om, nums,
         from . import devices
         patch["onnx_provider"] = \
             devices.validate_provider_preference(onnx_provider)
+    if torch_device is not None:
+        from . import devices
+        patch["torch_device"] = devices.validate_torch_preference(torch_device)
     if onnx_fp16 is not None:
         if not isinstance(onnx_fp16, bool):
             raise ValueError(
@@ -1038,6 +1048,7 @@ def _run_job(kind, body, progress, cancel_event=None):
         device = devices_mod.validate_device(
             body.get("device", "auto"))
         onnx_provider = _onnx_provider(body)
+        torch_device = _torch_device(body)
         onnx_fp16 = _onnx_fp16(body)
         if "onnx_fp16" not in body:
             _gpu = _gpu_summary_safe()
@@ -1049,7 +1060,7 @@ def _run_job(kind, body, progress, cancel_event=None):
                     "defaulted on for this VRAM class", 0.013)
         chosen = validate_request(
             profile, body.get("passes"), device=device,
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
         # Output Module validated before preflight/model installs: an
         # invalid container/codec pair or video mode on a still must
         # fail in seconds, not after downloads + generation.
@@ -1132,7 +1143,7 @@ def _run_job(kind, body, progress, cancel_event=None):
             encode_preset=body.get("encode_preset") or "",
             alpha_source=alpha_source, keep_blinks=keep_blinks,
             settings_in_output_name=settings_in_output_name,
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
         if not report["ok"]:
             raise RuntimeError("preflight failed: "
                                + "; ".join(report["errors"]))
@@ -1165,7 +1176,7 @@ def _run_job(kind, body, progress, cancel_event=None):
             collision_policy=collision_policy, resume=resume,
             keep_blinks=keep_blinks,
             settings_in_output_name=settings_in_output_name,
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
         resumed = False
         if resume and collision_policy == "overwrite":
             from .pipeline import check_resume, request_fingerprint
@@ -1196,7 +1207,7 @@ def _run_job(kind, body, progress, cancel_event=None):
                 settings_in_output_name=settings_in_output_name,
                 settings_suffix=settings_suffix,
                 onnx_provider=onnx_provider,
-                onnx_fp16=onnx_fp16,
+                onnx_fp16=onnx_fp16, torch_device=torch_device,
                 output_options=body.get("output_options"),
                 model_choices=_choice["choices"] or None)
             cached, reason = check_resume(out, fingerprint)
@@ -1249,7 +1260,7 @@ def _run_job(kind, body, progress, cancel_event=None):
                        settings_in_output_name=
                        settings_in_output_name,
                        onnx_provider=onnx_provider,
-                       onnx_fp16=onnx_fp16,
+                       onnx_fp16=onnx_fp16, torch_device=torch_device,
                        output_options=body.get("output_options"),
                        model_choices=_choice["choices"] or None,
                        progress=progress)
@@ -1625,7 +1636,8 @@ def pass_catalogue():
 def _gpu_summary_safe():
     try:
         from . import gpu_probe
-        diag = gpu_probe.gpu_summary(verify=False, use_cache=True)
+        from . import settings as _s
+        diag = gpu_probe.gpu_summary(verify=False, use_cache=True, torch_preference=_s.load_settings().get("torch_device") or "auto")
         return {k: v for k, v in diag.items() if k != "facts"}
     except Exception as exc:
         return {"headline": f"GPU probe failed: {exc}",
@@ -1672,12 +1684,12 @@ def status_payload():
         "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
         "disk_usage": models_library.disk_usage(),
-        "gpu": _gpu_summary_safe(),
+        "gpu": _gpu_summary_safe(), "builds": (_gpu_summary_safe().get("builds") or []),
         "devices": devices.device_report(
             settings.get("device") or "auto",
             provider_preference=settings.get("onnx_provider")
             or "auto",
-            fp16=settings.get("onnx_fp16") is True),
+            fp16=settings.get("onnx_fp16") is True, torch_preference=settings.get("torch_device") or "auto"),
         "ffmpeg": __import__("amvfx.ffmpeg_tools",
                              fromlist=["ffmpeg_status"]
                              ).ffmpeg_status(APP_DIR),
@@ -3050,11 +3062,12 @@ def _handle(method, path, body=None):
         profile = body.get("profile", "lite")
         profile, _note = _cohere_profile(profile, body.get("passes"))
         onnx_provider = _onnx_provider(body)
+        torch_device = _torch_device(body)
         onnx_fp16 = _onnx_fp16(body)
         chosen = validate_request(
             profile, body.get("passes"),
             device=body.get("device", "auto"),
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
         # Resolve the Output Module + collision policy exactly as
         # generate will, so the preview names the real folder/files
         # (sanitised default, _2 version sibling) before anything runs.
@@ -3115,7 +3128,7 @@ def _handle(method, path, body=None):
             alpha_source=_alpha_source(body),
             keep_blinks=keep_blinks,
             settings_in_output_name=settings_in_output_name,
-            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
+            onnx_provider=onnx_provider, onnx_fp16=onnx_fp16, torch_device=torch_device)
         # Top-level mirrors so the renderer need not dig into
         # info: effective settings, the structured Suggest
         # Settings recommendation {speed_profile, reason,
@@ -3535,7 +3548,7 @@ def _handle(method, path, body=None):
     if method == "POST" and path == "/api/looks/previews":
         return 200, looks_previews(body)
     if path == "/api/luts" and method in ("GET", "POST"):
-        # LUT folder auto-sync (v0.317.2): list is header-cheap
+        # LUT folder auto-sync (v0.318.0): list is header-cheap
         # for polling; previews render each .cube on the current
         # frame; get returns the full table for layer.lut;
         # import copies a Find-LUT pick into ~/.amvfx/luts.
@@ -3700,7 +3713,7 @@ def _handle(method, path, body=None):
             APP_DIR, device=_stored.get("device") or "auto",
             provider_preference=_stored.get("onnx_provider")
             or "auto",
-            fp16=_stored.get("onnx_fp16") is True)
+            fp16=_stored.get("onnx_fp16") is True, torch_preference=_stored.get("torch_device") or "auto")
     if method in ("GET", "POST") and path == "/api/diagnostics":
         # Opt-in diagnostics bundle: built only on this explicit
         # request (the Updates button), read-only, no
@@ -3938,7 +3951,7 @@ def _handle(method, path, body=None):
             force=bool(body.get("force")))
     if method == "POST" and path == "/api/effects/preset-previews":
         # Starter-look stacks rendered on the current frame
-        # (v0.317.2), same frame truth as looks previews.
+        # (v0.318.0), same frame truth as looks previews.
         from . import effects, io_utils
         import numpy as np
         image_path = body.get("job_dir") or body.get("image")

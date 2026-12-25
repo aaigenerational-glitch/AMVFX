@@ -1,3 +1,4 @@
+- v0.318.0 CUDA runtime install (driver-matched, torch+ONNX, verified, engine restart) + Torch Auto/CUDA/CPU switch + builds list. Local, no push.
 # AMVFX Roadmap
 
 ## v0.317.x Phase C (2026-12-25, local, no push)

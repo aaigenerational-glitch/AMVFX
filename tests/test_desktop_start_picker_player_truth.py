@@ -24,7 +24,7 @@ INSTALLER = open(os.path.join(
 
 
 def test_engine_start_failure_shows_error_with_fix():
-    assert 'apiProc.on("error"' in MAIN
+    assert 'proc.on("error"' in MAIN
     assert "dialog.showErrorBox" in MAIN
     assert "run the AMVFX installer again" in MAIN
     assert "models, settings and custom presets" in MAIN

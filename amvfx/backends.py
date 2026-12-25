@@ -540,13 +540,13 @@ class MarigoldBackend:
     IID = "prs-eth/marigold-iid-appearance-v1-1"
     NORMALS = "prs-eth/marigold-normals-v1-1"
 
-    def __init__(self, device: str = None):
+    def __init__(self, device: str = None, torch_preference="auto"):
         import torch
         from . import devices as _devices
         self.torch = torch
         if device in (None, "auto", "cpu", "gpu"):
             self.device, self.device_info = _devices.select_torch_device(
-                device or "auto")
+                device or "auto", torch_preference=torch_preference)
         else:  # explicit torch device string, e.g. "cuda:1"
             self.device = device
             self.device_info = {"requested": device, "device": device,
@@ -811,12 +811,12 @@ class MoGeBackend:
     Requires `pip install git+https://github.com/microsoft/MoGe.git`.
     """
 
-    def __init__(self, model_id: str = "Ruicheng/moge-2-vitl-normal"):
+    def __init__(self, model_id: str = "Ruicheng/moge-2-vitl-normal", torch_preference="auto"):
         import torch
         from moge.model.v2 import MoGeModel
         self.torch = torch
         from . import devices as _devices
-        self.device, self.device_info = _devices.select_torch_device("auto")
+        self.device, self.device_info = _devices.select_torch_device("auto", torch_preference=torch_preference)
         self.model = MoGeModel.from_pretrained(model_id).to(self.device).eval()
 
     def geometry(self, frame: np.ndarray):

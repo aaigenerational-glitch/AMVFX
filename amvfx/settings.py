@@ -58,12 +58,13 @@ DEFAULT_SETTINGS = {
     "last_update_check": 0,
     "extensions_enabled": {},
     "last_job_dir": "",
-    # Recent media (v0.317.2): newest-first {path, kind, at}
+    # Recent media (v0.318.0): newest-first {path, kind, at}
     # clips/jobs for one-click reopen in Generate (max 12).
     "recent_media": [],
     "profile": "lite",
     "device": "auto",             # auto | gpu | cpu
     "onnx_provider": "auto",      # auto | cuda | directml | coreml | cpu
+    "torch_device": "auto",       # auto | cuda | cpu (Marigold/MoGe leg)
     "onnx_fp16": False,           # opt-in FP16 where the provider supports it
     "alpha_quality": False,       # legacy: force BiRefNet 1024 alpha
     "speed_profile": "balanced",  # ultra | speed | balanced | quality
@@ -196,6 +197,7 @@ _ENUMS = {
                       "veryslow"},
     "device": {"auto", "gpu", "cpu"},
     "onnx_provider": {"auto", "cuda", "directml", "coreml", "cpu"},
+    "torch_device": {"auto", "cuda", "cpu"},
     "collision_policy": {"overwrite", "version", "fail"},
     "relight_output_mode": {"sequence", "video"},
     "relight_image_format": {"png", "jpeg", "tiff"},

@@ -174,7 +174,7 @@ function setStatus(text, kind) {
   S.statusText = text; S.statusKind = kind || "";
   renderStatus();
   // Errors/warnings also toast: the status bar is easy to miss
-  // while looking at the preview (QoL audit v0.317.2).
+  // while looking at the preview (QoL audit v0.318.0).
   if (kind === "error" || kind === "warn") toast(text, kind);
 }
 function toast(text, kind) {
@@ -201,7 +201,7 @@ function warnList(warnings) {
   return (warnings || []).filter(Boolean);
 }
 
-/* Recent media (v0.317.2): newest-first clips/jobs in settings,
+/* Recent media (v0.318.0): newest-first clips/jobs in settings,
    one click to reopen from Generate. */
 function rememberRecent(path, kind) {
   if (!path) return;
@@ -644,7 +644,7 @@ async function loadStatus() {
   S.history = st.history || [];
   S.models = st.models || [];
   S.diskUsage = st.disk_usage || null;
-  S.gpu = st.gpu || null;
+  S.gpu = st.gpu || null; S.builds = st.builds || (st.gpu && st.gpu.builds) || []; S.devices = st.devices || null;
   S.extensions = st.extensions || [];
   S.extensionSync = st.extension_sync || [];
   const s = S.settings;
@@ -1078,7 +1078,11 @@ function generatePayload() {
     profile: S.profile, speed_profile: S.speed,
     output_mode: S.output.mode, image_format: S.output.format,
     video_container: S.output.container,
-    video_codec: S.output.codec, video_crf: S.output.crf };
+    video_codec: S.output.codec, video_crf: S.output.crf,
+    device: S.settings.device || "auto",
+    onnx_provider: S.settings.onnx_provider || "auto",
+    onnx_fp16: S.settings.onnx_fp16 === true,
+    torch_device: S.settings.torch_device || "auto" };
   if (S.selectedPasses) body.passes = Array.from(S.selectedPasses);
   if (Object.keys(S.modelChoices).length) {
     body.model_choices = { ...S.modelChoices };
@@ -1138,6 +1142,26 @@ function passModelHtml(passId) {
       selectable. The choice governs Generate and is recorded in
       the job manifest provenance.</p>`;
 }
+
+function torchSwitchHtml() {
+  const cur = S.settings.torch_device || "auto";
+  const eff = S.devices && S.devices.torch ? S.devices.torch : {};
+  return `<div class="field"><label>Torch device (Marigold)</label>
+    <div class="seg" data-seg="torch-device">
+      ${[["auto","Auto"],["cuda","CUDA"],["cpu","CPU"]].map(([v,l]) =>
+        `<button data-value="${v}" class="${cur===v?"active":""}">${l}</button>`).join("")}
+    </div>
+    <p class="small muted">Selected: ${esc(cur)} · actual: ${esc(eff.device || "?")}${eff.fallback_reason ? " — " + esc(eff.fallback_reason) : ""}. Applies to the next Generate; ONNX alpha/depth unchanged.</p>
+    <button class="btn btn-sm" data-action="restart-engine">Restart engine (use newly installed torch)</button></div>`;
+}
+function buildsHtml() {
+  const rows = S.builds || [];
+  if (!rows.length) return "";
+  return `<div class="panel-title">Installed builds</div>` + rows.map((b) =>
+    `<div class="row"><div class="row-main"><div class="row-name">${esc(b.name)} ${esc(b.version || "")}</div>
+     <div class="row-desc">${esc(b.build || "")}${b.detail ? " · " + esc(b.detail) : ""}</div></div>
+     <span class="badge ${b.installed ? "ok" : "warn"}">${b.installed ? "installed" : "missing"}</span></div>`).join("");
+}
 function viewGenerate() {
   const rows = S.passesCat.map((pass) => `
     <div class="row ${S.selectedPass === pass.id ? "selected" : ""}"
@@ -1193,8 +1217,9 @@ function viewGenerate() {
             (b) => b.action === "install-cuda-torch")
           ? `<button class="btn btn-sm"
                data-action="install-cuda-torch">
-               Install CUDA torch</button>` : ""}
+               Install CUDA runtime (torch + ONNX GPU)</button>` : ""}
       </div></div>
+    ${torchSwitchHtml()}
     <div class="field"><label>Speed</label>
       <select data-bind="speed">
         ${["ultra", "speed", "balanced", "quality"].map((v) =>
@@ -1898,7 +1923,7 @@ function starterChain() {
   render();
   refreshColorPreview();
 }
-/* Live colour preview (v0.317.2): slider/control drags render
+/* Live colour preview (v0.318.0): slider/control drags render
    a 384px fast preview coalesced latest-wins (one in flight,
    one pending — never a queue of stale frames), release renders
    960px. Identical stack+frame+width hits a small cache.
@@ -2081,7 +2106,7 @@ function colorBrowserHtml() {
         ${icon("plus", "icon-sm")}
       </div>`).join("")}</div>`;
 }
-/* ---- Interactive colour controls (v0.317.2) ----
+/* ---- Interactive colour controls (v0.318.0) ----
    Levels arrows, Curves points, LGG wheels, qualifier hue
    window, XY pads (vignette/CA/god-rays/shadow/balance) and the
    LUT folder browser. Every drag writes the same layer.params
@@ -3198,7 +3223,7 @@ async function loadSavedTimelines() {
 }
 
 /* Looks + starter presets previewed on the current frame,
-   automatically (v0.317.2): one render per frame key, cached
+   automatically (v0.318.0): one render per frame key, cached
    server-side; the button forces a refresh. */
 async function ensureLookPreviews(force) {
   if (!S.job && !(S.clip && S.clip.framePath)) return;
@@ -3725,7 +3750,7 @@ function viewSystem() {
               (b) => b.action === "install-cuda-torch")
             ? `<button class="btn btn-sm"
                  data-action="install-cuda-torch">
-                 Install CUDA torch</button>` : ""}
+                 Install CUDA runtime (torch + ONNX GPU)</button>` : ""}
           <button class="btn btn-sm" data-action="system-recheck">
             Re-run check</button></div>` : ""}` + rows.map((r) => `
         <div class="row">
@@ -3774,6 +3799,7 @@ function viewSystem() {
           ${["auto", "input", "model", "chroma"].map((v) =>
             `<option ${s.alpha_source === v ? "selected" : ""}>${v}</option>`).join("")}
         </select></div>
+      ${torchSwitchHtml()}${buildsHtml()}
       <label class="row" style="cursor:pointer">
         <input type="checkbox" class="toggle" data-setting-bool="auto_update"
           ${s.auto_update ? "checked" : ""}>
@@ -4947,15 +4973,27 @@ async function handleAction(action, el) {
     }
     case "install-cuda-torch": {
       await startJob("install-cuda-torch", {},
-        "Install CUDA torch", (result) => {
+        "Install CUDA runtime", async (result) => {
           setStatus(result.already
             ? `CUDA already ready: ${result.headline || ""}`
             : `CUDA torch installed, verified=${result.verified}: ` +
               `${result.detail || ""} ${result.note || ""}`,
             result.verified || result.already ? "" : "warn");
           S.system.check = null;
-          loadStatus().then(render);
+          if (bridge && bridge.restartEngine && !result.already) {
+            try { await bridge.restartEngine(); } catch (e) { /* status below names it */ }
+          }
+          await loadStatus(); render();
+          if (S.gpu) setStatus(`After engine restart: ${S.gpu.headline}`, S.gpu.blockers && S.gpu.blockers.length ? "warn" : "");
         });
+      break;
+    }
+    case "restart-engine": {
+      if (!bridge || !bridge.restartEngine) { setStatus("Restart AMVFX to restart the engine.", "warn"); break; }
+      try { setStatus("Restarting engine…"); await bridge.restartEngine();
+        S.system.check = null; await loadStatus(); render(); runPreflight();
+        setStatus(`Engine restarted. ${(S.gpu && S.gpu.headline) || ""}`);
+      } catch (err) { setStatus(err.message, "error"); }
       break;
     }
     case "install-profile": {
@@ -5229,6 +5267,14 @@ document.addEventListener("click", (e) => {
       S.output.mode = value;
       saveSettings({ output_mode: value });
       render(); runPreflight();
+    } else if (seg === "torch-device") {
+      S.settings.torch_device = value; render();
+      (async () => { try {
+        const r = await api("POST", "/api/settings", { torch_device: value });
+        if (r.settings) S.settings = r.settings;
+        S.system.check = null; await loadStatus(); render(); runPreflight();
+        setStatus(`Torch device: ${value} (applies to next Generate)`);
+      } catch (err) { setStatus(err.message, "error"); } })();
     } else if (seg === "export-mode") {
       S.exportState.mode = value; render();
     }

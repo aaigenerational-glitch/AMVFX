@@ -105,8 +105,8 @@ def test_preset_categories_api_and_cep_mirror():
 
 
 def test_version_0_267_0():
-    assert _read("VERSION").strip() == "0.317.2"
+    assert _read("VERSION").strip() == "0.318.0"
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert '__version__ = "0.317.2"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.317.2"' in _read(
+    assert '__version__ = "0.318.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.318.0"' in _read(
         "desktop", "package.json")

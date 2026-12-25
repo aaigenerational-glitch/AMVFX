@@ -1,4 +1,4 @@
-"""v0.317.2 Relight: Blender-style light types + roles, per-light
+"""v0.318.0 Relight: Blender-style light types + roles, per-light
 gobos, taller Input-Output chain, fast drag preview.
 
 Pins: sun directional/no-falloff, area softbox, spot cone,

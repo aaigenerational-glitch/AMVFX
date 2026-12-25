@@ -432,13 +432,13 @@ def test_panel_export_section_order_and_wip(addon):
 
 
 def test_version_coherence():
-    assert _read("VERSION").strip() == "0.317.2"
+    assert _read("VERSION").strip() == "0.318.0"
     from amvfx import __version__
-    assert __version__ == "0.317.2"
-    assert '"version": "0.317.2"' in _read(
+    assert __version__ == "0.318.0"
+    assert '"version": "0.318.0"' in _read(
         "desktop", "package.json")
-    assert 'version = "0.317.2"' in _read(
+    assert 'version = "0.318.0"' in _read(
         "Blender Export", "amvfx_blender_export",
         "blender_manifest.toml")
-    assert '"version": (0, 317, 2)' in _read(
+    assert '"version": (0, 318, 0)' in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

@@ -119,13 +119,13 @@ def test_ui_redo_summary_doc():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.317.2"
+    assert _read("VERSION").strip() == "0.318.0"
     from amvfx import __version__
-    assert __version__ == "0.317.2"
+    assert __version__ == "0.318.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.317.2" in _read(*rel.split("/")), rel
+        assert "0.318.0" in _read(*rel.split("/")), rel
     assert "## v0.295.0" in _read("CHANGELOG.md")

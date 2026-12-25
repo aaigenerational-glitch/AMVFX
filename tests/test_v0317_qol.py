@@ -1,4 +1,4 @@
-"""v0.317.2 QoL audit: shortcuts overlay, chain+timeline
+"""v0.318.0 QoL audit: shortcuts overlay, chain+timeline
 undo/redo, toasts, recent media, drag-drop everywhere (.cube),
 empty states with next actions."""
 import os
@@ -51,4 +51,4 @@ def test_qol_renderer_wiring():
     for marker in ("#toast-root", ".toast.error", "#drop-hint",
                    ".shortcuts-card"):
         assert marker in css, marker
-    assert read("VERSION").strip() == "0.317.2"
+    assert read("VERSION").strip() == "0.318.0"

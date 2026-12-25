@@ -3507,7 +3507,7 @@ def scopes(img, bins=64):
     column density), parade (per-channel), vectorscope (Cb/Cr
     density). Returns JSON-able nested lists."""
     a = _rgb(img)
-    # v0.317.2 live-preview latency: scopes ran on up to
+    # v0.318.0 live-preview latency: scopes ran on up to
     # 320x180 with np.add.at densities (~95ms at 480px, the
     # whole drag budget). Sample <=192x108 and count with
     # bincount; shapes/keys unchanged, percentages are

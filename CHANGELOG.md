@@ -1,5 +1,26 @@
 # AMVFX Changelog
 
+## v0.318.0 — CUDA runtime install persistence + Torch switch
+
+- **Root cause**: "Install CUDA torch" only replaced torch (cu128
+  hardcoded, `--upgrade` could no-op against a newer CPU wheel,
+  `installed: true` even when unverified); ONNX stayed a CPU build so
+  the warning correctly remained, and the running engine kept the old
+  torch imported after install.
+- **Install CUDA runtime**: driver-matched wheel family for any
+  NVIDIA card (cu118–cu128 by driver), `--force-reinstall` into the
+  exact engine interpreter, also installs GPU ONNX
+  (DirectML on Windows / onnxruntime-gpu elsewhere), verifies in a
+  fresh interpreter with a tiny CUDA tensor op, fails loudly if
+  unverified, then auto-restarts the engine so the new torch is used.
+- **Torch switch** (Generate + System > Settings): Auto/CUDA/CPU,
+  persisted, applies next Generate, selected-vs-actual named;
+  installed builds list (python/torch/onnxruntime/diffusers…);
+  Restart engine button; spawn env strips PYTHONPATH/PYTHONHOME.
+- Generic GPU: all nvidia-smi cards listed, arch PTX/minor
+  compatibility, CUDA_VISIBLE_DEVICES hiding named, CPU pin removes
+  the torch blocker. Tests test_v0318_cuda_torch_switch 7.
+
 ## v0.317.2 — QoL audit: shortcuts, undo/redo, toasts, recent, drop
 
 - **Shortcuts**: `?` overlay listing all keys; new Ctrl+O open

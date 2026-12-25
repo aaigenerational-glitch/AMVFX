@@ -35,12 +35,37 @@ _TINY_ONNX = base64.b64decode(
 
 _CACHE = {"at": 0.0, "facts": None}
 CUDA_WHEEL_INDEX = "https://download.pytorch.org/whl/cu128"
+# Minimum Windows driver per CUDA wheel family (generic NVIDIA, not
+# one card): pick the newest family the installed driver can run.
+_CUDA_FAMILIES = ((128, 570.86), (126, 560.76), (124, 551.61), (121, 531.14), (118, 522.06))
+def cuda_wheel_index(driver=""):
+    try: d=float(str(driver).strip())
+    except Exception: return CUDA_WHEEL_INDEX
+    for fam,minimum in _CUDA_FAMILIES:
+        if d>=minimum: return f"https://download.pytorch.org/whl/cu{fam}"
+    return "https://download.pytorch.org/whl/cu118"
+def _driver_ok(driver,cuda_build):
+    try: d=float(driver); fam=int(round(float(cuda_build)*10))
+    except Exception: return None
+    for f,minimum in _CUDA_FAMILIES:
+        if fam>=f: return d>=minimum
+    return True
+def arch_compatible(sm,arch_list):
+    if not sm or not arch_list: return None
+    if sm in arch_list: return True
+    m=re.fullmatch(r"sm_(\d)(\d)",sm)
+    if not m: return False
+    major,minor=int(m.group(1)),int(m.group(2))
+    for a in arch_list:
+        mm=re.fullmatch(r"(?:sm|compute)_(\d)(\d)",str(a))
+        if mm and int(mm.group(1))==major and int(mm.group(2))<=minor: return True
+    return False
 
 
 def nvidia_smi_probe(runner=None):
     """Hardware truth from nvidia-smi, or {present: False, ...}."""
     out = {"present": False, "name": "", "vram_gb": None,
-           "driver": "", "compute_cap": "", "error": ""}
+           "driver": "", "compute_cap": "", "error": "", "gpus": []}
     run = runner or (lambda cmd: subprocess.run(
         cmd, capture_output=True, text=True, timeout=10))
     try:
@@ -61,26 +86,23 @@ def nvidia_smi_probe(runner=None):
     if not line:
         out["error"] = "nvidia-smi reported no GPU"
         return out
-    parts = [p.strip() for p in line[0].split(",")]
-    if len(parts) < 4:
-        out["error"] = f"unparsable nvidia-smi output: {line[0]!r}"
-        return out
-    out["present"] = True
-    out["name"] = parts[0]
-    try:
-        out["vram_gb"] = round(float(parts[1]) / 1024, 1)
-    except ValueError:
-        pass
-    out["driver"] = parts[2]
-    out["compute_cap"] = parts[3]
-    return out
+    for row in line:
+        parts=[p.strip() for p in row.split(",")]
+        if len(parts)<4: continue
+        gpu={"name":parts[0],"driver":parts[2],"compute_cap":parts[3],"vram_gb":None}
+        try: gpu["vram_gb"]=round(float(parts[1])/1024,1)
+        except ValueError: pass
+        out["gpus"].append(gpu)
+    if not out["gpus"]:
+        out["error"]=f"unparsable nvidia-smi output: {line[0]!r}"; return out
+    out.update(present=True,**out["gpus"][0]); return out
 
 
 def torch_probe(torch_mod=None, verify=False):
     probe = {"installed": False, "version": "", "cuda_build": None,
              "cuda_available": False, "mps_available": False,
              "device_count": 0, "device_name": "", "vram_gb": None,
-             "capability": "", "arch_list": [], "verified": None,
+             "capability": "", "arch_list": [], "verified": None, "file": "",
              "error": ""}
     if torch_mod is None:
         try:
@@ -90,6 +112,7 @@ def torch_probe(torch_mod=None, verify=False):
             return probe
     torch = torch_mod
     probe["installed"] = True
+    probe["file"] = str(getattr(torch,"__file__","") or "")
     probe["version"] = str(getattr(torch, "__version__", "") or "")
     probe["cuda_build"] = getattr(
         getattr(torch, "version", None), "cuda", None)
@@ -133,7 +156,7 @@ def torch_probe(torch_mod=None, verify=False):
 
 
 def onnx_probe(ort_mod=None, verify=False):
-    probe = {"installed": False, "version": "", "providers": [],
+    probe = {"installed": False, "version": "", "file": "", "providers": [],
              "usable": {}, "error": ""}
     if ort_mod is None:
         try:
@@ -143,6 +166,7 @@ def onnx_probe(ort_mod=None, verify=False):
             return probe
     ort = ort_mod
     probe["installed"] = True
+    probe["file"] = str(getattr(ort,"__file__","") or "")
     probe["version"] = str(getattr(ort, "__version__", "") or "")
     try:
         probe["providers"] = list(ort.get_available_providers())
@@ -189,8 +213,7 @@ def probe_all(verify=False, use_cache=False):
                      if os.environ.get(k)},
              "python": sys.executable,
              "platform": sys.platform}
-    if not verify:
-        _CACHE.update(at=time.time(), facts=facts)
+    _CACHE.update(at=time.time(), facts=facts)
     return facts
 
 
@@ -202,7 +225,7 @@ def _sm(cap):
     return ""
 
 
-def diagnose(facts):
+def diagnose(facts, torch_preference="auto"):
     """Pure diagnosis: headline, blockers+fixes, 6GB defaults."""
     nv = facts.get("nvidia") or {}
     th = facts.get("torch") or {}
@@ -230,8 +253,11 @@ def diagnose(facts):
     onnx_dml = provider_ok("DmlExecutionProvider")
     onnx_coreml = provider_ok("CoreMLExecutionProvider")
 
+    wheel = cuda_wheel_index(nv.get("driver"))
     if nv.get("present"):
-        if not th.get("installed"):
+        if torch_preference == "cpu":
+            pass
+        elif not th.get("installed"):
             blockers.append({
                 "cause": f"{card} found by nvidia-smi (driver "
                          f"{nv.get('driver')}), but torch is not "
@@ -249,28 +275,27 @@ def diagnose(facts):
                          "None) -- that is why CUDA is invisible",
                 "fix": f"install the CUDA torch build into this "
                        f"venv: {python} -m pip install --upgrade "
-                       f"torch --index-url {CUDA_WHEEL_INDEX} "
+                       f"torch --force-reinstall --index-url {wheel} "
                        "(System Check offers this as one click: "
                        "Install CUDA torch)",
                 "action": "install-cuda-torch"})
         elif not th.get("cuda_available"):
             hidden = env.get("CUDA_VISIBLE_DEVICES")
-            if hidden is not None and str(hidden).strip() in (
-                    "", "-1"):
+            if hidden is not None and str(hidden).strip() in ("", "-1", "NoDevFiles") or (hidden is not None and str(hidden).strip().isdigit() and int(str(hidden).strip()) >= max(1,len(nv.get("gpus") or [1]))):
                 cause = (f"CUDA_VISIBLE_DEVICES={hidden!r} hides "
                          f"the {card} from torch")
                 fix = ("unset CUDA_VISIBLE_DEVICES (or set it "
                        "to 0) and relaunch AMVFX")
-            elif sm and th.get("arch_list") and \
-                    sm not in th["arch_list"]:
+            elif sm and th.get("arch_list") and arch_compatible(sm, th["arch_list"]) is False:
                 cause = (f"torch CUDA {th.get('cuda_build')} "
                          f"build has no {sm} kernels (arch list: "
                          f"{', '.join(th['arch_list'])}) for the "
                          f"{card}")
                 fix = (f"install a torch CUDA build with {sm} "
                        f"support: {python} -m pip install "
-                       f"--upgrade torch --index-url "
-                       f"{CUDA_WHEEL_INDEX}")
+                       f"--force-reinstall torch --index-url {wheel} "
+                       "(one click: Install CUDA runtime)")
+                blockers.append({"cause": cause, "fix": fix, "action": "install-cuda-torch"}); cause=None
             else:
                 cause = (f"{card} found by nvidia-smi (driver "
                          f"{nv.get('driver')}), torch is a CUDA "
@@ -281,8 +306,8 @@ def diagnose(facts):
                 fix = ("update the NVIDIA driver to the latest "
                        "for this card, relaunch, and re-check; "
                        "if it persists reinstall torch from "
-                       f"{CUDA_WHEEL_INDEX}")
-            blockers.append({"cause": cause, "fix": fix})
+                       f"{wheel} (one click: Install CUDA runtime)")
+            if cause: blockers.append({"cause": cause, "fix": fix, **({"action":"install-cuda-torch"} if "reinstall torch" in fix else {})})
         elif th.get("verified") is False:
             blockers.append({
                 "cause": f"torch sees the {card} but a tiny CUDA "
@@ -304,7 +329,7 @@ def diagnose(facts):
                     "fix": "reinstall onnxruntime-gpu matching "
                            "your CUDA, or use DirectML: "
                            f"{python} -m pip install "
-                           "onnxruntime-directml (Windows)"})
+                           "onnxruntime-directml (Windows)", "action": "install-cuda-torch"})
             elif not onnx_dml:
                 blockers.append({
                     "cause": f"onnxruntime {ox.get('version')} "
@@ -315,7 +340,8 @@ def diagnose(facts):
                     "fix": f"{python} -m pip install "
                            "onnxruntime-gpu (CUDA) or "
                            "onnxruntime-directml (Windows "
-                           "DirectML)"})
+                           "DirectML) (one click: Install CUDA runtime)",
+                    "action": "install-cuda-torch"})
     elif th.get("mps_available"):
         pass
     elif not th.get("cuda_available"):
@@ -329,7 +355,9 @@ def diagnose(facts):
                    "re-check; otherwise the lite profile is the "
                    "CPU route"})
 
-    if cuda_ready and onnx_cuda:
+    if torch_preference == "cpu" and (onnx_cuda or onnx_dml):
+        headline = f"{card} — ONNX GPU ready; torch pinned to CPU by Settings switch"
+    elif cuda_ready and (onnx_cuda or onnx_dml):
         headline = f"{card} — CUDA ready"
     elif cuda_ready:
         headline = (f"{card} — CUDA ready for Marigold; "
@@ -359,89 +387,90 @@ def diagnose(facts):
     return {"headline": headline, "card": card, "name": name,
             "vram_gb": vram, "compute_cap": cap, "sm": sm,
             "driver": nv.get("driver", ""),
-            "cuda_ready": cuda_ready, "onnx_cuda": onnx_cuda,
+            "cuda_ready": cuda_ready, "gpu_ready": bool(cuda_ready or th.get("mps_available") or onnx_dml or onnx_coreml), "torch_preference": torch_preference, "python": python, "wheel_index": wheel if nv.get("present") else CUDA_WHEEL_INDEX, "gpus": nv.get("gpus") or [], "onnx_cuda": onnx_cuda,
             "onnx_directml": onnx_dml, "onnx_coreml": onnx_coreml,
             "mps": bool(th.get("mps_available")),
             "blockers": blockers, "defaults": defaults,
             "facts": facts}
 
 
-def gpu_summary(verify=False, use_cache=True):
-    return diagnose(probe_all(verify=verify, use_cache=use_cache))
+def builds(facts=None):
+    facts=facts or probe_all(use_cache=True); th=facts.get("torch") or {}; ox=facts.get("onnx") or {}
+    rows=[{"name":"python","installed":True,"version":".".join(map(str,sys.version_info[:3])),"build":facts.get("python") or sys.executable,"detail":facts.get("platform","")},
+          {"name":"torch","installed":bool(th.get("installed")),"version":th.get("version",""),"build":(f"cuda {th.get('cuda_build')}" if th.get("cuda_build") else "cpu" if th.get("installed") else "not installed"),"detail":th.get("device_name") or th.get("file") or th.get("error","")},
+          {"name":"onnxruntime","installed":bool(ox.get("installed")),"version":ox.get("version",""),"build":", ".join(ox.get("providers") or []) or "not installed","detail":ox.get("file") or ox.get("error","")}]
+    try:
+        from importlib import metadata
+        for name in ("diffusers","transformers","accelerate","safetensors"):
+            try: v=metadata.version(name)
+            except Exception: v=""
+            rows.append({"name":name,"installed":bool(v),"version":v,"build":"installed" if v else "not installed","detail":""})
+    except Exception: pass
+    return rows
+
+def gpu_summary(verify=False, use_cache=True, torch_preference="auto"):
+    facts=probe_all(verify=verify, use_cache=use_cache)
+    diag=diagnose(facts, torch_preference=torch_preference); diag["builds"]=builds(facts); return diag
 
 
-def install_cuda_torch(progress=None, cancel_event=None):
-    """Replace a CPU-only torch with the CUDA build, then verify
-    in a FRESH interpreter (this process already imported the CPU
-    build; claiming success without re-probing would be a lie)."""
-    facts = probe_all()
-    diag = diagnose(facts)
-    if not facts["nvidia"].get("present"):
-        raise RuntimeError(
-            "no NVIDIA GPU found by nvidia-smi -- installing "
-            "CUDA torch would not help; " + diag["headline"])
-    if facts["torch"].get("cuda_build") and \
-            facts["torch"].get("cuda_available"):
-        return {"installed": False, "already": True,
-                "headline": diag["headline"]}
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade",
-           "torch", "--index-url", CUDA_WHEEL_INDEX]
-    if progress:
-        progress("Installing CUDA torch build (large download)…",
-                 0.1)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
-    import time
+def _pip_install(cmd, progress=None, cancel_event=None, label="CUDA runtime"):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     started = time.monotonic()
     while True:
         try:
-            _out, stderr = proc.communicate(timeout=0.5)
-            break
+            _out, stderr = proc.communicate(timeout=0.5); break
         except subprocess.TimeoutExpired:
             if cancel_event is not None and cancel_event.is_set():
                 proc.terminate()
-                try:
-                    proc.communicate(timeout=5)
+                try: proc.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
+                    proc.kill(); proc.communicate()
                 from .pipeline import CancelledError
-                raise CancelledError(
-                    "CUDA torch install cancelled - pip was "
-                    "stopped; run it again to resume")
-            if progress:
-                progress("Installing CUDA torch build… "
-                         f"{int(time.monotonic() - started)}s "
-                         "elapsed", 0.1)
+                raise CancelledError(f"{label} install cancelled - pip was stopped; run it again to resume")
+            if progress: progress(f"Installing {label}… {int(time.monotonic()-started)}s elapsed", 0.1)
     if proc.returncode != 0:
-        raise RuntimeError(
-            "CUDA torch install failed. Run manually: "
-            f"{' '.join(cmd)}\n{(stderr or '')[-800:]}")
-    if progress:
-        progress("Verifying CUDA in a fresh interpreter…", 0.9)
-    check = subprocess.run(
-        [sys.executable, "-c",
-         "import torch, json; print(json.dumps({"
-         "'cuda_build': torch.version.cuda,"
-         "'available': torch.cuda.is_available(),"
-         "'name': torch.cuda.get_device_name(0) "
-         "if torch.cuda.is_available() else ''}))"],
+        raise RuntimeError(f"{label} install failed. Run manually: {' '.join(cmd)}\n{(stderr or '')[-800:]}")
+
+def install_cuda_torch(progress=None, cancel_event=None):
+    """Install CUDA torch + GPU ONNX into THIS interpreter (the exact
+    one the engine runs), driver-matched wheel family, force-reinstall
+    so a newer CPU wheel cannot no-op, verify in a FRESH interpreter
+    with a tiny CUDA tensor op; fail loudly if not verified."""
+    facts = probe_all(); diag = diagnose(facts)
+    if not facts["nvidia"].get("present"):
+        raise RuntimeError("no NVIDIA GPU found by nvidia-smi -- installing CUDA torch would not help; " + diag["headline"])
+    wheel = cuda_wheel_index(facts["nvidia"].get("driver"))
+    torch_ok = bool(facts["torch"].get("cuda_build") and facts["torch"].get("cuda_available"))
+    providers = facts["onnx"].get("providers") or []
+    onnx_ok = any(p in providers for p in ("CUDAExecutionProvider", "DmlExecutionProvider"))
+    if torch_ok and onnx_ok:
+        return {"installed": False, "already": True, "verified": True, "headline": diag["headline"], "python": sys.executable}
+    if not torch_ok:
+        if progress: progress(f"Installing CUDA torch from {wheel} into {sys.executable} (large download)…", 0.1)
+        _pip_install([sys.executable, "-m", "pip", "install", "--force-reinstall", "torch", "--index-url", wheel], progress, cancel_event, "CUDA torch")
+    if not onnx_ok:
+        pkg = "onnxruntime-directml" if sys.platform.startswith("win") else "onnxruntime-gpu"
+        if progress: progress(f"Installing {pkg} so alpha/depth use the GPU too…", 0.6)
+        _pip_install([sys.executable, "-m", "pip", "install", "--force-reinstall", pkg], progress, cancel_event, pkg)
+    if progress: progress("Verifying CUDA in a fresh interpreter…", 0.9)
+    check = subprocess.run([sys.executable, "-c",
+        "import torch, json, sys\n"
+        "ok=False; name=''\n"
+        "try:\n x=torch.zeros(1,device='cuda')+1; torch.cuda.synchronize(); ok=float(x.item())==1.0; name=torch.cuda.get_device_name(0)\n"
+        "except Exception as e: name=str(e)\n"
+        "try:\n import onnxruntime as ort; prov=ort.get_available_providers()\n"
+        "except Exception: prov=[]\n"
+        "print(json.dumps({'cuda_build':torch.version.cuda,'available':torch.cuda.is_available(),'verified':ok,'name':name,'providers':prov,'python':sys.executable,'torch_file':torch.__file__}))"],
         capture_output=True, text=True, timeout=180)
-    verified = False
-    detail = (check.stdout or "").strip()
-    try:
-        import json
-        info = json.loads(detail.splitlines()[-1])
-        verified = bool(info.get("available"))
-        detail = (f"{info.get('name')} CUDA build "
-                  f"{info.get('cuda_build')} available="
-                  f"{info.get('available')}")
-    except Exception:
-        detail = detail or (check.stderr or "")[-400:]
+    import json
+    try: info = json.loads((check.stdout or "").strip().splitlines()[-1])
+    except Exception: info = {}
     _CACHE.update(at=0.0, facts=None)
-    if progress:
-        progress(f"CUDA torch verified: {detail}", 1.0)
-    return {"installed": True, "verified": verified,
-            "detail": detail,
-            "note": "relaunch AMVFX so the engine imports the "
-                    "new torch build"}
+    verified = bool(info.get("available") and info.get("verified"))
+    detail = (f"{info.get('name')} CUDA build {info.get('cuda_build')} available={info.get('available')} "
+              f"providers={info.get('providers')} python={info.get('python') or sys.executable}")
+    if not verified:
+        raise RuntimeError("CUDA runtime installed into " + sys.executable + " but fresh-interpreter verification failed: " + detail + " " + (check.stderr or "")[-400:] + " Check driver vs wheel family " + wheel + " and CUDA_VISIBLE_DEVICES, then re-run Install CUDA runtime.")
+    if progress: progress(f"CUDA runtime verified: {detail}", 1.0)
+    return {"installed": True, "verified": True, "detail": detail, "python": sys.executable, "wheel_index": wheel,
+            "note": "restart the engine (button in System) so AMVFX imports the new CUDA torch"}

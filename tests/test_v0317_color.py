@@ -1,4 +1,4 @@
-"""v0.317.2 Color interactive controls: Levels arrows, Curves
+"""v0.318.0 Color interactive controls: Levels arrows, Curves
 RGB/R/G/B points, LUT folder auto-sync + applied previews,
 wheels/qualifier/vignette-pad audit of the 62 tools, fast live
 preview (384px coalesced + cache, scopes latency fix)."""
@@ -136,4 +136,4 @@ def test_registry_audit_62_proper_controls():
 
 
 def test_version_pin():
-    assert read("VERSION").strip() == "0.317.2"
+    assert read("VERSION").strip() == "0.318.0"

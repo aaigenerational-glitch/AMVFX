@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("amvfx", {
     ipcRenderer.invoke("reschedule-auto-update"),
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),
   relaunch: () => ipcRenderer.invoke("relaunch"),
+  restartEngine: () => ipcRenderer.invoke("restart-engine"),
   // Electron >=32 removed File.path; dropped-file paths come from here.
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch (e) { return ""; }

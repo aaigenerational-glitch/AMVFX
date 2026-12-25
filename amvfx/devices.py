@@ -47,6 +47,7 @@ CPU_PROVIDER = "CPUExecutionProvider"
 
 DEVICES = ("auto", "cpu", "gpu")
 PROVIDER_PREFERENCES = ("auto", "cuda", "directml", "coreml", "cpu")
+TORCH_PREFERENCES = ("auto", "cuda", "cpu")
 
 _PROVIDER_FOR_PREFERENCE = {
     label: provider for provider, label in ONNX_GPU_PROVIDERS}
@@ -86,6 +87,13 @@ def validate_provider_preference(preference):
             f"{PROVIDER_PREFERENCES}, got {preference!r}")
     return pref
 
+
+def validate_torch_preference(preference):
+    if preference is None: return "auto"
+    if not isinstance(preference,str): raise ValueError(f"torch_device must be one of {TORCH_PREFERENCES}, got {preference!r}")
+    pref=preference.strip().lower()
+    if pref not in TORCH_PREFERENCES: raise ValueError(f"torch_device must be one of {TORCH_PREFERENCES}, got {preference!r}")
+    return pref
 
 def validate_fp16(fp16):
     """Strict FP16 flag: a truthy string must never switch precision."""
@@ -231,9 +239,10 @@ def select_onnx_providers(device="auto", available=None,
 
 
 def select_torch_device(device="auto", cuda_available=None,
-                        mps_available=None):
+                        mps_available=None, torch_preference="auto"):
     """Return (torch_device, info) for Marigold/MoGe-style backends."""
     device = validate_device(device)
+    pref = validate_torch_preference(torch_preference)
     if cuda_available is None or mps_available is None:
         try:
             import torch
@@ -246,11 +255,15 @@ def select_torch_device(device="auto", cuda_available=None,
         except Exception:
             cuda_available = bool(cuda_available)
             mps_available = bool(mps_available)
-    info = {"requested": device, "cuda_available": bool(cuda_available),
+    info = {"requested": device, "preference": pref, "cuda_available": bool(cuda_available),
             "mps_available": bool(mps_available),
             "fallback_reason": None}
     if device == "cpu":
         info.update(device="cpu", is_gpu=False)
+        if pref == "cuda": info["fallback_reason"]="Torch switch CUDA overridden by device=cpu -- Marigold runs on CPU"
+        return "cpu", info
+    if pref == "cpu":
+        info.update(device="cpu", is_gpu=False, fallback_reason="Torch switch pinned to CPU -- Marigold runs on CPU (ONNX leg unchanged)")
         return "cpu", info
     if cuda_available:
         info.update(device="cuda", is_gpu=True)
@@ -259,9 +272,9 @@ def select_torch_device(device="auto", cuda_available=None,
         info.update(device="mps", is_gpu=True)
         return "mps", info
     info.update(device="cpu", is_gpu=False)
-    if device == "gpu":
+    if device == "gpu" or pref == "cuda":
         info["fallback_reason"] = (
-            "GPU requested but torch reports no CUDA or MPS device — "
+            "CUDA requested but torch reports no CUDA or MPS device — "
             "running on CPU (slow). Check the torch build/driver.")
     else:
         info["fallback_reason"] = (
@@ -270,13 +283,13 @@ def select_torch_device(device="auto", cuda_available=None,
 
 
 def device_report(device="auto", provider_preference="auto",
-                  fp16=False):
+                  fp16=False, torch_preference="auto"):
     """JSON-safe snapshot for /api/status and job manifests."""
     device = validate_device(device)
     pref = validate_provider_preference(provider_preference)
     fp16 = validate_fp16(fp16)
     _providers, onnx = select_onnx_providers(
         device, provider_preference=pref, fp16=fp16)
-    _torch_dev, torch_info = select_torch_device(device)
-    return {"requested": device, "provider_preference": pref,
+    _torch_dev, torch_info = select_torch_device(device, torch_preference=torch_preference)
+    return {"requested": device, "provider_preference": pref, "torch_preference": validate_torch_preference(torch_preference),
             "onnx_fp16": fp16, "onnx": onnx, "torch": torch_info}
