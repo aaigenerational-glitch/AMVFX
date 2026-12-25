@@ -10,6 +10,9 @@ Endpoints:
                               pass catalogue (``passes``)
   POST /api/clip-frame        {path, frame?, max_width?} -> extracted
                               still frame for any clip/image (G1)
+  POST /api/playback/proxy    {path|job_dir, max_width?} -> cached
+                              playback proxy info or needs_build
+                              (build = job kind "playback-proxy")
   GET  /api/job-info          ?job_dir= -> one-call job summary (G2)
   POST /api/timeline/frame    {timeline, frame, preview_width?} ->
                               composite frame at the playhead (G4)
@@ -35,6 +38,7 @@ Endpoints:
   POST /api/timelines/delete  {id}
   POST /api/timeline/build    {job_dir, settings?|preset?} -> timeline
   POST /api/timeline/validate {timeline} -> {ok, errors, warnings}
+  POST /api/timeline/media/probe {paths} -> media-bin entries
   POST /api/timeline/render   {timeline, job_dir?, out_dir?}
   POST /api/timeline/export-pieces {timeline, groups?, output_mode?}
                               -> async job {job_id, kind}
@@ -185,7 +189,8 @@ _FFMPEG_INSTALL_LOCK = threading.Lock()
 CANCELLABLE_KINDS = frozenset({
     "generate", "relight", "preset-previews", "color-render",
     "timeline-render", "export-pieces", "install-model",
-    "install-profile"})
+    "install-profile", "playback-proxy", "verify-model",
+    "install-cuda-torch"})
 _NON_CANCELLABLE_REASON = {
     "update-apply": "an update that has started applying must "
                     "finish, so the app is never left half-updated",
@@ -221,6 +226,14 @@ _CANCELLED_STAGE = {
     "install-profile": "Cancelled — profile install stopped at a "
                        "checkpoint; models already installed stay, "
                        "partial downloads can be repaired",
+    "playback-proxy": "Cancelled — playback proxy build stopped; "
+                      "the partial encode was deleted and preview "
+                      "keeps frame-stepping stills",
+    "verify-model": "Cancelled — model verify stopped; the "
+                    "model files are untouched",
+    "install-cuda-torch": "Cancelled — CUDA torch install "
+                          "stopped; pip was terminated, run "
+                          "Install CUDA torch again to resume",
 }
 _STAGE_PERCENT = [("alpha", 15), ("depth", 35), ("normal", 55),
                   ("base", 70), ("rough", 78), ("specular", 84),
@@ -269,11 +282,14 @@ def _refuse_same_file(out, inputs, what):
 JOB_KINDS = {"generate", "preset-previews", "relight", "update-apply",
              "install-model", "prune-model-incomplete", "remove-model",
              "install-profile", "workspace-cleanup", "ffmpeg-install",
-             "timeline-render", "export-pieces", "color-render"}
+             "timeline-render", "export-pieces", "color-render",
+             "playback-proxy", "verify-model",
+             "install-cuda-torch"}
 _MODEL_KINDS = {"install-model", "prune-model-incomplete",
-                "remove-model", "install-profile"}
+                "remove-model", "install-profile", "verify-model"}
 _DIR_KINDS = {"generate", "preset-previews", "relight",
-              "timeline-render", "export-pieces", "color-render"}
+              "timeline-render", "export-pieces", "color-render",
+             "playback-proxy"}
 
 
 def _job_target(kind, body):
@@ -572,9 +588,12 @@ def start_job(kind, body):
                 job["stage"] = _CANCELLED_STAGE.get(
                     kind, "Cancelled — stopped at a checkpoint")
             else:
+                from .errors import report_error
+                info = report_error(exc, kind)
                 job["status"] = "error"
-                job["error"] = str(exc)
-                job["stage"] = f"Error: {exc}"
+                job["error"] = info["message"]
+                job["error_detail"] = info
+                job["stage"] = f"Error: {info['cause']}"
 
     threading.Thread(target=run, daemon=True).start()
     return job_id
@@ -896,6 +915,8 @@ def _persist_generate_settings(profile, requested_mode, om, nums,
     # user returns to profile defaults.
     if isinstance((body or {}).get("passes"), list):
         patch["passes"] = list(body["passes"])
+    if isinstance((body or {}).get("model_choices"), dict):
+        patch["model_choices"] = dict(body["model_choices"])
     return user_settings.update_settings(patch)
 
 
@@ -999,6 +1020,17 @@ def _run_job(kind, body, progress, cancel_event=None):
         # validation + preflight accept the job (v0.229.0): a refused
         # job used to rewrite the standing defaults on its way out.
         progress("Preflight: checking input, output, device, deps…", 0.01)
+        # Per-pass model choice governs this job (v0.315.1):
+        # validated before preflight/downloads, profile coerced
+        # with a named note, chosen models installed below.
+        _choice = models_library.validate_model_choices(
+            body.get("model_choices"), profile=profile,
+            passes=body.get("passes"))
+        if _choice["profile"] != profile:
+            progress(f"Profile switched {profile} -> "
+                     f"{_choice['profile']}: a chosen pass model "
+                     "needs the GPU profile", 0.012)
+            profile = _choice["profile"]
         profile, _note = _cohere_profile(profile, body.get("passes"))
         if _note:
             progress(_note, 0.012)
@@ -1007,6 +1039,14 @@ def _run_job(kind, body, progress, cancel_event=None):
             body.get("device", "auto"))
         onnx_provider = _onnx_provider(body)
         onnx_fp16 = _onnx_fp16(body)
+        if "onnx_fp16" not in body:
+            _gpu = _gpu_summary_safe()
+            if (_gpu.get("defaults") or {}).get("onnx_fp16"):
+                onnx_fp16 = True
+                progress(
+                    f"{_gpu.get('headline')}: "
+                    f"{_gpu['defaults']['note']} -- ONNX FP16 "
+                    "defaulted on for this VRAM class", 0.013)
         chosen = validate_request(
             profile, body.get("passes"), device=device,
             onnx_provider=onnx_provider, onnx_fp16=onnx_fp16)
@@ -1051,6 +1091,8 @@ def _run_job(kind, body, progress, cancel_event=None):
         # (it used to be read only after preflight, which therefore
         # estimated a forced-1024 alpha at the profile's 512).
         alpha_quality = _alpha_quality(body, profile)
+        if _choice["alpha_quality"] is not None:
+            alpha_quality = _choice["alpha_quality"]
         # Opt-in settings suffix BEFORE the collision policy, so
         # fail/version/resume/preflight all see the suffixed
         # folder that will actually be written (version then picks
@@ -1131,7 +1173,8 @@ def _run_job(kind, body, progress, cancel_event=None):
                 src, profile=profile, passes=chosen,
                 alpha_quality=eff_speed["alpha_quality"],
                 marigold_steps=eff_speed["marigold_steps"],
-                normal_format="opengl", normal_backend="auto",
+                normal_format="opengl",
+                normal_backend=_choice["normal_backend"],
                 alpha_backend="birefnet", alpha_source=alpha_source,
                 alpha_source_effective=alpha_effective,
                 key_color="green",
@@ -1154,7 +1197,8 @@ def _run_job(kind, body, progress, cancel_event=None):
                 settings_suffix=settings_suffix,
                 onnx_provider=onnx_provider,
                 onnx_fp16=onnx_fp16,
-                output_options=body.get("output_options"))
+                output_options=body.get("output_options"),
+                model_choices=_choice["choices"] or None)
             cached, reason = check_resume(out, fingerprint)
             resumed = cached is not None
             if resumed:
@@ -1172,7 +1216,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             models_library.ensure_profile_ready(
                 profile, progress=progress,
                 cancel_event=cancel_event, passes=model_passes,
-                alpha_quality=eff_speed["alpha_quality"])
+                alpha_quality=eff_speed["alpha_quality"],
+                model_ids=_choice["model_ids"])
         _check_cancel(cancel_event, "generate start")
         manifest = run(src, out, profile=profile,
                        passes=body.get("passes"),
@@ -1206,6 +1251,7 @@ def _run_job(kind, body, progress, cancel_event=None):
                        onnx_provider=onnx_provider,
                        onnx_fp16=onnx_fp16,
                        output_options=body.get("output_options"),
+                       model_choices=_choice["choices"] or None,
                        progress=progress)
         out = manifest.get("output_dir") or out
         settings = user_settings.load_settings()
@@ -1401,6 +1447,7 @@ def _run_job(kind, body, progress, cancel_event=None):
             start_frame=_start,
             end_frame=(_end + 1 if _end is not None else None),
             cancel_event=cancel_event,
+            exclude_pieces=body.get("exclude_pieces") or None,
             progress=lambda done, total: progress(
                 f"Exporting pieces {done}/{total}…",
                 done / total if total else None))
@@ -1452,6 +1499,12 @@ def _run_job(kind, body, progress, cancel_event=None):
                 "extensions_updated": update_extensions,
                 "extension_sync": result.get("extension_sync", []),
                 "model_changes": info.get("model_changes", [])}
+    if kind == "playback-proxy":
+        from . import playback
+        return playback.build_proxy(
+            path=body.get("path"), job_dir=body.get("job_dir"),
+            max_width=body.get("max_width", 1280),
+            progress=progress, cancel_event=cancel_event)
     if kind == "ffmpeg-install":
         return _install_ffmpeg(progress)
     if kind == "install-model":
@@ -1467,6 +1520,15 @@ def _run_job(kind, body, progress, cancel_event=None):
         from . import models_library
         return models_library.remove_model(body["model"],
                                            progress=progress)
+    if kind == "install-cuda-torch":
+        from . import gpu_probe
+        return gpu_probe.install_cuda_torch(
+            progress=progress, cancel_event=cancel_event)
+    if kind == "verify-model":
+        from . import models_library
+        return models_library.verify_model(
+            body["model"], online=bool(body.get("online")),
+            progress=progress, cancel_event=cancel_event)
     if kind == "install-profile":
         from . import models_library
         return models_library.ensure_profile_ready(
@@ -1560,6 +1622,16 @@ def pass_catalogue():
             for pid in ALL_PASSES if pid in by_id]
 
 
+def _gpu_summary_safe():
+    try:
+        from . import gpu_probe
+        diag = gpu_probe.gpu_summary(verify=False, use_cache=True)
+        return {k: v for k, v in diag.items() if k != "facts"}
+    except Exception as exc:
+        return {"headline": f"GPU probe failed: {exc}",
+                "blockers": [], "cuda_ready": False}
+
+
 def status_payload():
     from . import __version__, devices, models_library, relight
     from . import output_module
@@ -1594,8 +1666,13 @@ def status_payload():
         "extension_sync": extension_sync,
         "extension_sync_error": extension_sync_error,
         "models": models_library.library(),
+        "pass_models": models_library.pass_model_options(
+            profile=settings.get("profile") or "lite",
+            choices=settings.get("model_choices") or {}),
         "model_profiles": models_library.profile_readiness(),
         "gpu_deps_missing": models_library.gpu_deps_missing(),
+        "disk_usage": models_library.disk_usage(),
+        "gpu": _gpu_summary_safe(),
         "devices": devices.device_report(
             settings.get("device") or "auto",
             provider_preference=settings.get("onnx_provider")
@@ -1854,8 +1931,12 @@ def relight_frame_preview(body):
     # preview_width 0 = full source width (bundle 24 proxy
     # quality "full"); absent keeps the old 720 default.
     raw_width = body.get("preview_width")
+    fast_preview = body.get("fast_preview") is True
     try:
-        max_width = 720 if raw_width is None else int(raw_width)
+        # Drag preview (v0.316.1): downscaled + diffuse-only so
+        # light handles track under ~100ms; full on release.
+        max_width = (384 if fast_preview else 720) \
+            if raw_width is None else int(raw_width)
     except (TypeError, ValueError):
         max_width = 720
     if max_width:
@@ -1882,8 +1963,9 @@ def relight_frame_preview(body):
             warnings.append(
                 f"solo light {solo!r} is not in the rig; "
                 "showing the full rig")
-    img, comp = relight.relight_frame(source, passes, settings,
-                                      return_components=True)
+    img, comp = relight.relight_frame(
+        source, passes, settings, return_components=True,
+        fast_preview=fast_preview)
     out = os.path.join(job_dir, "relit_preview.png")
     # save_png is already atomic via a UNIQUE temp file. The old
     # PID-only temp name was shared by every preview thread on the
@@ -1899,6 +1981,7 @@ def relight_frame_preview(body):
             "preview_width": int(source.shape[1]),
             "preview_scale": scale,
             "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            "preview_mode": "fast-drag" if fast_preview else "full",
             "settings_warnings": list(settings.adjustments)}
 
 
@@ -2693,6 +2776,15 @@ def stage_preview(body):
         light_position = [body.get("light_x", 0.55),
                           body.get("light_y", 1.35),
                           body.get("light_z", 0.65)]
+    shadow_kw = {
+        "shadow_length": body.get("shadow_length", 1.0),
+        "shadow_direction": body.get("shadow_direction", 0.0),
+        "shadow_contact": body.get("shadow_contact", 1.0),
+        "shadow_floor": body.get("shadow_floor", 0.0),
+        "shadow_color": body.get("shadow_color") or None,
+        "rig_light": body.get("rig_light")
+        if isinstance(body.get("rig_light"), dict) else None,
+    }
     characters_info = None
     if extras:
         # Multi-character staging: primary + extras placed on
@@ -2750,7 +2842,7 @@ def stage_preview(body):
             shadow_softness=body.get("shadow_softness", 6),
             rim_strength=body.get("rim_strength", 0.8),
             options=body.get("stage_options"),
-            light_position=light_position)
+            light_position=light_position, **shadow_kw)
         result["adjustments"] = extra_adjustments + list(
             result.get("adjustments") or [])
         characters_info = [
@@ -2765,7 +2857,7 @@ def stage_preview(body):
             shadow_softness=body.get("shadow_softness", 6),
             rim_strength=body.get("rim_strength", 0.8),
             options=body.get("stage_options"),
-            light_position=light_position)
+            light_position=light_position, **shadow_kw)
     image = result["image"]
     # Out-of-range stage numbers clamp in the engine; say so in
     # the status line (renderer shows warnings) instead of
@@ -3132,8 +3224,11 @@ def _handle(method, path, body=None):
     if method == "GET" and path == "/api/models":
         from . import models_library
         return 200, {"models": models_library.library(),
+                     "pass_models":
+                         models_library.pass_model_options(),
                      "model_profiles":
                          models_library.profile_readiness(),
+                     "disk_usage": models_library.disk_usage(),
                      "gpu_deps_missing":
                          models_library.gpu_deps_missing()}
     if method == "GET" and path == "/api/models/discover":
@@ -3428,12 +3523,52 @@ def _handle(method, path, body=None):
                                body.get("pass", "source"))
     if method == "POST" and path == "/api/clip-frame":
         return 200, clip_frame(body)
+    if method == "POST" and path == "/api/playback/proxy":
+        from . import playback
+        return 200, playback.proxy_status(
+            path=body.get("path"), job_dir=body.get("job_dir"),
+            max_width=body.get("max_width", 1280))
     if method == "GET" and path == "/api/job-info":
         return 200, job_info(body.get("job_dir", ""))
     if method == "GET" and path == "/api/looks":
         return 200, {"looks": _all_look_dicts()}
     if method == "POST" and path == "/api/looks/previews":
         return 200, looks_previews(body)
+    if path == "/api/luts" and method in ("GET", "POST"):
+        # LUT folder auto-sync (v0.317.2): list is header-cheap
+        # for polling; previews render each .cube on the current
+        # frame; get returns the full table for layer.lut;
+        # import copies a Find-LUT pick into ~/.amvfx/luts.
+        from . import io_utils, lut_library
+        action = body.get("action") or "list"
+        if action == "list":
+            return 200, lut_library.list_luts()
+        if action == "import":
+            return 200, lut_library.import_lut(body.get("path"))
+        if action == "get":
+            return 200, {"lut": lut_library.load_lut(
+                body.get("file"))}
+        if action == "previews":
+            image_path = body.get("job_dir") or body.get("image")
+            if not image_path:
+                return 200, {**lut_library.list_luts(),
+                             "thumbs": {}, "errors": {},
+                             "note": "open a clip/job for "
+                                     "applied-frame previews"}
+            if _is_job_dir(image_path):
+                image, _c, _n = _job_pass_frame(
+                    image_path, "source", _frame_index(body))
+                if image is None:
+                    raise RuntimeError(
+                        f"no source frames in job {image_path}")
+            else:
+                image = io_utils.load_image(image_path,
+                                            max_width=384)
+            result = lut_library.preview_thumbs(
+                image, _preview_dir())
+            return 200, {**lut_library.list_luts(), **result}
+        return 400, {"error": "luts action must be list, import, "
+                              "get or previews"}
     if method == "POST" and path == "/api/looks/apply":
         from . import io_utils, looks
         look = user_settings.find_look(body["look"])
@@ -3729,6 +3864,53 @@ def _handle(method, path, body=None):
             job_dir, relight_settings=settings,
             name=body.get("name") or None)
         return 200, {"timeline": tl}
+    if method == "POST" and path == "/api/timeline/media/probe":
+        # Media bin import (v0.316.0): probe dropped/picked
+        # files into bin entries (kind/size/frames/waveform);
+        # unreadable files are named per-file, never silently
+        # dropped from the import.
+        from . import timeline as timeline_mod
+        paths = body.get("paths")
+        if paths is None and body.get("path"):
+            paths = [body["path"]]
+        if not isinstance(paths, list) or not paths:
+            return 400, {"error": "paths must be a non-empty "
+                                  "list of media files"}
+        entries, errors = [], []
+        for item in paths[:64]:
+            try:
+                entry = timeline_mod.probe_media(item)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if entry["kind"] == "video" and not entry.get("thumb"):
+                # Filmstrip thumb: first frame, cached in the
+                # preview dir keyed by path+mtime.
+                try:
+                    import cv2
+                    from . import io_utils as _io
+                    stamp = int(os.path.getmtime(entry["path"]))
+                    digest = hashlib.sha256(
+                        f"{entry['path']}:{stamp}".encode()
+                    ).hexdigest()[:16]
+                    thumb = os.path.join(
+                        _preview_dir(),
+                        f"media_thumb_{digest}.png")
+                    if not os.path.isfile(thumb):
+                        cap = cv2.VideoCapture(entry["path"])
+                        ok, frame = cap.read()
+                        cap.release()
+                        if ok and frame is not None:
+                            _io.save_png(
+                                thumb,
+                                frame[..., ::-1].astype(
+                                    "float32") / 255.0)
+                    if os.path.isfile(thumb):
+                        entry["thumb"] = thumb
+                except Exception:
+                    pass  # thumb is decoration; entry stands
+            entries.append(entry)
+        return 200, {"media": entries, "errors": errors}
     if method == "POST" and path == "/api/timeline/validate":
         from . import timeline as timeline_mod
         tl = body.get("timeline", body)
@@ -3744,6 +3926,72 @@ def _handle(method, path, body=None):
         job_id = start_job("timeline-render", body)
         return 202, {"job_id": job_id, "kind": "timeline-render",
                      "cancellable": True}
+    if method == "POST" and path == "/api/timeline/piece-previews":
+        from . import export_pieces as pieces_mod
+        if not isinstance(body.get("timeline"), dict):
+            return 400, {"error": "timeline must be a timeline "
+                                  "object"}
+        return 200, pieces_mod.piece_previews(
+            body["timeline"], _preview_dir(),
+            job_dir=body.get("job_dir") or None,
+            frame=_frame_index(body),
+            force=bool(body.get("force")))
+    if method == "POST" and path == "/api/effects/preset-previews":
+        # Starter-look stacks rendered on the current frame
+        # (v0.317.2), same frame truth as looks previews.
+        from . import effects, io_utils
+        import numpy as np
+        image_path = body.get("job_dir") or body.get("image")
+        if not image_path:
+            return 400, {"error": "preset previews need job_dir "
+                                  "or image"}
+        passes = {}
+        if _is_job_dir(image_path):
+            image, clamped, _n = _job_pass_frame(
+                image_path, "source", _frame_index(body))
+            if image is None:
+                raise RuntimeError(
+                    f"no source frames in job {image_path}")
+            for name in ("alpha", "depth", "specular", "ao"):
+                arr, _, _ = _job_pass_frame(image_path, name,
+                                            clamped)
+                if arr is not None:
+                    passes[name] = arr[:, :, 0] \
+                        if arr.ndim == 3 else arr
+        else:
+            image = io_utils.load_image(image_path, max_width=480)
+            clamped = 0
+        if image.shape[1] > 384:
+            import cv2
+            image = cv2.resize(
+                image, io_utils.scaled_dimensions(
+                    image.shape[1], image.shape[0], 384),
+                interpolation=cv2.INTER_AREA)
+            passes = {k: cv2.resize(
+                v, (image.shape[1], image.shape[0]),
+                interpolation=cv2.INTER_AREA)
+                for k, v in passes.items()}
+        import hashlib as _hl
+        frame_key = _hl.sha1(np.ascontiguousarray(
+            (np.clip(image, 0, 1) * 255).astype(np.uint8))
+            .tobytes()).hexdigest()[:12]
+        previews = []
+        presets = effects.load_stack_presets(
+            user_settings.user_dir())
+        for name, stack in presets.items():
+            key = _hl.sha1(
+                f"{name}\0{frame_key}\0{json.dumps(stack, sort_keys=True, default=str)}"
+                .encode()).hexdigest()[:16]
+            out = os.path.join(_preview_dir(),
+                               f"preset_{key}.png")
+            if not os.path.isfile(out):
+                graded, _notes = effects.apply_stack(
+                    image, effects.validate_stack(stack),
+                    passes=passes, frame_index=clamped)
+                io_utils.save_png(out, graded)
+            previews.append({"name": name, "path": out})
+        return 200, {"previews": previews,
+                     "preview_count": len(previews)}
     if method == "POST" and path == "/api/timeline/export-pieces":
         if not isinstance(body.get("timeline"), dict):
             return 400, {"error": "timeline must be a timeline "

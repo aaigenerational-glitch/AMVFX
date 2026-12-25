@@ -145,7 +145,7 @@ def test_read_hand_made_ae_lights():
     assert spot["cone_softness"] == pytest.approx(0.5)
     assert spot["radius"] == pytest.approx(2.0)
     sun = settings["lights"][1]
-    assert sun["kind"] == "point" and sun["enabled"] is False
+    assert sun["kind"] == "sun" and sun["enabled"] is False  # AE parallel -> sun (v0.316.1)
     assert sun["intensity"] == 0.0         # nonlight clamped
     assert sun["elevation"] == pytest.approx(90)
     assert settings["ambient_intensity"] == pytest.approx(0.3)
@@ -349,15 +349,15 @@ def test_rig_cep_client_wiring_static():
 
 
 def test_version_0_239_0_everywhere():
-    assert _read(os.path.join(ROOT, "VERSION")).strip() == "0.313.1"
+    assert _read(os.path.join(ROOT, "VERSION")).strip() == "0.317.2"
     from amvfx import __version__
-    assert __version__ == "0.313.1"
+    assert __version__ == "0.317.2"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.313.1" in _read(os.path.join(ROOT, rel)), rel
-    assert "(0, 313, 1)" in _read(os.path.join(
+        assert "0.317.2" in _read(os.path.join(ROOT, rel)), rel
+    assert "(0, 317, 2)" in _read(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/__init__.py"))
     assert "## v0.238.0" in _read(os.path.join(ROOT, "CHANGELOG.md"))

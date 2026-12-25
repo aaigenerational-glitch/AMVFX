@@ -808,12 +808,22 @@ _EFFECTS = [
             "shadow_blur_extra": _p(6.0, 0.0, 0.0, 64.0, 0.5,
                                     "Shadow"),
             "shadow_color_mix": _p(0.4, 0.0, 0.0, 1.0, group="Shadow"),
+            "shadow_length": _p(1.4, 1.0, 0.05, 4.0, 0.05,
+                                group="Shadow"),
+            "shadow_direction": _p(20.0, 0.0, -360.0, 360.0, 1.0,
+                                   group="Shadow"),
+            "shadow_contact": _p(1.4, 1.0, 0.0, 2.0, 0.05,
+                                 group="Ground"),
+            "shadow_floor": _p(0.05, 0.0, -0.5, 1.0, 0.01,
+                               group="Ground"),
             "contact_radius": _p(8.0, 0.0, 0.0, 64.0, 0.5, "Ground"),
             "ambient_occlusion": _p(0.4, 0.0, 0.0, 1.0, group="Ground"),
             "ground_darkening": _p(0.3, 0.0, 0.0, 1.0, group="Ground"),
         }, needs=("alpha",), neutral_identity=False,
         aliases=("stage.shadow_offset_x", "stage.shadow_offset_y",
                  "stage.shadow_blur_extra", "stage.shadow_color_mix",
+                 "stage.shadow_length", "stage.shadow_direction",
+                 "stage.shadow_contact", "stage.shadow_floor",
                  "stage.contact_radius", "stage.ambient_occlusion",
                  "stage.ground_darkening")),
     _fx("stage.reflection", "Stage reflection", "Shadow", "Matte", {
@@ -3497,7 +3507,13 @@ def scopes(img, bins=64):
     column density), parade (per-channel), vectorscope (Cb/Cr
     density). Returns JSON-able nested lists."""
     a = _rgb(img)
-    small = a[::max(1, a.shape[0] // 180), ::max(1, a.shape[1] // 320)]
+    # v0.317.2 live-preview latency: scopes ran on up to
+    # 320x180 with np.add.at densities (~95ms at 480px, the
+    # whole drag budget). Sample <=192x108 and count with
+    # bincount; shapes/keys unchanged, percentages are
+    # sampled estimates either way.
+    small = a[::max(1, -(-a.shape[0] // 108)),
+              ::max(1, -(-a.shape[1] // 192))]
     hist = []
     for ch in range(3):
         counts, _ = np.histogram(small[..., ch], bins=bins,
@@ -3506,25 +3522,24 @@ def scopes(img, bins=64):
     lum = _lum(small)
 
     def density(values, cols):
-        out = np.zeros((bins, cols), np.int32)
         col_idx = (np.arange(values.shape[1]) * cols
                    // max(values.shape[1], 1))
         row_idx = np.clip((1 - values) * bins, 0, bins - 1).astype(int)
-        np.add.at(out, (row_idx.ravel(),
-                        np.broadcast_to(col_idx, values.shape).ravel()),
-                  1)
-        return out.tolist()
+        flat = (row_idx * cols
+                + np.broadcast_to(col_idx, values.shape)).ravel()
+        out = np.bincount(flat, minlength=bins * cols)
+        return out.reshape(bins, cols).astype(np.int32).tolist()
 
     cols = min(96, small.shape[1])
     waveform = density(lum, cols)
     parade = [density(small[..., ch], cols // 3) for ch in range(3)]
     cb = np.clip(0.5 + (small[..., 2] - lum) * 0.564, 0, 1)
     cr = np.clip(0.5 + (small[..., 0] - lum) * 0.713, 0, 1)
-    vec = np.zeros((bins, bins), np.int32)
-    np.add.at(vec, (np.clip((1 - cr) * bins, 0, bins - 1).astype(int)
-                    .ravel(),
-                    np.clip(cb * bins, 0, bins - 1).astype(int)
-                    .ravel()), 1)
+    vec_flat = (np.clip((1 - cr) * bins, 0, bins - 1).astype(int)
+                * bins
+                + np.clip(cb * bins, 0, bins - 1).astype(int))
+    vec = np.bincount(vec_flat.ravel(),
+                      minlength=bins * bins).reshape(bins, bins)
     # Clipping indicators (bundle 15): share of sampled pixels
     # crushed to black / blown to white, per channel and any-
     # channel. Thresholds are the outer 1/255 step, so a merely
@@ -3555,10 +3570,10 @@ def scopes(img, bins=64):
     edge_img = edge.reshape(small.shape[:2])
     col_idx = (np.arange(small.shape[1]) * cols
                // max(small.shape[1], 1))
-    density_cols = np.zeros(cols, np.int32)
-    np.add.at(density_cols,
-              np.broadcast_to(col_idx, small.shape[:2]).ravel(),
-              edge_img.astype(np.int32).ravel())
+    density_cols = np.bincount(
+        np.broadcast_to(col_idx, small.shape[:2]).ravel(),
+        weights=edge_img.ravel().astype(np.float64),
+        minlength=cols)
     gamut = {
         "edge_pct": _pct(edge),
         "per_channel_pct": [

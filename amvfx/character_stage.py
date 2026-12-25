@@ -359,7 +359,9 @@ def light_shadow_geometry(light_position):
 
 def cast_shadow(alpha, light_position=LIGHT_POSITION_DEFAULT,
                 opacity=0.55, softness=6, depth=None,
-                adjustments=None):
+                adjustments=None, length_mult=1.0,
+                direction_deg=0.0, contact_strength=1.0,
+                floor_offset=0.0):
     """Floor-projected cast shadow from an XYZ light position.
 
     The silhouette is squashed onto the floor plane (vertical
@@ -393,11 +395,28 @@ def cast_shadow(alpha, light_position=LIGHT_POSITION_DEFAULT,
     # Project: sample the silhouette squashed to the floor. For
     # each output row offset t (0 at feet, 1 at shadow tip), the
     # source row is bottom - t*char_h and the x shear grows with t.
-    length_px = geo["length"] * char_h
+    length_mult = _finite(length_mult, "shadow_length", 0.05, 4.0,
+                          adjustments)
+    direction_deg = _finite(direction_deg, "shadow_direction",
+                            -360.0, 360.0, adjustments)
+    contact_strength = _finite(contact_strength, "shadow_contact",
+                               0.0, 2.0, adjustments)
+    floor_offset = _finite(floor_offset, "shadow_floor", -0.5, 1.0,
+                           adjustments)
+    length_px = geo["length"] * char_h * length_mult
     # Screen-space tip offset: x full, z foreshortened by floor
     # perspective (0.42) — toward camera reads longer/wider.
-    tip_dx = geo["dir_x"] * length_px
-    tip_dy = geo["dir_screen_y"] * length_px * 0.42
+    dir_x, dir_y = geo["dir_x"], geo["dir_screen_y"]
+    if direction_deg:
+        # Artist direction offset rotates the rig-driven shadow
+        # in screen space (0 = exactly opposite the key light).
+        rad = math.radians(direction_deg)
+        dir_x, dir_y = (dir_x * math.cos(rad)
+                        - dir_y * math.sin(rad),
+                        dir_x * math.sin(rad)
+                        + dir_y * math.cos(rad))
+    tip_dx = dir_x * length_px
+    tip_dy = dir_y * length_px * 0.42 + floor_offset * char_h
     h, w = a.shape
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     # Parameterise by projection onto the shadow axis from feet.
@@ -446,9 +465,11 @@ def cast_shadow(alpha, light_position=LIGHT_POSITION_DEFAULT,
     strength = opacity * geo["opacity_mult"] * (0.7 + 0.5 * near)
     shadow = shadow * strength
     ellipse = _contact_ellipse(
-        a, opacity=opacity * (0.65 + 0.55 * near),
+        a, opacity=min(1.0, opacity * (0.65 + 0.55 * near)
+                       * contact_strength),
         softness=softness,
-        center_dx=tip_dx * 0.08, center_dy=tip_dy * 0.08)
+        center_dx=tip_dx * 0.08,
+        center_dy=tip_dy * 0.08 + floor_offset * char_h)
     return np.clip(np.maximum(shadow, ellipse), 0.0, 1.0)
 
 
@@ -669,10 +690,72 @@ def place_character(character_rgb, alpha, plate_shape, scale=None,
                           "adjustments": adjustments}}
 
 
+
+def _shadow_tint_rgb(shadow_color, rig_light, sample):
+    """Shadow colour: explicit hex/tuple wins; else derived
+    from the Relight rig key (its colour darkened toward the
+    plate mean -- warm key, cool-ish shade); else None
+    (neutral darkening, legacy)."""
+    if shadow_color:
+        if isinstance(shadow_color, str):
+            text = shadow_color.strip().lstrip("#")
+            if len(text) == 6:
+                try:
+                    return np.array(
+                        [int(text[i:i + 2], 16) / 255.0
+                         for i in (0, 2, 4)], np.float32) * 0.55
+                except ValueError:
+                    pass
+            raise ValueError(
+                f"shadow_color {shadow_color!r} is not a hex "
+                "colour")
+        rgb = np.asarray(shadow_color, np.float32)
+        if rgb.shape != (3,) or not np.all(np.isfinite(rgb)):
+            raise ValueError(
+                "shadow_color must be a hex colour or (r, g, b)")
+        return np.clip(rgb, 0, 1) * 0.55
+    if rig_light and rig_light.get("color"):
+        tint = _shadow_tint_rgb(rig_light["color"], None, sample)
+        plate_mean = np.asarray(
+            sample.get("mean_color", (0.3, 0.3, 0.3)), np.float32)
+        return np.clip(tint * 0.7 + plate_mean * 0.25, 0, 1)
+    return None
+
+
+def match_character_to_plate(character_rgb, alpha, plate,
+                             strength=0.6):
+    """Colour-match helper: per-channel gain + luminance shift
+    from masked character stats toward plate stats, mixed by
+    strength 0..1. Returns (rgb, report) -- the report names
+    the measured means so the match is inspectable, not magic."""
+    char = _as_rgb(character_rgb, "character")
+    plate_rgb = _as_rgb(plate, "plate")
+    a = _as_gray(alpha, char.shape[:2], "alpha")
+    strength = _finite(strength, "color_match", 0.0, 1.0)
+    mask = a > 0.5
+    char_mean = (char[mask].mean(axis=0) if mask.any()
+                 else char.reshape(-1, 3).mean(axis=0))
+    plate_mean = plate_rgb.reshape(-1, 3).mean(axis=0)
+    gain = np.clip(plate_mean / np.maximum(char_mean, 1e-4),
+                   0.5, 2.0)
+    matched = char * (1.0 + (gain - 1.0) * strength)
+    lum_shift = (float(plate_mean.mean())
+                 - float(char_mean.mean())) * 0.5 * strength
+    matched = np.clip(matched + lum_shift, 0, 1)
+    return matched.astype(np.float32), {
+        "character_mean": [float(c) for c in char_mean],
+        "plate_mean": [float(c) for c in plate_mean],
+        "gain": [float(g) for g in gain],
+        "strength": strength}
+
+
 def _composite_one(character_rgb, alpha, base, sample, depth=None,
                    shadow_opacity=0.55, shadow_softness=6,
                    rim_strength=0.8, options=None,
-                   light_position=None, adjustments=None):
+                   light_position=None, adjustments=None,
+                   shadow_length=1.0, shadow_direction=0.0,
+                   shadow_contact=1.0, shadow_floor=0.0,
+                   shadow_color=None, rig_light=None):
     """One placed character over ``base`` (plate or the running
     multi-character composite). ``sample`` is the PLATE's light
     sample, so every character in a multi staging is rim-lit
@@ -680,12 +763,42 @@ def _composite_one(character_rgb, alpha, base, sample, depth=None,
     The shadow darkens ``base`` -- including characters behind
     this one, which is what a nearer character's shadow does."""
     adjustments = adjustments if adjustments is not None else []
+    opts = validate_stage_options(options)
+    # Shadow shaping: explicit args win, stage_options fill in.
+    if options:
+        if shadow_length == 1.0:
+            shadow_length = opts["shadow_length"]
+        if shadow_direction == 0.0:
+            shadow_direction = opts["shadow_direction"]
+        if shadow_contact == 1.0:
+            shadow_contact = opts["shadow_contact"]
+        if shadow_floor == 0.0:
+            shadow_floor = opts["shadow_floor"]
     char = _as_rgb(character_rgb, "character")
     if char.shape != base.shape:
         raise ValueError(f"character shape {char.shape} does not match "
                          f"plate shape {base.shape} — resize/place "
                          "the character on the plate first")
     a = _as_gray(alpha, char.shape[:2], "alpha")
+    # Relight rig drives Stage (v0.316.2): key direction ->
+    # shadow geometry, key colour -> rim + shadow tint, key
+    # intensity -> shadow opacity scale.
+    rig_info = None
+    if rig_light:
+        light_position = rig_key_light_position(
+            rig_light.get("azimuth", 315),
+            rig_light.get("elevation", 45))
+        intensity = _finite(rig_light.get("intensity", 1.6),
+                            "rig intensity", 0.0, 10.0,
+                            adjustments)
+        shadow_opacity = min(
+            1.0, shadow_opacity
+            * max(0.25, min(1.5, intensity / 1.6)))
+        rig_info = {"azimuth": rig_light.get("azimuth"),
+                    "elevation": rig_light.get("elevation"),
+                    "color": rig_light.get("color"),
+                    "intensity": intensity,
+                    "role": rig_light.get("role", "key")}
     if light_position is None:
         rad = math.radians(sample["azimuth_deg"])
         light_position = (math.sin(rad) * 0.8, 1.35,
@@ -693,26 +806,41 @@ def _composite_one(character_rgb, alpha, base, sample, depth=None,
     light_position = validate_light_position(light_position,
                                              adjustments)
     geo = light_shadow_geometry(light_position)
-    shadow = cast_shadow(a, light_position=light_position,
-                         opacity=shadow_opacity,
-                         softness=shadow_softness, depth=depth,
-                         adjustments=adjustments)
-    lit = rim_light(char, a, sample["bright_color"],
+    if rig_info:
+        geo = {**geo, "rig": rig_info}
+    shadow = cast_shadow(
+        a, light_position=light_position,
+        opacity=shadow_opacity, softness=shadow_softness,
+        depth=depth, adjustments=adjustments,
+        length_mult=shadow_length,
+        direction_deg=shadow_direction,
+        contact_strength=shadow_contact,
+        floor_offset=shadow_floor)
+    rim_color = sample["bright_color"]
+    if rig_light and rig_light.get("color"):
+        tint = _shadow_tint_rgb(rig_light["color"], None, sample)
+        rim_color = [float(c) for c in np.clip(tint / 0.55, 0, 1)]
+    lit = rim_light(char, a, rim_color,
                     azimuth_deg=geo["azimuth_deg"],
                     strength=rim_strength, adjustments=adjustments)
-    opts = validate_stage_options(options)
+    shadow_tint = _shadow_tint_rgb(shadow_color, rig_light,
+                                   sample)
     if options:
         image, shadow = _apply_stage_options(
-            lit, a, base, shadow, sample, opts)
+            lit, a, base, shadow, sample, opts,
+            shadow_tint=shadow_tint)
     else:
         grounded = base * (1.0 - shadow[:, :, None])
+        if shadow_tint is not None:
+            grounded = grounded + shadow_tint \
+                * shadow[:, :, None] * 0.85
         image = lit * a[:, :, None] + grounded * (1.0 - a[:, :, None])
     return np.clip(image, 0.0, 1.0), shadow, geo
 
 
 def composite(character_rgb, alpha, plate, depth=None,
               shadow_opacity=0.55, shadow_softness=6, rim_strength=0.8,
-              options=None, light_position=None):
+              options=None, light_position=None, **shadow_kw):
     """Full Character Stage composite preview on the plate. Returns
     {image, shadow, plate_sample, light}; an explicit XYZ
     ``light_position`` (or align preset name) drives the cast
@@ -727,7 +855,8 @@ def composite(character_rgb, alpha, plate, depth=None,
         shadow_opacity=shadow_opacity,
         shadow_softness=shadow_softness,
         rim_strength=rim_strength, options=options,
-        light_position=light_position, adjustments=adjustments)
+        light_position=light_position, adjustments=adjustments,
+        **shadow_kw)
     return {"image": image, "shadow": shadow,
             "plate_sample": sample, "adjustments": adjustments,
             "light": geo}
@@ -735,7 +864,8 @@ def composite(character_rgb, alpha, plate, depth=None,
 
 def composite_multi(characters, plate, shadow_opacity=0.55,
                     shadow_softness=6, rim_strength=0.8,
-                    options=None, light_position=None):
+                    options=None, light_position=None,
+                    **shadow_kw):
     """Multi-character staging (bundle 17): 2+ placed characters
     on one plate, drawn back-to-front by ``depth_order``
     (smaller = farther, drawn first; larger = nearer, drawn
@@ -790,7 +920,7 @@ def composite_multi(characters, plate, shadow_opacity=0.55,
                                       shadow_softness),
             rim_strength=entry.get("rim_strength", rim_strength),
             options=options, light_position=light_position,
-            adjustments=adjustments)
+            adjustments=adjustments, **shadow_kw)
         combined_shadow = np.maximum(combined_shadow, shadow)
         draw_order.append({"name": name, "depth_order": order,
                            "index": i})
@@ -807,6 +937,8 @@ STAGE_OPTION_DEFAULTS = {
     "erode_alpha": 0.0, "dilate_alpha": 0.0, "outline_width": 0.0,
     "outline_strength": 0.0, "glow_strength": 0.0,
     "shadow_offset_x": 0.0, "shadow_offset_y": 0.0,
+    "shadow_length": 1.0, "shadow_direction": 0.0,
+    "shadow_contact": 1.0, "shadow_floor": 0.0,
     "shadow_blur_extra": 0.0, "shadow_color_mix": 0.0,
     "contact_radius": 0.0, "reflection_opacity": 0.0,
     "reflection_blur": 0.0, "reflection_offset": 0.0,
@@ -839,6 +971,10 @@ STAGE_OPTION_RANGES = {
     "outline_strength": (0.0, 1.0), "glow_strength": (0.0, 1.0),
     "shadow_offset_x": (-128.0, 128.0),
     "shadow_offset_y": (-128.0, 128.0),
+    "shadow_length": (0.05, 4.0),
+    "shadow_direction": (-360.0, 360.0),
+    "shadow_contact": (0.0, 2.0),
+    "shadow_floor": (-0.5, 1.0),
     "shadow_blur_extra": (0.0, 64.0), "shadow_color_mix": (0.0, 1.0),
     "contact_radius": (0.0, 64.0),
     "reflection_opacity": (0.0, 1.0), "reflection_blur": (0.0, 64.0),
@@ -882,7 +1018,8 @@ def validate_stage_options(options):
     return opts
 
 
-def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
+def _apply_stage_options(char, a, plate_rgb, shadow, sample, o,
+                         shadow_tint=None):
     import cv2
     h, w = a.shape
     if o["flip_horizontal"] >= 0.5:
@@ -937,7 +1074,12 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
             cv2.GaussianBlur(char, (7, 7), 0) * o["character_blur"]
     # plate matching
     plate_mean = plate_rgb.reshape(-1, 3).mean(axis=0)
-    char_mean = char.reshape(-1, 3).mean(axis=0)
+    # Masked character mean: transparent pixels are not the
+    # character -- including them skewed every match helper
+    # toward the (usually black) matte surround.
+    mask = a > 0.5
+    char_mean = (char[mask].mean(axis=0) if mask.any()
+                 else char.reshape(-1, 3).mean(axis=0))
     if o["color_match"]:
         char = char + (plate_mean - char_mean) * o["color_match"] * 0.5
     if o["temperature_match"]:
@@ -994,6 +1136,9 @@ def _apply_stage_options(char, a, plate_rgb, shadow, sample, o):
         shadow = np.clip(shadow + ao * o["ambient_occlusion"] * 0.4,
                          0, 1)
     grounded = plate * (1.0 - shadow[:, :, None])
+    if shadow_tint is not None:
+        tint = np.asarray(shadow_tint, np.float32)
+        grounded = grounded + tint * shadow[:, :, None] * 0.85
     if o["shadow_color_mix"]:
         tint = np.array(sample.get("bright_color", (0.3, 0.35, 0.6)),
                         np.float32)

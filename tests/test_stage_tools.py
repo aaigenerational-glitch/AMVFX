@@ -6,8 +6,8 @@ def _scene():
     alpha = np.zeros((40, 60), dtype=np.float32); alpha[10:35, 20:40] = 1
     plate = rng.random((40, 60, 3), dtype=np.float32)
     return char, alpha, plate
-def test_45_stage_options():
-    assert len(cs.STAGE_OPTION_DEFAULTS) == 45
+def test_49_stage_options():
+    assert len(cs.STAGE_OPTION_DEFAULTS) == 49
     char, alpha, plate = _scene()
     base = cs.composite(char, alpha, plate)["image"]
     combos = {"outline_width": {"outline_width": 3, "outline_strength": 1},

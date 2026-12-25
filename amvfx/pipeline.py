@@ -293,7 +293,8 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                         settings_suffix="",
                         temporal_deflicker=0.0,
                         onnx_provider="auto", onnx_fp16=False,
-                        output_options=None):
+                        output_options=None,
+                        model_choices=None):
     """Everything that decides a job's output, for resume matching.
 
     The manifest used to record only the input's basename, so two
@@ -471,6 +472,13 @@ def request_fingerprint(input_path, *, profile, passes, alpha_quality,
                                 if settings_in_output_name else ""),
             "temporal_deflicker": (deflicker_strength
                                    if deflicker_matters else None),
+            # Per-pass model choice decides pass bytes (alpha
+            # 512 vs 1024, Marigold vs derived normal): scoped to
+            # chosen passes, canonical None when unchosen.
+            "model_choices": (
+                {k: model_choices[k] for k in sorted(model_choices)
+                 if k in chosen_set} or None)
+            if isinstance(model_choices, dict) else None,
             "speed": speed}
 
 
@@ -904,7 +912,12 @@ def normalise_frames(frames):
                     f"frame {i} contains NaN/inf pixels — fix or "
                     "drop that frame before generating; NaN passes "
                     "would otherwise be saved silently")
-            out.append(np.clip(arr, 0.0, 1.0).astype(np.float32))
+            if arr.dtype == np.float32:
+                # In place: clip-copying every frame doubled source
+                # RAM at generate start (v0.314.0).
+                out.append(np.clip(arr, 0.0, 1.0, out=arr))
+            else:
+                out.append(np.clip(arr, 0.0, 1.0).astype(np.float32))
         else:
             raise ValueError(
                 f"frame {i} has dtype {arr.dtype} — frames must be "
@@ -1212,8 +1225,17 @@ def generate(frames, profile: str = "lite", passes=None,
             keep_blinks: bool = True,
             temporal_deflicker: float = 0.0,
             onnx_provider: str = "auto",
-            onnx_fp16: bool = False):
+            onnx_fp16: bool = False,
+            checkpoint_dir: str = None,
+            checkpoint_key: str = ""):
     """Generate passes for a list of RGB float frames.
+
+    checkpoint_dir/key (v0.314.0): completed model stages are
+    saved (float16) under checkpoint_dir keyed by checkpoint_key;
+    a retry with the same key resumes finished stages instead of
+    re-burning them after an OOM. Stage outputs are held float16
+    and ONNX sessions freed between stages, so Quality
+    (alpha 1024) fits beside After Effects.
 
     alpha_source: "auto" (embedded alpha passthrough when
         ``input_alpha`` is a non-opaque matte, else the backend),
@@ -1281,6 +1303,63 @@ def generate(frames, profile: str = "lite", passes=None,
     _check_cancel(cancel_event, "start")
     provenance = {}
     n = len(frames)
+
+    # ---- memory-frugal stage storage + checkpoint resume (v0.314.0)
+    # Stage outputs held float16 (half RAM; assembly converts per
+    # frame), ONNX sessions freed between stages, completed
+    # stages checkpointed so an OOM retry resumes instead of
+    # restarting from frame zero.
+    import hashlib as _hashlib
+    _ckpt_id = _hashlib.sha256(
+        f"{checkpoint_key}|{n}|{frames[0].shape}".encode()
+    ).hexdigest()[:16] if checkpoint_dir else ""
+    _resumed_stages = []
+
+    def _f16_list(arrays):
+        return [np.asarray(a, dtype=np.float16) for a in arrays]
+
+    def _ckpt_path(name):
+        return os.path.join(checkpoint_dir,
+                            f"{name}_{_ckpt_id}.npz")
+
+    def _ckpt_save(name, arrays_by_key):
+        if not checkpoint_dir:
+            return
+        try:
+            os.makedirs(checkpoint_dir, exist_ok=True)
+            np.savez(_ckpt_path(name), **{
+                k: np.stack([np.asarray(a, dtype=np.float16)
+                             for a in v])
+                for k, v in arrays_by_key.items()})
+        except Exception:
+            pass  # checkpoint is an optimisation, never a failure
+
+    def _ckpt_load(name, keys):
+        if not checkpoint_dir:
+            return None
+        try:
+            with np.load(_ckpt_path(name)) as data:
+                out = {}
+                for k in keys:
+                    arr = data[k]
+                    if arr.shape[0] != n:
+                        return None
+                    out[k] = [arr[i] for i in range(n)]
+            _resumed_stages.append(name)
+            say(f"Resume: {name} stage restored from checkpoint "
+                f"({n} frames) — not re-running that model")
+            return out
+        except Exception:
+            return None
+
+    def _free_onnx():
+        try:
+            from .backends import clear_session_cache
+            clear_session_cache()
+        except Exception:
+            pass
+        import gc as _gc
+        _gc.collect()
 
     def say(msg, fraction=None):
         if not progress:
@@ -1383,8 +1462,11 @@ def generate(frames, profile: str = "lite", passes=None,
             if hold_mask[i] and prev_out is not None:
                 _check_cancel(cancel_event,
                               f"{label} frame {i + 1}/{n}")
-                out.append(prev_out.copy() if hasattr(
-                    prev_out, "copy") else prev_out)
+                # Share, don't copy: held pass is identical by
+                # construction; copies multiplied RAM on held
+                # anime (v0.314.0). Assembly never mutates stage
+                # arrays in place.
+                out.append(prev_out)
                 skipped += 1
                 continue
             _check_cancel(cancel_event, f"{label} frame {i + 1}/{n}")
@@ -1466,20 +1548,23 @@ def generate(frames, profile: str = "lite", passes=None,
     from .backends import DepthAnythingOnnx, BiRefNetOnnx
     raw_depths = None
     if needs_depth:
-        depth_model = DepthAnythingOnnx(device=device,
-                                       size=eff["depth_size"],
-                                       **_onnx_kwargs)
-        device_info["onnx_depth"] = depth_model.device_info
-        _note = _onnx_note(depth_model.device_info)
-        if _note:
-            say(f"Warning: depth {_note}")
-        raw_depths = run_stage(
+        _loaded = _ckpt_load("depth", ["depth"])
+        depth_model = None if _loaded else DepthAnythingOnnx(
+            device=device, size=eff["depth_size"], **_onnx_kwargs)
+        if depth_model is not None:
+            device_info["onnx_depth"] = depth_model.device_info
+            _note = _onnx_note(depth_model.device_info)
+            if _note:
+                say(f"Warning: depth {_note}")
+        else:
+            device_info["onnx_depth"] = {"resumed_from_checkpoint": True}
+        raw_depths = _loaded["depth"] if _loaded else run_stage(
             "depth",
             f"Depth: Depth Anything V2 Small {eff['depth_size']} "
             f"({_onnx_label(depth_model.device_info)}, "
             f"{depth_convention(depth_polarity)})",
             depth_model.raw_depth)
-        if temporal_deflicker > 0 and n > 1:
+        if temporal_deflicker > 0 and n > 1 and not _loaded:
             # Smooth the RAW depth before clip-wide normalisation
             # (and before normal/AO derive from it), resetting at
             # the recorded scene cuts and holding held frames
@@ -1488,9 +1573,11 @@ def generate(frames, profile: str = "lite", passes=None,
                 raw_depths, temporal_deflicker,
                 scene_cuts=scene_cuts, hold_mask=hold_mask)
             deflicker_smoothed.append("depth")
+        raw_depths = _f16_list(raw_depths)
+        _ckpt_save("depth", {"depth": raw_depths})
         provenance["depth"] = ("model: depth-anything/Depth-Anything-V2-Small (Apache-2.0), normalized clip-wide, "
                                f"depth size {eff['depth_size']}, "
-                               f"{_onnx_label(depth_model.device_info)}, "
+                               f"{_onnx_label(depth_model.device_info) if depth_model else 'checkpoint'}, "
                                f"exported {depth_convention(depth_polarity)}"
                                + (" (flipped from internal 1=near; "
                                   "normal/AO/relight unaffected)"
@@ -1502,6 +1589,7 @@ def generate(frames, profile: str = "lite", passes=None,
                                   if "depth" in deflicker_smoothed
                                   else ""))
         del depth_model
+        _free_onnx()
 
     alphas = None
     despilled = None
@@ -1555,24 +1643,30 @@ def generate(frames, profile: str = "lite", passes=None,
                 f"key={key_color}, similarity={key_similarity}, "
                 f"smoothness={key_smoothness}"
                 + _temporal_note(n, smooth_info))
+            alphas = _f16_list(alphas)
+            despilled = _f16_list(despilled)
             provenance["source"] = ("input frame, despilled "
                                     "(chroma key spill removal)")
         elif alpha_effective == "model":
-            alpha_model = BiRefNetOnnx(quality=alpha_quality,
-                                       device=device,
-                                       size=eff["alpha_size"],
-                                       **_onnx_kwargs)
-            device_info["onnx_alpha"] = alpha_model.device_info
-            _note = _onnx_note(alpha_model.device_info)
-            if _note:
-                say(f"Warning: alpha {_note}")
-            alphas = run_stage(
+            _loaded = _ckpt_load("alpha", ["alpha"])
+            alpha_model = None if _loaded else BiRefNetOnnx(
+                quality=alpha_quality, device=device,
+                size=eff["alpha_size"], **_onnx_kwargs)
+            if alpha_model is not None:
+                device_info["onnx_alpha"] = alpha_model.device_info
+                _note = _onnx_note(alpha_model.device_info)
+                if _note:
+                    say(f"Warning: alpha {_note}")
+            else:
+                device_info["onnx_alpha"] = {
+                    "resumed_from_checkpoint": True}
+            alphas = _loaded["alpha"] if _loaded else run_stage(
                 "alpha",
                 f"Alpha: BiRefNet {'1024 quality' if alpha_quality else '512'} "
-                f"({_onnx_label(alpha_model.device_info)})",
-                alpha_model.alpha)
+                f"({_onnx_label(alpha_model.device_info) if alpha_model else 'checkpoint'})",
+                alpha_model.alpha if alpha_model else None)
             smooth_info = {}
-            if n > 1:
+            if n > 1 and not _loaded:
                 alphas = _smooth_alpha(alphas, frames=model_frames,
                                        info=smooth_info,
                                        scene_cuts=scene_cuts)
@@ -1587,9 +1681,12 @@ def generate(frames, profile: str = "lite", passes=None,
             provenance["alpha"] = (
                 "model: ZhengPeng7/BiRefNet (MIT), "
                 + ("1024 quality" if alpha_quality else "512")
-                + f", {_onnx_label(alpha_model.device_info)}"
+                + f", {_onnx_label(alpha_model.device_info) if alpha_model else 'checkpoint'}"
                 + _temporal_note(n, smooth_info))
+            alphas = _f16_list(alphas)
+            _ckpt_save("alpha", {"alpha": alphas})
             del alpha_model
+            _free_onnx()
         else:  # unreachable: resolve_alpha_source bounds the value
             raise ValueError(
                 f"unknown alpha source: {alpha_effective!r} "
@@ -1605,12 +1702,26 @@ def generate(frames, profile: str = "lite", passes=None,
             marigold = MarigoldBackend(device=device)
             device_info["torch"] = marigold.device_info
         if need_iid:
-            intrinsics = run_stage(
+            _loaded = _ckpt_load(
+                "intrinsics", ["albedo", "roughness", "metallic"])
+            if _loaded:
+                intrinsics = [{"albedo": _loaded["albedo"][i],
+                               "roughness": _loaded["roughness"][i],
+                               "metallic": _loaded["metallic"][i]}
+                              for i in range(n)]
+            else:
+                intrinsics = run_stage(
                 "intrinsics",
                 f"Intrinsics: Marigold IID Appearance "
                 f"(albedo/roughness/metallic, torch {marigold.device})",
                 lambda f: marigold.intrinsics(f, steps=marigold_steps))
             marigold.free_iid()
+            intrinsics = [{k: np.asarray(v, dtype=np.float16)
+                           for k, v in d.items()}
+                          for d in intrinsics]
+            _ckpt_save("intrinsics", {
+                k: [d[k] for d in intrinsics]
+                for k in ("albedo", "roughness", "metallic")})
             seed = getattr(marigold, "seed", None)
             provenance["marigold_seed"] = seed
             _seed_note = f", seed {seed}" if seed is not None else ""
@@ -1618,12 +1729,13 @@ def generate(frames, profile: str = "lite", passes=None,
             provenance["roughness"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)" + _seed_note
             provenance["metallic"] = "model: prs-eth/marigold-iid-appearance-v1-1 (RAIL++-M)" + _seed_note
         if need_normals:
-            normals_model = run_stage(
+            _loaded = _ckpt_load("normals", ["normal"])
+            normals_model = _loaded["normal"] if _loaded else run_stage(
                 "normals",
                 f"Normals: Marigold Normals (torch {marigold.device})",
                 lambda f: marigold.normals(f, steps=marigold_steps))
             marigold.free_normals()
-            if temporal_deflicker > 0 and n > 1:
+            if temporal_deflicker > 0 and n > 1 and not _loaded:
                 normals_model = _temporal_deflicker(
                     normals_model, temporal_deflicker,
                     scene_cuts=scene_cuts, hold_mask=hold_mask,
@@ -1638,8 +1750,15 @@ def generate(frames, profile: str = "lite", passes=None,
                    f"{temporal_deflicker:g} (resets at scene "
                    "cuts, holds exact, renormalised)"
                    if "normal" in deflicker_smoothed else ""))
+            normals_model = _f16_list(normals_model)
+            _ckpt_save("normals", {"normal": normals_model})
 
     # ---- Assemble per-frame pass dicts ---------------------------------
+    # model_frames may hold neutral-filled copies; models are done.
+    del model_frames
+    _free_onnx()
+    if _resumed_stages:
+        provenance["resumed_stages"] = list(_resumed_stages)
     lo = hi = None
     if raw_depths is not None:
         lo, hi = geometry.percentile_range(raw_depths)
@@ -1650,12 +1769,16 @@ def generate(frames, profile: str = "lite", passes=None,
         if "source" in passes:
             # A chroma job's source is the despilled frame (spill removed
             # from the edges); otherwise it is the input frame untouched.
-            d["source"] = despilled[i] if despilled is not None else frame
+            d["source"] = (despilled[i].astype(np.float32)
+                           if despilled is not None else frame)
         if alphas is not None:
-            d["alpha"] = alphas[i]
+            d["alpha"] = alphas[i].astype(np.float32)
+            alphas[i] = None
         depth_n = None
         if raw_depths is not None:
-            depth_n = geometry.normalize_depth(raw_depths[i], lo, hi)
+            depth_n = geometry.normalize_depth(
+                raw_depths[i].astype(np.float32), lo, hi)
+            raw_depths[i] = None
             if "depth" in passes:
                 # Polarity flips the EXPORTED pass only; depth_n
                 # stays 1=near for the normal/AO derivation below.
@@ -1663,11 +1786,14 @@ def generate(frames, profile: str = "lite", passes=None,
                     depth_n, depth_polarity)
         if intrinsics is not None:
             if "basecolor" in passes:
-                d["basecolor"] = intrinsics[i]["albedo"]
+                d["basecolor"] = intrinsics[i]["albedo"].astype(
+                    np.float32)
             if "roughness" in passes:
-                d["roughness"] = intrinsics[i]["roughness"]
+                d["roughness"] = intrinsics[i]["roughness"].astype(
+                    np.float32)
             if "metallic" in passes:
-                d["metallic"] = intrinsics[i]["metallic"]
+                d["metallic"] = intrinsics[i]["metallic"].astype(
+                    np.float32)
             if "specular" in passes:
                 # F0 is linear; the pass file stores it sRGB-encoded
                 # (like basecolor) and relight linearizes on read.
@@ -1677,14 +1803,20 @@ def generate(frames, profile: str = "lite", passes=None,
                 # deriving F0 in relight.
                 d["specular"] = geometry.linear_to_srgb(
                     geometry.specular_f0(
-                        geometry.srgb_to_linear(intrinsics[i]["albedo"]),
-                        intrinsics[i]["metallic"]))
+                        geometry.srgb_to_linear(
+                            intrinsics[i]["albedo"].astype(np.float32)),
+                        intrinsics[i]["metallic"].astype(np.float32)))
                 provenance["specular"] = (
                     "derived: PBR F0 = mix(0.04, linear basecolor, "
                     "metallic), stored sRGB-encoded")
+        if intrinsics is not None:
+            intrinsics[i] = None
+        if despilled is not None:
+            despilled[i] = None
         if "normal" in passes:
             if normals_model is not None:
-                d["normal"] = normals_model[i]
+                d["normal"] = normals_model[i].astype(np.float32)
+                normals_model[i] = None
             elif depth_n is not None:
                 d["normal"] = geometry.depth_to_normal(depth_n)
                 provenance["normal"] = (
@@ -1829,7 +1961,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         temporal_deflicker: float = 0.0,
         onnx_provider: str = "auto",
         onnx_fp16: bool = False,
-        output_options=None):
+        output_options=None, model_choices=None):
     """Full job: load input, generate passes, export Beeble-style outputs.
 
     start_frame / end_frame trim a video by frame index (end exclusive);
@@ -1845,6 +1977,24 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
     # Fail fast: validate everything checkable before decoding frames or
     # running models (a bad NormalCrafter request used to surface only
     # after the full generate had already burned minutes).
+    # Per-pass model choice (v0.315.1): resolved first so it
+    # governs profile/alpha model/normal backend for the whole
+    # job; an unwired or wrong-pass model refuses by name here,
+    # before decode or downloads.
+    from . import models_library as _models_lib
+    _choice = _models_lib.validate_model_choices(
+        model_choices, profile=profile, passes=passes)
+    model_choices = _choice["choices"] or None
+    if _choice["profile"] != profile:
+        if progress:
+            progress(f"Profile switched {profile} -> "
+                     f"{_choice['profile']}: a chosen pass model "
+                     "needs the GPU profile")
+        profile = _choice["profile"]
+    if _choice["alpha_quality"] is not None:
+        alpha_quality = _choice["alpha_quality"]
+    if _choice["normal_backend"] != "auto":
+        normal_backend = _choice["normal_backend"]
     requested_alpha_quality = alpha_quality
     requested_marigold_steps = marigold_steps
     temporal_deflicker = validate_temporal_deflicker(
@@ -2013,7 +2163,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         settings_suffix=settings_suffix,
         temporal_deflicker=temporal_deflicker,
         onnx_provider=onnx_provider, onnx_fp16=onnx_fp16,
-        output_options=out_opts)
+        output_options=out_opts, model_choices=model_choices)
     # Resume/cache: an identical, verified-complete job in the folder
     # is reused instead of re-burning the model generate. Only the
     # overwrite policy can resume (version/fail chose a different
@@ -2257,7 +2407,15 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                                      temporal_deflicker,
                                      onnx_provider=onnx_provider,
                                      onnx_fp16=onnx_fp16,
+                                     checkpoint_dir=os.path.join(
+                                         out_dir,
+                                         ".amvfx_checkpoint"),
+                                     checkpoint_key=json.dumps(
+                                         fingerprint, sort_keys=True,
+                                         default=str),
                                      progress=progress)
+    if model_choices:
+        provenance["model_choices"] = _choice["provenance"]
     # Optional: replace normals with NormalCrafter's temporally
     # consistent video normals (GPU machines only; upstream repo
     # clone required). Availability was checked before generate;
@@ -2692,6 +2850,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         "onnx_fp16": onnx_fp16,
         "devices": provenance.get("devices", {"requested": device}),
         "alpha_quality": bool(alpha_quality),
+        "model_choices": provenance.get("model_choices") or {},
         "speed": eff,
         "request": fingerprint,
         "resumed": False,
@@ -2736,7 +2895,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
                        **{k: provenance[k] for k in
                           ("alpha_temporal", "alpha_source",
                            "alpha_source_effective", "input_alpha",
-                           "temporal_deflicker")
+                           "temporal_deflicker", "model_choices")
                           if k in provenance}},
         "output_dir": out_dir,
         "exports": {"output_mode": om["mode"],
@@ -2806,4 +2965,7 @@ def run(input_path: str, out_dir: str, profile: str = "lite", passes=None,
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
+    # Job complete: stage checkpoints have served their purpose.
+    shutil.rmtree(os.path.join(out_dir, ".amvfx_checkpoint"),
+                  ignore_errors=True)
     return manifest

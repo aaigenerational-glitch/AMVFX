@@ -1,4 +1,9 @@
 # AMVFX full install (GPU profile)
+# NOTE: plain `torch`/`onnxruntime` from PyPI are CPU builds on
+# Windows -- a CUDA card then reads invisible. System Check
+# diagnoses this exactly and offers one-click CUDA torch
+# (cu128 index); for ONNX GPU use onnxruntime-gpu (CUDA) or
+# onnxruntime-directml (Windows). See amvfx/gpu_probe.py.
 numpy
 pillow
 opencv-python-headless

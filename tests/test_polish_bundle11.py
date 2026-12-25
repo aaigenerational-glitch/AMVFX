@@ -164,11 +164,11 @@ def test_status_carries_extension_sync(monkeypatch):
 # ---- Presets ----------------------------------------------------
 
 def test_version_0_269_0():
-    assert _read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in _read("amvfx",
+    assert _read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in _read("amvfx",
                                               "__init__.py")
-    assert '"version": "0.313.1"' in _read("desktop",
+    assert '"version": "0.317.2"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 313, 1)" in _read(
+    assert "(0, 317, 2)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

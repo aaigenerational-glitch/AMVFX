@@ -554,7 +554,10 @@ class MarigoldBackend:
                                 "fallback_reason": None}
         # "cuda:1" is CUDA too: an exact =="cuda" check silently
         # ran an explicit second GPU in float32 at CPU resolution.
+        # fp16 on CUDA and MPS (v0.314.0: MPS ran fp32, doubling
+        # Marigold memory on Apple silicon for no quality gain).
         self.dtype = (torch.float16 if self._is_cuda()
+                      or str(self.device) == "mps"
                       else torch.float32)
         self.seed = MARIGOLD_SEED
         self._iid = None
@@ -612,18 +615,37 @@ class MarigoldBackend:
         return 768 if self._is_cuda() \
             or str(self.device) == "mps" else 512
 
+    def _memory_slicing(self, pipe):
+        # Attention/VAE slicing trades a little speed for much
+        # lower peak VRAM/RAM on large frames (v0.314.0).
+        for name in ("enable_attention_slicing",
+                     "enable_vae_slicing"):
+            try:
+                getattr(pipe, name)()
+            except Exception:
+                pass
+            vae = getattr(pipe, "vae", None)
+            try:
+                getattr(vae, name.replace("vae_", ""))()
+            except Exception:
+                pass
+        return pipe
+
     def _load_iid(self):
         if self._iid is None:
             import diffusers
-            self._iid = diffusers.MarigoldIntrinsicsPipeline.from_pretrained(
-                self.IID, torch_dtype=self.dtype).to(self.device)
+            self._iid = self._memory_slicing(
+                diffusers.MarigoldIntrinsicsPipeline.from_pretrained(
+                    self.IID, torch_dtype=self.dtype).to(self.device))
         return self._iid
 
     def _load_normals(self):
         if self._normals is None:
             import diffusers
-            self._normals = diffusers.MarigoldNormalsPipeline.from_pretrained(
-                self.NORMALS, torch_dtype=self.dtype).to(self.device)
+            self._normals = self._memory_slicing(
+                diffusers.MarigoldNormalsPipeline.from_pretrained(
+                    self.NORMALS, torch_dtype=self.dtype).to(
+                        self.device))
         return self._normals
 
     def intrinsics(self, frame: np.ndarray, steps: int = 4):

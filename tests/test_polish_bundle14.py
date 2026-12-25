@@ -237,7 +237,7 @@ def test_registry_counts_and_draft_cap():
     from amvfx import effects, settings as user_settings
     reg = effects.registry()
     assert len(reg) == 62
-    assert sum(len(e["params"]) for e in reg) == 342
+    assert sum(len(e["params"]) for e in reg) == 346
     assert effects.resolve_effect_id("colour.lut") == "colour.lut"
     # A chain carrying a 33^3 table survives draft autosave.
     lut = effects.parse_cube(_identity_cube(17))
@@ -252,10 +252,10 @@ def test_registry_counts_and_draft_cap():
 # ---- Renderer -----------------------------------------------------
 
 def test_version_0_272_0_everywhere():
-    assert _read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.313.1"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.317.2"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 313, 1)" in _read(
+    assert "(0, 317, 2)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

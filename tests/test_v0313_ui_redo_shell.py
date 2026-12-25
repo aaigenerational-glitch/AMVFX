@@ -215,14 +215,16 @@ def test_shell_identity_tokens_and_rail_floors():
                   "--accent-text:#FF6B96", "--violet:#7B2FF7",
                   "--info:#08D9D6", "--warn:#FFD166",
                   "--rail-left:280px", "--rail-right:320px",
-                  "--chain-h:110px", "--infobar-h:44px",
+                  "--chain-h:152px", "--infobar-h:44px",
                   "--fs-body:14px"):
         assert token in css, token
     assert "writing-mode" not in css
     assert "min-width:260px" in css
     assert "min-width:300px" in css
-    # No green theme / gradient walls: only the logo mark gradient.
-    assert css.count("linear-gradient") <= 5  # checkerboard + mark
+    # No green theme / gradient walls: logo mark + checkerboard
+    # + functional data gradients only (levels track, hue bar,
+    # temperature/tint pad -- v0.317.0 colour controls).
+    assert css.count("linear-gradient") <= 8
 
 
 def test_shell_preview_truth_and_starter():
@@ -257,7 +259,7 @@ def test_shell_vendored_libs_offline():
         assert os.path.isfile(os.path.join(
             RENDERER, "vendor", lib, "LICENSE"))
     # Split.js: vendored + licence kept, but NOT loaded since
-    # v0.313.1 (Step 3 verify: its percentage widths were
+    # v0.317.2 (Step 3 verify: its percentage widths were
     # overridden by flex-basis, so rail drag did nothing).
     assert "splitjs-1.6.5/split.min.js" not in index
     assert os.path.isfile(os.path.join(
@@ -283,7 +285,7 @@ def test_installer_still_present():
 
 
 def test_step3_geometry_centre_floor_and_gutters():
-    """Step 3 verify (v0.313.1): centre preview >=55% at 1280.
+    """Step 3 verify (v0.317.2): centre preview >=55% at 1280.
 
     Reproduced defect: default rails 280+320 left centre 680px
     (53.1%) at 1280, and Split.js percentage widths were

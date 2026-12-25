@@ -402,7 +402,7 @@ def _export_pieces_into(tl, out_dir, job_dir=None, groups=None,
                   output_mode="sequence", video_container="mp4",
                   video_codec="h264", start_frame=0,
                   end_frame=None, progress=None,
-                  cancel_event=None):
+                  cancel_event=None, exclude_pieces=None):
     """Render the selected piece groups + manifest.json.
 
     Returns the manifest dict (also written to
@@ -442,6 +442,17 @@ def _export_pieces_into(tl, out_dir, job_dir=None, groups=None,
     warnings, skipped = [], []
     pieces = _collect(tl, job_dir, set(groups), out, warnings,
                       skipped)
+    excluded = {str(x) for x in (exclude_pieces or [])}
+    if excluded:
+        kept = []
+        for piece in pieces:
+            if piece["id"] in excluded:
+                skipped.append({
+                    "piece": piece["id"], "group": piece["group"],
+                    "reason": "toggled off in Export pieces"})
+            else:
+                kept.append(piece)
+        pieces = kept
     if not pieces:
         raise ValueError(
             "no pieces to export: " + "; ".join(
@@ -621,7 +632,7 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
                   output_mode="sequence", video_container="mp4",
                   video_codec="h264", start_frame=0,
                   end_frame=None, progress=None,
-                  cancel_event=None):
+                  cancel_event=None, exclude_pieces=None):
     """Render the selected piece groups + manifest.json.
 
     Staged publish: pieces render into a hidden staging folder
@@ -649,7 +660,8 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
             video_container=video_container,
             video_codec=video_codec, start_frame=start_frame,
             end_frame=end_frame, progress=progress,
-            cancel_event=cancel_event)
+            cancel_event=cancel_event,
+            exclude_pieces=exclude_pieces)
         managed = _old_managed_names(out, report["pieces"])
         backup = os.path.join(staging, ".old-backup")
         os.makedirs(backup)
@@ -690,3 +702,92 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
             layouts["paths"] = [p.replace(staging, out)
                                 for p in layouts["paths"]]
     return report
+
+
+GROUP_LABELS = {
+    "composite": "Composite", "layers": "Layers",
+    "overlays": "Overlays", "passes": "Passes",
+    "clean_plate": "Clean plate", "relit": "Relit",
+    "graded": "Graded", "stage": "Stage"}
+
+
+def piece_previews(tl, preview_dir, job_dir=None, frame=0,
+                   width=256, force=False):
+    """One thumbnail per exportable piece at the current frame,
+    grouped into sections for the Export studio (v0.317.2).
+
+    Reuses the exact _collect renderers the export uses, so a
+    thumbnail is the piece itself, not an icon. Clean plate is
+    previewed only from an existing solve -- previewing must
+    never trigger the Poisson solve (export does that, named).
+    Thumbnails keep aspect (contain, never squeezed) and alpha.
+    """
+    import hashlib
+    timeline_mod._require_valid(tl)
+    job_dir = job_dir or tl.get("job_dir")
+    total = max(1, int(tl["frames"]))
+    frame = max(0, min(int(frame), total - 1))
+    os.makedirs(preview_dir, exist_ok=True)
+    warnings, skipped = [], []
+    groups = [g for g in PIECE_GROUPS if g != "clean_plate"]
+    pieces = _collect(tl, job_dir, set(groups), preview_dir,
+                      warnings, skipped)
+    existing = os.path.join(job_dir or "", "clean_plate_export")
+    if os.path.isdir(os.path.join(existing, "clean_plate")):
+        _collect_clean_plate(tl, job_dir, preview_dir,
+                             pieces.append, warnings, skipped,
+                             total)
+    else:
+        skipped.append({
+            "piece": "clean-plate", "group": "clean_plate",
+            "reason": "no clean-plate solve yet; Export solves "
+                      "it (preview never triggers the solve)"})
+    tl_key = hashlib.sha1(json.dumps(
+        tl, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    sections = {}
+    for piece in pieces:
+        start = int(piece.get("start_frame") or 0)
+        dur = int(piece.get("duration_frames") or total)
+        at = max(start, min(frame, start + max(1, dur) - 1))
+        key = hashlib.sha1(
+            f"{tl_key}\0{job_dir}\0{piece['id']}\0{at}\0{width}"
+            .encode()).hexdigest()[:16]
+        thumb = os.path.join(preview_dir, f"piece_{key}.png")
+        error = None
+        if force or not os.path.isfile(thumb):
+            notes = []
+            try:
+                rgba = piece["render"](at, notes)
+            except Exception as exc:  # named, never a crash
+                rgba, error = None, str(exc)
+            if rgba is None:
+                error = error or (
+                    f"no pixels at frame {at + 1} "
+                    "(inactive or media missing)")
+            else:
+                arr = _rgba(rgba)
+                if arr.shape[1] > width:
+                    import cv2
+                    arr = cv2.resize(
+                        arr, io_utils.scaled_dimensions(
+                            arr.shape[1], arr.shape[0], width),
+                        interpolation=cv2.INTER_AREA)
+                io_utils.save_png(thumb, arr)
+        entry = {
+            "id": piece["id"], "name": piece["name"],
+            "kind": piece["kind"], "group": piece["group"],
+            "layer": piece.get("layer"),
+            "blend": piece.get("blend"),
+            "opacity": piece.get("opacity"),
+            "start_frame": start, "duration_frames": dur,
+            "alpha": bool(piece.get("alpha")),
+            "notes": list(piece.get("notes") or []),
+            "thumb": thumb if not error else None,
+            "frame": at, "error": error}
+        sections.setdefault(piece["group"], []).append(entry)
+    ordered = [{"group": g, "label": GROUP_LABELS[g],
+                "pieces": sections[g]}
+               for g in PIECE_GROUPS if g in sections]
+    return {"sections": ordered, "skipped": skipped,
+            "warnings": warnings, "frame": frame,
+            "piece_count": sum(len(s["pieces"]) for s in ordered)}

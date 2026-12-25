@@ -1,5 +1,267 @@
 # AMVFX Changelog
 
+## v0.317.2 — QoL audit: shortcuts, undo/redo, toasts, recent, drop
+
+- **Shortcuts**: `?` overlay listing all keys; new Ctrl+O open
+  clip, Ctrl+Shift+O open job, Ctrl+S save chain to job,
+  `,`/`.` frame step, Esc closes menu/list; existing Space,
+  arrows, Home/End, L, 1–8, Delete, Alt+arrows, hold-\\ kept.
+  Ctrl combos work while typing in a field.
+- **Undo/redo**: Color chain redo (Ctrl+Shift+Z / Ctrl+Y) with
+  toasts; Timeline undo/redo snapshots on add/split/duplicate/
+  delete, Ctrl+Z routes by section.
+- **Toasts**: error/warning status also toasts (click dismiss,
+  max 4 stacked); undo/redo/LUT-drop confirm by toast.
+- **Recent**: newest-first clips/jobs (settings `recent_media`,
+  validated, max 12) in Generate with one-click reopen and an
+  empty state naming the next action.
+- **Drag-drop everywhere**: drop hint names the outcome;
+  .cube dropped anywhere imports into the LUT folder and opens
+  Color with the LUT tool; media into Timeline bins all files;
+  multi-file drop elsewhere names what was ignored.
+- **Empty states**: media bin, recent, LUT folder, export
+  pieces and looks search all carry the next action button.
+  Tests: test_v0317_qol 2 + jsdom human-sim 42/42.
+
+## v0.317.1 — Export piece sections + looks/preset frame previews
+
+- **Export pieces sections**: Composite / Layers / Overlays /
+  Passes / Clean plate / Relit / Graded / Stage sections, each
+  piece with a preview thumbnail rendered by the exact export
+  renderer at the current frame (aspect kept, alpha on checker),
+  per-piece toggle plus the group toggles, will-export count,
+  skipped reasons named (clean-plate preview never triggers the
+  solve; export does). Toggled-off pieces are excluded via
+  `exclude_pieces` and named in the manifest skipped list.
+  Previews auto-load on entering Export; Refresh re-renders.
+- **Looks + starter presets on your frame**: auto-rendered when
+  entering Color / the Looks tab (once per frame, cached),
+  starter-preset stack thumbnails included; the button forces a
+  refresh. New `POST /api/effects/preset-previews` and
+  `POST /api/timeline/piece-previews`.
+- Fixes: double DOMContentLoaded no longer double-inits
+  (duplicate listeners/intervals); Generate banner tolerates a
+  clip without warnings. Tests: test_v0317_export 4 + jsdom
+  human-sim 30/30.
+
+## v0.317.0 — Color: Levels/Curves/LUT interactive, live preview
+
+- **Levels (AE-style)**: histogram of the ungraded frame with
+  draggable black / midpoint(gamma) / white arrows plus output
+  black/white arrows and a numeric readout.
+- **Curves**: RGB/R/G/B channel tabs, white/red/green/blue lines
+  all visible, draggable points, click to add, right-click /
+  double-click to remove, per-channel reset. Hue-vs-Sat/Lum uses
+  the same editor. Points params no longer render as a text box.
+- **LUT folder**: Find LUT… (.cube picker, validated, copied in)
+  and Open LUT Folder for `~/.amvfx/luts`; the list auto-syncs
+  (3s header poll while the LUT tool is selected), bad .cube
+  files are named, and every LUT gets an applied-frame preview
+  thumbnail on the current frame (cached). Click applies the
+  table to the layer; Clear returns to identity.
+- **62-tool control audit**: Lift/Gamma/Gain/Offset colour
+  wheels with master sliders, qualifier hue-window bar (drag
+  centre/edges), XY pads for vignette centre (with ellipse),
+  chromatic-aberration centre, god-ray source, drop-shadow
+  offset and temperature/tint, grain swatch; integer params get
+  integer slider steps; the rest keep sliders/colour/choice/
+  toggle controls matched to their param type.
+- **Live preview on drag**: 384px fast preview, 40ms debounce,
+  latest-wins coalescing (one in flight + one pending), result
+  cache, full 960px on release, latency + mode named in the
+  transport. Scopes sampling/bincount fix cut scope cost
+  ~95ms→~10ms at 480px. Synthetic (960×540 source, 5-tool
+  starter chain, this VM): fast 384px median **74ms** end-to-end
+  via /api/effects/apply, full 960px median **335ms** (was
+  ~169ms/~376ms before the scopes fix at 384/960).
+  Tests: test_v0317_color 5 + jsdom human-sim 23/23.
+
+## v0.316.2 — Stage: richer shadow, rig-driven, colour match
+
+- **Shadow settings**: opacity, softness, **length**,
+  **direction offset**, **contact** strength, **floor
+  offset**, and **shadow colour** (explicit, or Auto derived
+  from the rig key + plate). Same keys in stage_options.
+- **Relight rig drives Stage**: the role=key light's
+  direction sets shadow geometry, its colour tints rim +
+  shadow, its intensity scales shadow opacity (toggleable;
+  off keeps direction-only). Preview and save share one
+  stageBody() so they cannot drift.
+- **Character/bg colour match**: colour/temperature/
+  brightness/saturation match sliders plus screen/multiply/
+  overlay character blend; match stats are now alpha-masked
+  (transparent matte surround no longer skews the mean), and
+  `match_character_to_plate` reports measured means/gain.
+  Tests: test_v0316_stage 4.
+
+## v0.316.1 — Relight: light types/roles, per-light gobos, fast drag
+
+- **Blender-style light types**: point, spot (cone angle/
+  softness), **sun** (directional, no distance falloff, sun
+  angle softens the terminator), **area** (softbox size widens
+  falloff + wrap), plus legacy rim. **Roles** key/fill/rim/
+  back/custom per light — the key role drives gobos, god rays
+  and the Stage shadow. Add-light buttons (sun/area/spot/
+  point), delete for added lights, type/role/gobo in the
+  inspector. AE parallel lights read as sun; kind round-trips
+  in the AE layer comment.
+- **Per-light gobos**: blinds / **window** / foliage /
+  caustics / **grid** / custom on any light, each with
+  strength/angle/scale/softness; the settings-level gobo
+  remains the legacy key-light gobo for old presets.
+- **Taller Input–Output chain** (110→152px, cards 84→118px,
+  wrapping card text) in Relight and Color (height only).
+- **Fast drag preview**: handle/slider drags render a
+  downscaled (384px) diffuse-only preview — measured
+  **58.7ms median** synthetic at 384×216 with sun+blinds gobo
+  + area + rim (full frame ~730ms at 640px) — and the full
+  render replaces it on release; mode + ms named in the
+  Lights tab. Tests: test_v0316_relight 6.
+
+## v0.316.0 — Timeline: media bin, blend/unmult/key, transform
+
+- **Media bin (CapCut/AE-style)**: Import media… (multi-pick,
+  audio included) or drag video/image/audio files onto the
+  Timeline — files probe into bin entries (kind, size, frames,
+  waveform peaks, filmstrip thumb) and Add / drag onto the
+  lanes at a chosen frame. Video/image become media layers,
+  audio becomes a waveform lane layer (renders silent, named).
+  Fixes From-clip layers failing validation (absolute path in
+  an overlay payload escaping the job folder).
+- **Per-layer tools**: all 15 blend modes in the inspector,
+  opacity, transform (position/scale/rotation, contain-fit,
+  never squeezed), **Unmult** (alpha recovered from a solid
+  background — glow/fire on black), and **green-screen
+  removal**: chroma key + despill, or **AI alpha model**
+  keying (job alpha pass for job layers; BiRefNet local-only
+  for bin media, named unkeyed fallback when the model is not
+  downloaded — never a silent chroma substitution).
+- Lane bars drag to move, edge handles trim (head trim keeps
+  media sync), split/duplicate/delete keep the new payloads,
+  locked layers refuse split/delete. Playhead follows Phase A
+  playback in place; composite preview refresh tightened to
+  90ms with latest-frame-wins. Tests: test_v0316_timeline 7.
+
+## v0.315.3 — GPU detection truth
+
+- A GTX 1660 Super Ti 6GB with CUDA installed no longer reads as
+  generic "needs a CUDA/MPS GPU visible". `amvfx/gpu_probe.py`
+  probes nvidia-smi (card/VRAM/driver/compute capability),
+  torch (version, CUDA build vs CPU-only wheel, device,
+  arch list, tiny CUDA op), and onnxruntime (providers present
+  vs tiny-inference usable, DirectML/CoreML included), then
+  diagnoses the exact blocker: CPU-only torch build, driver too
+  old, `CUDA_VISIBLE_DEVICES` hiding the card, missing sm_XX
+  kernels, ONNX CPU build, or provider present-but-broken
+  (cuDNN/DLL) — each with the fix step and exact pip command
+  for this venv.
+- System Check and the Generate inspector show
+  "GTX 1660 Super Ti 6GB — CUDA ready" or the blocker+fix;
+  verdict needs carry the same. CPU-only torch gets a one-click
+  **Install CUDA torch** (cu128 index, cancellable, verified in
+  a fresh interpreter before claiming success).
+- 6GB-aware defaults named and applied: ONNX FP16 defaults on
+  for ≤6.5GB VRAM with a GPU provider, Marigold attention/VAE
+  slicing (tiling), alpha 512 unless Quality. requirements.txt
+  now warns plain PyPI torch/onnxruntime are CPU builds on
+  Windows. Tests: test_v0315_gpu_truth 10 (mock probe matrix).
+
+## v0.315.2 — Model download manager (Library)
+
+- Library > Models is a real manager: cache disk usage header
+  (installed/partial bytes, free disk, cache path), per-model
+  licence/commercial/profile/size/state/detail, and
+  Download/Repair, Verify, Re-download, Uninstall (confirm,
+  freed bytes named) and stale-partial cleanup per model.
+- Downloads are file-by-file with byte progress
+  (downloaded/total from the HF API, watcher-polled so one large
+  weight file still moves the bar) and cancel between files;
+  the expected file list is recorded before downloading, so a
+  cancelled/crashed download reads **partial, never installed**,
+  and Repair resumes it.
+- Verify (cancellable job, online file-list comparison) checks
+  completeness and SHA-256 of hash-named HF blobs, naming
+  mismatches and counting completeness-only files honestly.
+  Tests: test_v0315_model_manager 5 (mock downloads).
+
+## v0.315.1 — Pass model choice
+
+- Clicking a pass in Generate shows **Model for this pass** in the
+  inspector: every wired model for that pass with licence,
+  commercial class, profile, on-disk size and state. Only
+  downloaded, wired models are selectable; not-downloaded models
+  name that and offer Download (downloaded models auto-select);
+  catalogue candidates not wired into Generate are listed as
+  unavailable with the reason, never silently substituted.
+  Derived passes (AO, specular, lite normal, source) say so.
+- The choice governs Generate (alpha 512/1024, Marigold vs
+  depth-derived vs NormalCrafter normal, GPU profile coercion
+  named), persists in settings, is part of the resume
+  fingerprint, chosen models auto-install like profile models,
+  and the manifest records `model_choices` provenance (id, repo,
+  licence, profile, size). Backend validation refuses unknown /
+  wrong-pass / unwired models by name. Tests:
+  test_v0315_pass_models 6.
+
+## v0.315.0 — Preview playback (proxy + transport)
+
+- **Duplicated-band bug fixed:** the preview rendered a "hidden"
+  `<video>` and the still in the same stage, and
+  `.preview-media{display:block}` overrode `[hidden]`, so both
+  showed stacked (image duplicated below a black band). One media
+  element now, `[hidden]` wins in CSS, and the stage hugs the
+  frame aspect ratio (container-query sized, no squeeze; relight
+  handles stay over the image).
+- **Playback proxy backend** (`amvfx/playback.py`): cached
+  H.264 MP4 at 1280px with AAC audio when the source has a track,
+  keyed by path+mtime+size, built by a cancellable
+  `playback-proxy` job with progress; partial encodes are deleted,
+  never served. Labelled honestly in the transport ("Playback
+  proxy … preview only; Generate/export use the original");
+  no-ffmpeg / silent / undecodable cases name the
+  frame-stepping-stills fallback. Works for a raw clip (incl.
+  codecs Chromium cannot decode) and a job's source sequence or
+  movie (audio only from the job's source movie).
+- **Transport:** play/pause, frame step, first/last, scrub,
+  loop toggle (L), speed 0.25–2×, frame + timecode readout.
+  rAF clock at fps×speed; frame-accurate seek to mid-frame;
+  proxy video carries audio in Generate, a synced hidden audio
+  element carries it in Relight/Stage/Color/Timeline while the
+  studio preview follows playback with throttled in-place engine
+  previews (no DOM rebuild killing the media). Job frames
+  preload ahead. Tests: test_v0315_playback 8.
+
+## v0.314.0 — AE Quality RAM / traceback fix
+
+- **Root cause:** whole clip + every pass of every frame held
+  float32 at once, ONNX sessions cached process-wide (stage
+  `del` freed nothing), RAM preflight warning dead on Windows
+  (sysconf//proc only), and `MemoryError` uncaught in the CLI —
+  so Quality (alpha 1024) died allocating ~1 MB with the heap
+  already full and dumped a raw traceback into the AE panel.
+- **Memory-frugal Quality:** stage outputs held float16
+  (assembly converts per frame and frees slots), held frames
+  shared not copied, in-place frame normalise, ONNX sessions
+  freed between stages, Marigold attention/VAE slicing and
+  fp16 on MPS. CEP spawns the engine with thread caps
+  (OMP/MKL/OpenBLAS 4) + unbuffered output.
+- **Checkpoint resume:** completed stages save to
+  `<job>/.amvfx_checkpoint/` keyed by the request fingerprint;
+  a retry resumes finished stages (named in progress +
+  provenance `resumed_stages`) instead of restarting from
+  frame zero. Deleted on successful publish.
+- **Preflight:** Windows (`GlobalMemoryStatusEx`) and macOS
+  RAM probes, activation-aware estimate (alpha/depth size,
+  Marigold), warning names the suggested downgrade (Balanced /
+  trim / max width / fewer passes) — never applied silently.
+- **Plain errors:** `amvfx/errors.py` cause+fix+log path for
+  OOM/missing-dep/IO failures across CLI, desktop jobs
+  (`error_detail`) and the CEP panel (queue detail keeps the
+  cause, not just "exit N"); full traceback appended to
+  `~/.amvfx/logs/amvfx-error.log`. CEP also shows a "Will run"
+  effective-settings line and refreshes a queued job's snapshot
+  when Generate is clicked after changing Quality/Balanced.
+
 ## v0.313.1 — UI redo Step 3: verify + geometry fixes
 
 - **Independent verification** of the Step 2 shell against the

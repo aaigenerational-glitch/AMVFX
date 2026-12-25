@@ -35,8 +35,8 @@ def test_installer_shows_real_stage():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
-    assert '"version": "0.313.1"' in read(
+    assert read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in read("amvfx", "__init__.py")
+    assert '"version": "0.317.2"' in read(
         "desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")

@@ -16,7 +16,11 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
 const debounce = (fn, ms) => {
   let t = null;
-  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+  const wrapped = (...args) => {
+    clearTimeout(t); t = setTimeout(() => fn(...args), ms);
+  };
+  wrapped.cancel = () => clearTimeout(t);
+  return wrapped;
 };
 const reducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -82,34 +86,54 @@ const S = {
   section: "generate",
   status: null, settings: {}, version: "",
   passesCat: [], selectedPasses: null, selectedPass: "alpha",
+  passModels: {}, modelChoices: {},
   profile: "lite", speed: "balanced",
   output: { mode: "sequence", format: "png", container: "mp4",
             codec: "h264", crf: 18 },
-  clip: null,          // {path,kind,framePath,frame,frameCount,fps,width,height,hasAlpha,warnings,videoOk}
+  clip: null,          // {path,kind,framePath,frame,frameCount,fps,width,height,hasAlpha,warnings
   job: null,           // {dir,info,sourceFrames,sourceVideo,fps,count}
   frame: 0, playing: false, playTimer: null,
+  // Playback (v0.315.0): rAF clock at fps*speed, loop on by
+  // default, cached H.264 proxy (labelled) for smooth motion +
+  // audio; frame-stepping stills until/unless the proxy lands.
+  playback: { loop: true, speed: 1, proxy: null, proxyFor: "",
+              proxyJob: null, proxyPercent: 0, proxyError: "",
+              raf: null, anchorMs: 0, anchorFrame: 0,
+              preloaded: new Map() },
   preflight: null, preflightError: "",
   activeJob: null,     // {id,kind,label,percent,stage,cancellable}
   genOutDir: "",
   effects: null, effectsError: "", looks: [], looksError: "",
   colorTab: "looks", colorSearch: "", toolCategory: "All",
-  chain: [], selectedChainUid: null, chainUndo: [],
+  chain: [], selectedChainUid: null, chainUndo: [], chainRedo: [],
+  timelineUndo: [], timelineRedo: [], showShortcuts: false,
   colourMgmt: { input: "srgb", output: "srgb" },
   colorPreview: null, colorNotes: [], colorBefore: false,
   lookThumbs: null, lookThumbsBusy: false,
+  curveChannel: "master", lutLib: null, lutThumbs: {},
+  lutErrors: {}, lutSig: "", colorPreviewMs: null,
+  colorPreviewMode: "", colorBeforeScopes: null,
   relightTab: "presets", relightSettings: null, relightPreset: "",
   selectedLight: "key", relightPreview: null, relightDerived: [],
   relightWarnings: [], presetThumbs: null,
   stage: { character: "", characterIsJob: false, plate: "",
            scale: 1, centerX: 0.5, bottomY: 1, shadowOpacity: 0.55,
            shadowSoftness: 6, rimStrength: 0.8, preview: null,
+           shadowLength: 1, shadowDirection: 0, shadowContact: 1,
+           shadowFloor: 0, shadowColor: "", rigFollow: true,
+           colorMatch: 0, temperatureMatch: 0, brightnessMatch: 0,
+           saturationMatch: 0, blendScreen: 0, blendMultiply: 0,
+           blendOverlay: 0,
            warnings: [], savedPath: "" },
   timeline: { doc: null, selectedLayerId: null, frame: 0,
               preview: null, warnings: [], validation: null,
               waveform: null, savedList: null },
   exportState: { groups: new Set(["composite", "layers", "passes"]),
                  mode: "sequence", container: "mp4", codec: "h264",
-                 dest: "", result: null },
+                 dest: "", result: null, piecesOff: new Set(),
+                 previews: null, previewsBusy: false,
+                 previewsKey: "", previewsError: "" },
+  presetThumbsColor: null, lookThumbsKey: "",
   library: { cat: "looks", detail: null, stills: null, timelines: null },
   system: { cat: "hosts", update: null, check: null, workspace: null,
             ffmpeg: null, changelog: null, diagnostics: null,
@@ -149,11 +173,64 @@ function applyLayout() {
 function setStatus(text, kind) {
   S.statusText = text; S.statusKind = kind || "";
   renderStatus();
+  // Errors/warnings also toast: the status bar is easy to miss
+  // while looking at the preview (QoL audit v0.317.2).
+  if (kind === "error" || kind === "warn") toast(text, kind);
+}
+function toast(text, kind) {
+  let root = $("#toast-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "toast-root";
+    root.setAttribute("aria-live", "polite");
+    document.body.appendChild(root);
+  }
+  const el = document.createElement("div");
+  el.className = `toast ${kind || ""}`;
+  el.setAttribute("role", "status");
+  el.textContent = text;
+  el.title = "Click to dismiss";
+  const dismiss = () => { if (el.parentNode) el.remove(); };
+  el.addEventListener("click", dismiss);
+  root.appendChild(el);
+  while (root.children.length > 4) root.firstChild.remove();
+  setTimeout(dismiss, kind === "error" ? 8000 : 4500);
+  return el;
 }
 function warnList(warnings) {
   return (warnings || []).filter(Boolean);
 }
 
+/* Recent media (v0.317.2): newest-first clips/jobs in settings,
+   one click to reopen from Generate. */
+function rememberRecent(path, kind) {
+  if (!path) return;
+  const list = (S.settings.recent_media || [])
+    .filter((r) => r.path !== path);
+  list.unshift({ path, kind, at: Date.now() });
+  S.settings.recent_media = list.slice(0, 12);
+  saveSettings({ recent_media: S.settings.recent_media });
+}
+function recentMediaHtml() {
+  const list = S.settings.recent_media || [];
+  if (!list.length) {
+    return `<div class="panel-title">Recent</div>
+      <p class="small muted">Nothing recent yet — open a clip or
+        job (Ctrl+O) or drop one anywhere; it will be listed here
+        for one-click reopening.</p>`;
+  }
+  return `<div class="panel-title">Recent</div>
+    <div class="row-list">${list.slice(0, 6).map((r) => `
+      <div class="row" data-action="open-recent"
+        data-path="${esc(r.path)}" data-kind="${esc(r.kind)}"
+        role="button" tabindex="0" title="${esc(r.path)}">
+        ${icon(r.kind === "job" ? "folder-open" : "film", "icon-sm")}
+        <div class="row-main">
+          <div class="row-name">${esc(baseName(r.path))}</div>
+          <div class="row-desc">${esc(r.kind)} · ${esc(r.path)}</div>
+        </div>
+      </div>`).join("")}</div>`;
+}
 /* ========================= clip / job loading ========================= */
 // Preview truth: the source frame every studio can show right now.
 function sourceFramePath() {
@@ -201,12 +278,13 @@ async function loadClip(path) {
     S.clip = { path, kind: r.kind, framePath: r.frame_path,
       frame: r.frame, frameCount: r.frame_count, fps: r.fps,
       width: r.width, height: r.height, hasAlpha: r.has_alpha,
-      warnings: warnList(r.warnings), videoOk: false };
-    S.job = null; S.frame = 0; stopPlayback();
+      warnings: warnList(r.warnings) };
+    S.job = null; S.frame = 0; stopPlayback(); resetProxy();
     S.colorPreview = null; S.relightPreview = null;
     if (!S.stage.character) {
       S.stage.character = path; S.stage.characterIsJob = false;
     }
+    rememberRecent(path, "clip");
     const warn = S.clip.warnings[0];
     setStatus(warn || `${baseName(path)} loaded — preview is the ` +
       `engine-extracted frame; Generate to build passes.`,
@@ -215,11 +293,12 @@ async function loadClip(path) {
     runPreflight();
     refreshColorPreview();
     refreshStagePreview();
+    if (S.clip.kind === "video") requestProxy();
   } catch (err) {
     // Named decode error in the preview area, never black (R2).
     S.clip = { path, kind: "error", framePath: "", frame: 0,
       frameCount: 1, fps: null, width: null, height: null,
-      hasAlpha: false, warnings: [], videoOk: false,
+      hasAlpha: false, warnings: [],
       error: err.message };
     S.job = null; S.frame = 0;
     setStatus(err.message, "error");
@@ -238,11 +317,13 @@ async function loadJob(dir, opts) {
     S.job = { dir, info, sourceFrames: frames.frames || [],
       sourceVideo: frames.video || null, fps: frames.fps || info.fps,
       count: frames.count || info.frames || 0 };
+    stopPlayback(); resetProxy();
     S.frame = clamp(S.frame, 0, Math.max(0, frameCount() - 1));
     S.colorPreview = null; S.relightPreview = null;
     S.stage.character = dir; S.stage.characterIsJob = true;
     S.timeline.doc = null; S.timeline.preview = null;
     saveSettings({ last_job_dir: dir });
+    rememberRecent(dir, "job");
     const warn = warnList(info.warnings)[0] || frames.warning;
     setStatus(warn || `Job ${info.name} loaded — ` +
       `${info.passes.length} passes, ${S.job.count} frames.`,
@@ -251,6 +332,7 @@ async function loadJob(dir, opts) {
     refreshRelightPreview();
     refreshColorPreview();
     refreshStagePreview();
+    if (frameCount() > 1) requestProxy();
     if (opts.goSection) switchSection(opts.goSection);
   } catch (err) {
     setStatus(`Could not open job: ${err.message}`, "error");
@@ -286,14 +368,32 @@ function setFrame(frame, opts) {
   S.frame = clamp(Math.round(frame), 0, Math.max(0, frameCount() - 1));
   if (S.section === "timeline") {
     S.timeline.frame = S.frame;
-    refreshTimelineFrame();
+    const playhead = $("[data-playhead]");
+    const ruler = $("[data-ruler]");
+    if (playhead && ruler && S.timeline.doc) {
+      const total = Math.max(1, S.timeline.doc.frames || 1);
+      playhead.style.left =
+        `${260 + (S.frame / total) * ruler.offsetWidth}px`;
+    }
+    if (!opts.light || S.playing) refreshTimelineFrame();
   }
   updatePreviewImages();
   updateTransport();
-  if (!S.job && S.clip && S.clip.kind === "video" && !S.clip.videoOk) {
+  preloadFrames();
+  if (!opts.fromClock) seekMediaToFrame();
+  if (!S.job && S.clip && S.clip.kind === "video" &&
+      !S.playback.proxy) {
     stepClipFrame();
   }
-  if (S.job && !opts.light) {
+  if (!opts.light) {
+    if (S.section === "relight") refreshRelightPreview();
+    if (S.section === "color") refreshColorPreview();
+    if (S.section === "stage") refreshStagePreview();
+  } else if (S.playing && S.job &&
+      ["relight", "color", "stage"].includes(S.section)) {
+    // Studios follow playback with throttled engine previews
+    // (debounced refresh, latest frame wins, swapped in place --
+    // a full render would rebuild and kill the media elements).
     if (S.section === "relight") refreshRelightPreview();
     if (S.section === "color") refreshColorPreview();
     if (S.section === "stage") refreshStagePreview();
@@ -301,44 +401,226 @@ function setFrame(frame, opts) {
 }
 function updatePreviewImages() {
   const src = sourceFramePath();
-  $$("[data-source-img]").forEach((img) => {
+  // Only plain source-frame images follow the playhead; a studio
+  // preview (relight/colour/stage render) must not be overwritten
+  // with the raw source frame mid-playback.
+  $$("[data-source-frame]").forEach((img) => {
     if (src) img.src = fileUrl(src);
   });
   const meta = $("#infobar-meta");
   if (meta) meta.textContent = mediaMeta();
 }
+function timecode(frame) {
+  const fps = currentFps() || 24;
+  const total = Math.floor(frame / fps);
+  const ff = frame % Math.round(fps);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(total / 3600))}:` +
+    `${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}:` +
+    `${pad(ff)}`;
+}
 function updateTransport() {
   $$("[data-transport-range]").forEach((r) => { r.value = S.frame; });
   $$("[data-frame-readout]").forEach((el) => {
-    el.textContent = `Frame ${S.frame + 1} / ${frameCount()}`;
+    el.textContent = `Frame ${S.frame + 1} / ${frameCount()} · ` +
+      timecode(S.frame);
+  });
+  const meta = $("#infobar-meta");
+  if (meta) meta.textContent = mediaMeta();
+}
+function preloadFrames() {
+  // Warm the next job frames so sequence playback does not stutter
+  // on decode; bounded cache, evicted oldest-first.
+  if (!S.job || !S.job.sourceFrames.length) return;
+  const cache = S.playback.preloaded;
+  for (let i = S.frame; i < Math.min(frameCount(), S.frame + 24);
+       i++) {
+    if (!cache.has(i)) {
+      const img = new Image();
+      img.src = fileUrl(S.job.sourceFrames[i]);
+      cache.set(i, img);
+    }
+  }
+  while (cache.size > 96) cache.delete(cache.keys().next().value);
+}
+/* ---- playback proxy: cached, labelled, cancellable ---- */
+function proxyKey() {
+  return S.job ? `job:${S.job.dir}`
+    : (S.clip && S.clip.kind === "video" ? `clip:${S.clip.path}` : "");
+}
+function resetProxy() {
+  S.playback.proxy = null; S.playback.proxyFor = "";
+  S.playback.proxyError = ""; S.playback.proxyPercent = 0;
+  S.playback.preloaded.clear();
+}
+async function requestProxy() {
+  const key = proxyKey();
+  if (!key || S.playback.proxyJob) return;
+  const body = S.job ? { job_dir: S.job.dir, max_width: 1280 }
+    : { path: S.clip.path, max_width: 1280 };
+  try {
+    const r = await api("POST", "/api/playback/proxy", body);
+    if (proxyKey() !== key) return;
+    if (!r.needs_build) {
+      S.playback.proxy = r; S.playback.proxyFor = key;
+      setStatus(`${r.label}. ${r.audio_note || ""}`);
+      render();
+      return;
+    }
+    const started = await api("POST", "/api/job/start",
+      { kind: "playback-proxy", ...body });
+    S.playback.proxyJob = started.job_id;
+    S.playback.proxyFor = key;
+    S.playback.proxyPercent = 0;
+    render();
+    pollProxy(key);
+  } catch (err) {
+    // Named fallback: stills + frame-stepping, silent.
+    S.playback.proxyError = err.message;
+    setStatus(`Playback proxy unavailable: ${err.message}`, "warn");
+    render();
+  }
+}
+async function pollProxy(key) {
+  const id = S.playback.proxyJob;
+  if (!id) return;
+  try {
+    const r = await api("GET", `/api/job?id=${encodeURIComponent(id)}`);
+    if (S.playback.proxyJob !== id) return;
+    S.playback.proxyPercent = r.percent || 0;
+    $$("[data-proxy-progress]").forEach((el) => {
+      el.textContent = `Building playback proxy… ` +
+        `${Math.round(r.percent || 0)}%`;
+    });
+    if (r.status === "running") {
+      setTimeout(() => pollProxy(key), 400);
+      return;
+    }
+    S.playback.proxyJob = null;
+    if (proxyKey() !== key) return;
+    if (r.status === "done") {
+      S.playback.proxy = r.result || {};
+      setStatus(`${S.playback.proxy.label || "Playback proxy ready"}. ` +
+        `${S.playback.proxy.audio_note || ""}`);
+    } else {
+      S.playback.proxyError = r.error || r.stage || "cancelled";
+      setStatus(`Playback proxy ${r.status}: ` +
+        `${S.playback.proxyError} — frame-stepping stills.`, "warn");
+    }
+    render();
+  } catch (err) {
+    S.playback.proxyJob = null;
+    S.playback.proxyError = err.message;
+    render();
+  }
+}
+async function cancelProxy() {
+  if (!S.playback.proxyJob) return;
+  try {
+    await api("POST", "/api/job/cancel",
+      { id: S.playback.proxyJob });
+    setStatus("Cancelling playback proxy build…", "warn");
+  } catch (err) { setStatus(err.message, "error"); }
+}
+function proxyReady() {
+  return !!(S.playback.proxy && S.playback.proxy.proxy_path &&
+    S.playback.proxyFor === proxyKey());
+}
+function seekMediaToFrame() {
+  // Frame-accurate: seek to the middle of the frame's interval so
+  // the decoder lands inside exactly this frame, not a neighbour.
+  const t = (S.frame + 0.5) / (currentFps() || 24);
+  const v = $("#preview-video");
+  if (v && proxyReady()) {
+    try { v.currentTime = t; } catch (err) { /* not ready yet */ }
+  }
+  const a = $("#preview-audio");
+  if (a && proxyReady() && S.playback.proxy.has_audio &&
+      Math.abs((a.currentTime || 0) - t) > 0.25) {
+    try { a.currentTime = t; } catch (err) { /* not ready yet */ }
+  }
+}
+function syncMediaPlayback() {
+  const v = $("#preview-video");
+  const a = $("#preview-audio");
+  [v, a].forEach((m) => {
+    if (!m) return;
+    m.playbackRate = S.playback.speed;
+    m.loop = S.playback.loop;
+    if (S.playing) {
+      const p = m.play();
+      if (p && p.catch) p.catch(() => { /* autoplay policy */ });
+    } else m.pause();
   });
 }
 function stopPlayback() {
   S.playing = false;
   if (S.playTimer) { clearInterval(S.playTimer); S.playTimer = null; }
-  const v = $("#preview-video");
-  if (v) v.pause();
+  if (S.playback.raf) {
+    cancelAnimationFrame(S.playback.raf);
+    S.playback.raf = null;
+  }
+  syncMediaPlayback();
+}
+function playbackTick(now) {
+  if (!S.playing) return;
+  const fps = currentFps() || 24;
+  const count = frameCount();
+  const elapsed = (now - S.playback.anchorMs) / 1000;
+  let frame = S.playback.anchorFrame +
+    Math.floor(elapsed * fps * S.playback.speed);
+  if (frame >= count) {
+    if (S.playback.loop) {
+      frame = frame % count;
+      S.playback.anchorMs = now;
+      S.playback.anchorFrame = frame;
+      seekMediaToFrameSoon(frame);
+    } else {
+      setFrame(count - 1, { light: true, fromClock: true });
+      stopPlayback();
+      render();
+      if (S.section === "relight") refreshRelightPreview();
+      if (S.section === "color") refreshColorPreview();
+      if (S.section === "stage") refreshStagePreview();
+      return;
+    }
+  }
+  if (frame !== S.frame) {
+    setFrame(frame, { light: true, fromClock: true });
+  }
+  S.playback.raf = requestAnimationFrame(playbackTick);
+}
+function seekMediaToFrameSoon(frame) {
+  const t = (frame + 0.5) / (currentFps() || 24);
+  ["#preview-video", "#preview-audio"].forEach((sel) => {
+    const m = $(sel);
+    if (m && proxyReady()) {
+      try { m.currentTime = t; } catch (err) { /* not ready */ }
+    }
+  });
 }
 function togglePlayback() {
-  const v = $("#preview-video");
-  if (v && S.clip && S.clip.videoOk && !S.job) {
-    if (v.paused) { v.play(); S.playing = true; }
-    else { v.pause(); S.playing = false; }
+  if (S.playing) {
+    stopPlayback();
     render();
+    if (S.section === "relight") refreshRelightPreview();
+    if (S.section === "color") refreshColorPreview();
+    if (S.section === "stage") refreshStagePreview();
+    if (S.section === "timeline") refreshTimelineFrame();
     return;
   }
-  if (S.playing) { stopPlayback(); render(); return; }
+  if (frameCount() <= 1) {
+    setStatus("One frame loaded — nothing to play.", "warn");
+    return;
+  }
+  if (S.frame >= frameCount() - 1 && !S.playback.loop) S.frame = 0;
   S.playing = true;
-  const stepMs = Math.max(16, 1000 / currentFps());
-  S.playTimer = setInterval(() => {
-    const next = S.frame + 1 >= frameCount() ? 0 : S.frame + 1;
-    setFrame(next, { light: true });
-    if (S.section === "relight" || S.section === "color") {
-      // Studios re-render their preview on pause/step, not every
-      // playback frame (engine round-trip); source stays truthful.
-    }
-  }, stepMs);
+  S.playback.anchorMs = performance.now();
+  S.playback.anchorFrame = S.frame;
   render();
+  seekMediaToFrame();
+  syncMediaPlayback();
+  S.playback.raf = requestAnimationFrame(playbackTick);
 }
 
 /* ========================= settings / status ========================= */
@@ -354,11 +636,15 @@ async function loadStatus() {
   S.status = st; S.settings = st.settings || {};
   S.version = st.version || "";
   S.passesCat = st.passes || [];
+  S.passModels = st.pass_models || {};
+  S.modelChoices = (st.settings && st.settings.model_choices) || {};
   S.presets = st.presets || [];
   S.customPresets = st.custom_preset_settings || {};
   S.exportPresets = st.export_presets || [];
   S.history = st.history || [];
   S.models = st.models || [];
+  S.diskUsage = st.disk_usage || null;
+  S.gpu = st.gpu || null;
   S.extensions = st.extensions || [];
   S.extensionSync = st.extension_sync || [];
   const s = S.settings;
@@ -532,6 +818,8 @@ function switchSection(id) {
   if (id === "color") refreshColorPreview();
   if (id === "stage") refreshStagePreview();
   if (id === "timeline") ensureTimeline();
+  if (id === "export") ensurePiecePreviews();
+  if (id === "color") ensureLookPreviews();
   if (id === "library") loadLibraryCat();
   if (id === "system") loadSystemCat();
 }
@@ -622,6 +910,7 @@ function render() {
     }
   });
   renderStatus();
+  renderShortcuts();
   afterRender();
   if (!reducedMotion() && window.anime && window.anime.animate) {
     try {
@@ -631,6 +920,40 @@ function render() {
   }
 }
 
+const SHORTCUTS = [
+  ["Space", "Play / pause"], ["← / →", "Step frame (Shift = 10)"],
+  [", / .", "Step frame back / forward"],
+  ["Home / End", "First / last frame"], ["L", "Loop on/off"],
+  ["1–8", "Switch section"],
+  ["Ctrl+O", "Open clip"], ["Ctrl+Shift+O", "Open job folder"],
+  ["Ctrl+S", "Save chain to job (Color)"],
+  ["Ctrl+Z", "Undo (chain in Color, timeline in Timeline)"],
+  ["Ctrl+Shift+Z / Ctrl+Y", "Redo"],
+  ["Delete", "Remove selected tool / layer"],
+  ["Alt+↑ / Alt+↓", "Reorder selected tool"],
+  ["\\ (hold)", "Before/after in Color"],
+  ["?", "This shortcuts list"], ["Esc", "Close menu / list"],
+];
+function renderShortcuts() {
+  let root = $("#shortcuts-root");
+  if (!S.showShortcuts) { if (root) root.innerHTML = ""; return; }
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "shortcuts-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = `<div class="shortcuts-backdrop"
+      data-action="shortcuts-close">
+    <div class="shortcuts-card" role="dialog"
+      aria-label="Keyboard shortcuts">
+      <div class="panel-title">Keyboard shortcuts</div>
+      ${SHORTCUTS.map(([k, label]) => `<div class="kv">
+        <span class="k mono">${esc(k)}</span>
+        <span class="v">${esc(label)}</span></div>`).join("")}
+      <button class="btn btn-sm" data-action="shortcuts-close">
+        Close (Esc)</button>
+    </div></div>`;
+}
 /* Preview block shared by studios. `imgPath` is what to show;
    falls back to the source frame so the preview is never empty
    when media is loaded (R2). */
@@ -662,19 +985,27 @@ function previewHtml(opts) {
           ${icon("folder-open")} Open job folder</button>
       </div></div>${progressOverlayHtml()}</div>`;
   }
-  const video = opts.allowVideo && S.clip && !S.job &&
-    S.clip.kind === "video"
+  // ONE media element, ever. The old shell rendered a hidden
+  // <video> AND the still in the same grid stage; .preview-media
+  // {display:block} overrode [hidden], so both showed stacked --
+  // John's duplicated image below a black band (2026-12-25).
+  const useProxy = opts.allowVideo && proxyReady() && !opts.imgPath;
+  const w = (S.job && S.job.info.width) || (S.clip && S.clip.width);
+  const h = (S.job && S.job.info.height) || (S.clip && S.clip.height);
+  const aspect = w && h
+    ? ` style="aspect-ratio:${w}/${h};--ar:${(w / h).toFixed(4)}"` : "";
+  const media = useProxy
     ? `<video id="preview-video" class="preview-media"
-         src="${esc(fileUrl(S.clip.path))}" preload="metadata"
-         ${S.clip.videoOk ? "" : "hidden"}></video>` : "";
-  return `<div class="preview-wrap">
-    <div class="preview-stage" data-preview-stage>
-      ${video}
-      <img class="preview-media ${opts.checker ? "preview-checker" : ""}"
+         src="${esc(fileUrl(S.playback.proxy.proxy_path))}"
+         preload="auto" playsinline
+         aria-label="Playback proxy preview"></video>`
+    : `<img class="preview-media ${opts.checker ? "preview-checker" : ""}"
         data-source-img ${opts.imgPath ? "" : "data-source-frame"}
         src="${esc(fileUrl(imgPath, opts.bust))}"
-        alt="${esc(opts.alt || "Preview frame")}"
-        ${video && S.clip.videoOk ? "hidden" : ""}>
+        alt="${esc(opts.alt || "Preview frame")}">`;
+  return `<div class="preview-wrap">
+    <div class="preview-stage" data-preview-stage${aspect}>
+      ${media}
       ${opts.overlay || ""}
     </div>
     ${banner ? `<div class="preview-banner ${opts.bannerKind || ""}">
@@ -685,7 +1016,30 @@ function previewHtml(opts) {
 function transportHtml() {
   if (!S.clip && !S.job) return "";
   const count = frameCount();
-  return `<div class="transport">
+  const pb = S.playback;
+  const proxyLabel = pb.proxyJob
+    ? `<span class="proxy-label" data-proxy-progress>` +
+      `Building playback proxy… ${Math.round(pb.proxyPercent)}%</span>` +
+      `<button class="btn btn-ghost btn-sm" data-action="proxy-cancel">` +
+      `Cancel</button>`
+    : proxyReady()
+      ? `<span class="proxy-label" title="${esc(pb.proxy.audio_note || "")}">` +
+        `${esc(pb.proxy.label || "Playback proxy")}</span>`
+      : pb.proxyError
+        ? `<span class="proxy-label warn" title="${esc(pb.proxyError)}">` +
+          `Proxy unavailable — frame-stepping stills (silent)</span>`
+        : `<span class="proxy-label">Frame-stepping stills</span>`;
+  // In Generate the proxy <video> carries audio; in every other
+  // studio a hidden <audio> on the same proxy keeps sound in sync
+  // with the studio preview image. (audio tag emitted always when
+  // proxy has audio and section is not generate-with-video; the
+  // generate view re-renders transport after preview, so check by
+  // section instead of DOM.)
+  const audioTag = proxyReady() && pb.proxy.has_audio &&
+      S.section !== "generate"
+    ? `<audio id="preview-audio" preload="auto"
+         src="${esc(fileUrl(pb.proxy.proxy_path))}"></audio>` : "";
+  return `<div class="transport">${audioTag}
     <button class="icon-btn" data-action="frame-first"
       aria-label="First frame" title="First frame (Home)">${icon("rewind")}</button>
     <button class="icon-btn" data-action="frame-prev"
@@ -697,10 +1051,20 @@ function transportHtml() {
       aria-label="Next frame" title="Next frame (→)">${icon("chevron-right")}</button>
     <button class="icon-btn" data-action="frame-last"
       aria-label="Last frame" title="Last frame (End)">${icon("fast-forward")}</button>
+    <button class="icon-btn ${pb.loop ? "active" : ""}"
+      data-action="play-loop" aria-pressed="${pb.loop}"
+      aria-label="Loop playback" title="Loop (L)">${icon("repeat")}</button>
+    <select data-bind="play-speed" aria-label="Playback speed"
+      title="Playback speed" style="width:auto;min-height:30px">
+      ${[0.25, 0.5, 1, 1.5, 2].map((v) =>
+        `<option value="${v}" ${pb.speed === v ? "selected" : ""}>` +
+        `${v}×</option>`).join("")}
+    </select>
     <input type="range" min="0" max="${Math.max(0, count - 1)}" step="1"
       value="${S.frame}" data-transport-range aria-label="Frame">
     <span class="frame-readout" data-frame-readout>
-      Frame ${S.frame + 1} / ${count}</span>
+      Frame ${S.frame + 1} / ${count} · ${timecode(S.frame)}</span>
+    ${proxyLabel}
   </div>`;
 }
 
@@ -716,6 +1080,9 @@ function generatePayload() {
     video_container: S.output.container,
     video_codec: S.output.codec, video_crf: S.output.crf };
   if (S.selectedPasses) body.passes = Array.from(S.selectedPasses);
+  if (Object.keys(S.modelChoices).length) {
+    body.model_choices = { ...S.modelChoices };
+  }
   return body;
 }
 const runPreflight = debounce(async () => {
@@ -731,6 +1098,46 @@ const runPreflight = debounce(async () => {
   if (S.section === "generate") render();
 }, 350);
 
+function fmtBytes(n) {
+  if (!n) return "0 B";
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`;
+  if (n >= 1048576) return `${Math.round(n / 1048576)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+function passModelHtml(passId) {
+  const info = S.passModels[passId];
+  if (!info) return `<p class="small muted">Model choices ` +
+    `unavailable — check System.</p>`;
+  const rows = info.options.map((o) => {
+    const chosen = (S.modelChoices[passId] || info.selected) === o.id;
+    return `<div class="row ${chosen ? "selected" : ""}"
+        ${o.selectable ? `data-action="select-pass-model"
+          data-pass="${esc(passId)}" data-model="${esc(o.id)}"
+          role="radio" aria-checked="${chosen}" tabindex="0"` : ""}>
+      <div class="row-main">
+        <div class="row-name">${chosen ? "● " : "○ "}${esc(o.name)}</div>
+        <div class="row-desc">${esc(o.license || "no licence needed")}
+          · ${esc(o.profile)} profile
+          · ${o.installed ? fmtBytes(o.size_bytes) + " on disk"
+             : esc(o.state)}
+          ${o.commercial && o.commercial !== "yes"
+            ? `· commercial: ${esc(o.commercial)}` : ""}</div>
+        ${o.reason ? `<div class="small" style="color:var(--warn)">
+          ${esc(o.reason)}</div>` : ""}
+      </div>
+      ${o.downloadable ? `<button class="btn btn-sm"
+          data-action="download-model" data-model="${esc(o.id)}"
+          data-pass="${esc(passId)}">Download</button>` : ""}
+    </div>`;
+  }).join("");
+  return `<div class="panel-title">Model for this pass</div>
+    ${info.note ? `<p class="small muted">${esc(info.note)}</p>` : ""}
+    <div class="row-list" role="radiogroup"
+      aria-label="Model for ${esc(passId)} pass">${rows}</div>
+    <p class="small muted">Only downloaded, wired models are
+      selectable. The choice governs Generate and is recorded in
+      the job manifest provenance.</p>`;
+}
 function viewGenerate() {
   const rows = S.passesCat.map((pass) => `
     <div class="row ${S.selectedPass === pass.id ? "selected" : ""}"
@@ -772,6 +1179,22 @@ function viewGenerate() {
       <p class="small muted">Lite: source, alpha, depth, normal, AO.
         GPU adds base colour, roughness, metallic, specular. Picking a
         GPU pass on Lite switches that job to GPU.</p></div>
+    <div class="field"><label>GPU</label>
+      <div class="note ${S.gpu && S.gpu.cuda_ready ? "info" : "warn"}">
+        <strong>${esc((S.gpu && S.gpu.headline) ||
+          "GPU probe unavailable")}</strong>
+        ${S.gpu && S.gpu.defaults
+          ? `<div class="small muted">${esc(S.gpu.defaults.note)}</div>`
+          : ""}
+        ${((S.gpu && S.gpu.blockers) || []).map((b) =>
+          `<div class="small">${esc(b.cause)}<br>
+           <strong>Fix:</strong> ${esc(b.fix)}</div>`).join("")}
+        ${((S.gpu && S.gpu.blockers) || []).some(
+            (b) => b.action === "install-cuda-torch")
+          ? `<button class="btn btn-sm"
+               data-action="install-cuda-torch">
+               Install CUDA torch</button>` : ""}
+      </div></div>
     <div class="field"><label>Speed</label>
       <select data-bind="speed">
         ${["ultra", "speed", "balanced", "quality"].map((v) =>
@@ -811,7 +1234,8 @@ function viewGenerate() {
     ${selected ? `<div class="panel-title">Selected pass</div>
       <div class="note"><strong>${esc(selected.label)}</strong>
       ${selected.profile === "gpu" ? `<span class="badge gpu">GPU</span>` : ""}
-      <div class="small muted">${esc(selected.description)}</div></div>` : ""}
+      <div class="small muted">${esc(selected.description)}</div></div>
+      ${passModelHtml(selected.id)}` : ""}
     <div class="panel-title">Preflight</div>
     ${!S.clip ? `<p class="small muted">Open a clip — AMVFX checks it
         before generating (no model downloads in preflight).</p>`
@@ -838,12 +1262,13 @@ function viewGenerate() {
         : "Profile defaults — switching profile widens the set."}
         <button class="btn btn-ghost btn-sm" data-action="passes-defaults">
           Use profile defaults</button></p>
+      ${recentMediaHtml()}
       ${history ? `<div class="panel-title">Recent jobs</div>
         <div class="row-list">${history}</div>` : ""}
     </div></aside>
     <section class="centre">
       ${previewHtml({ allowVideo: true,
-        banner: S.clip && S.clip.warnings[0] ? S.clip.warnings[0] : "",
+        banner: S.clip && (S.clip.warnings || [])[0] ? S.clip.warnings[0] : "",
         bannerKind: "warn" })}
       ${transportHtml()}
     </section>
@@ -883,8 +1308,11 @@ function defaultLights() {
     name, enabled: name === "key", azimuth: [315, 45, 180, 0][i],
     elevation: [45, 20, 35, 60][i], distance: 2.2, radius: 2.5,
     color: "#ffffff", intensity: name === "key" ? 1.6 : 0.5,
-    wrap: 0.4, kind: "point", x: 0, y: 0, cone_angle: 45,
-    cone_softness: 0.4, link: "both" }));
+    wrap: 0.4, kind: "point", role: name, x: 0, y: 0,
+    cone_angle: 45, cone_softness: 0.4, link: "both",
+    area_size: 1, sun_angle: 5, gobo_pattern: "none",
+    gobo_strength: 0, gobo_angle: 0, gobo_scale: 1,
+    gobo_softness: 0.35, gobo_image: "" }));
 }
 function selectedLightObj() {
   const lights = (S.relightSettings && S.relightSettings.lights) || [];
@@ -910,26 +1338,43 @@ function lightFromHandlePos(light, xPct, yPct) {
   light.elevation = Math.round(clamp(
     (58 - Math.cos(az * Math.PI / 180) * 26 - yPct) / 0.28, -30, 90));
 }
-const refreshRelightPreview = debounce(async () => {
+async function doRelightPreview(fast) {
   if (!S.job || !S.relightSettings) return;
   const token = ++refreshRelightPreview.token;
   try {
     const r = await api("POST", "/api/relight-frame", {
       job_dir: S.job.dir, frame: S.frame,
-      settings: S.relightSettings, preview_width: 960 });
+      settings: S.relightSettings,
+      preview_width: fast ? 384 : 960,
+      fast_preview: !!fast });
+    S.relightPreviewMs = r.elapsed_ms;
+    S.relightPreviewMode = r.preview_mode || (fast
+      ? "fast-drag" : "full");
     if (token !== refreshRelightPreview.token) return;
     S.relightPreview = r.path;
     S.relightDerived = r.derived || [];
     S.relightWarnings = warnList(r.warnings)
       .concat((r.settings_warnings || []).map(
         (w) => `Settings adjusted: ${w}`));
-    if (S.section === "relight") render();
+    if (S.section === "relight") {
+      const img = $("[data-source-img]");
+      if (S.playing && img) img.src = fileUrl(r.path, true);
+      else if (!S.playing) render();
+    }
   } catch (err) {
     if (token === refreshRelightPreview.token) {
       setStatus(`Relight preview: ${err.message}`, "error");
     }
   }
-}, 220);
+}
+const refreshRelightFull = debounce(
+  () => doRelightPreview(false), 220);
+const refreshRelightFast = debounce(
+  () => doRelightPreview(true), 30);
+function refreshRelightPreview(fast) {
+  if (fast) refreshRelightFast();
+  else refreshRelightFull();
+}
 refreshRelightPreview.token = 0;
 
 function viewRelight() {
@@ -964,9 +1409,12 @@ function viewRelight() {
         background:${esc(l.color || "#fff")};border:1px solid var(--border-strong)"></span>
       <div class="row-main">
         <div class="row-name">${esc(l.name[0].toUpperCase() + l.name.slice(1))} light</div>
-        <div class="row-desc">Az ${Math.round(l.azimuth || 0)}° ·
+        <div class="row-desc">${esc(l.kind || "point")} ·
+          ${esc(l.role || l.name)} · Az ${Math.round(l.azimuth || 0)}° ·
           El ${Math.round(l.elevation || 0)}° ·
-          ${Number(l.intensity || 0).toFixed(2)}×</div>
+          ${Number(l.intensity || 0).toFixed(2)}×${
+          l.gobo_pattern && l.gobo_pattern !== "none"
+            ? ` · gobo ${esc(l.gobo_pattern)}` : ""}</div>
       </div>
       <input type="checkbox" class="toggle" data-light-toggle="${esc(l.name)}"
         ${l.enabled ? "checked" : ""} aria-label="Enable ${esc(l.name)} light">
@@ -1011,6 +1459,54 @@ function viewRelight() {
   <aside class="inspector"><div class="inspector-scroll" data-scroll="rel-insp">
     ${ambientInspector}
     <div class="panel-title">${esc((light.name || "key"))} light</div>
+    <div class="field"><label>Type (Blender-style)</label>
+      <select data-bind="light-kind">
+        ${[["point", "Point"], ["spot", "Spot"], ["sun", "Sun"],
+           ["area", "Area"], ["rim", "Rim (grazing)"]]
+          .map(([v, label]) => `<option value="${v}"
+            ${(light.kind || "point") === v ? "selected" : ""}>
+            ${label}</option>`).join("")}
+      </select></div>
+    <div class="field"><label>Role</label>
+      <select data-bind="light-role">
+        ${["key", "fill", "rim", "back", "custom"]
+          .map((v) => `<option value="${v}"
+            ${(light.role || light.name) === v ? "selected" : ""}>
+            ${v}</option>`).join("")}
+      </select></div>
+    ${light.kind === "spot"
+      ? sliderRow("light:cone_angle", "Cone angle°",
+          light.cone_angle ?? 45, 5, 90, 1) +
+        sliderRow("light:cone_softness", "Cone softness",
+          light.cone_softness ?? 0.4, 0, 1, 0.01) : ""}
+    ${light.kind === "area"
+      ? sliderRow("light:area_size", "Area size",
+          light.area_size ?? 1, 0.1, 6, 0.05) : ""}
+    ${light.kind === "sun"
+      ? sliderRow("light:sun_angle", "Sun angle°",
+          light.sun_angle ?? 5, 0, 45, 0.5) : ""}
+    <div class="panel-title">Gobo (this light)</div>
+    <div class="field"><label>Pattern</label>
+      <select data-bind="light-gobo">
+        ${["none", "blinds", "window", "foliage", "caustics",
+           "grid", "custom"].map((v) =>
+          `<option value="${v}"
+            ${(light.gobo_pattern || "none") === v
+              ? "selected" : ""}>${v}</option>`).join("")}
+      </select></div>
+    ${sliderRow("light:gobo_strength", "Gobo strength",
+      light.gobo_strength || 0, 0, 1, 0.01)}
+    ${sliderRow("light:gobo_angle", "Gobo angle°",
+      light.gobo_angle || 0, -90, 90, 1)}
+    ${sliderRow("light:gobo_scale", "Gobo scale",
+      light.gobo_scale ?? 1, 0.2, 4, 0.05)}
+    ${sliderRow("light:gobo_softness", "Gobo softness",
+      light.gobo_softness ?? 0.35, 0, 1, 0.01)}
+    ${!["key", "fill", "rim", "back"].includes(light.name)
+      ? `<button class="btn btn-sm btn-danger"
+           data-action="delete-light">Delete light</button>`
+      : `<p class="small muted">Canonical rig light — disable
+           it with its toggle instead of deleting.</p>`}
     ${sliderRow("light:azimuth", "Azimuth", light.azimuth || 0, 0, 360, 1)}
     ${sliderRow("light:elevation", "Elevation", light.elevation || 0, -30, 90, 1)}
     ${sliderRow("light:intensity", "Intensity", light.intensity || 0, 0, 4, 0.01)}
@@ -1058,8 +1554,12 @@ function viewRelight() {
         data-action="select-light" data-light="${esc(l.name)}"
         role="button" tabindex="0">
         <span class="card-name">${esc(l.name[0].toUpperCase() + l.name.slice(1))}</span>
-        <span class="card-sub">Az ${Math.round(l.azimuth || 0)}° ·
-          ${Number(l.intensity || 0).toFixed(2)}×</span>
+        <span class="card-sub">${esc(l.kind || "point")} ·
+          ${esc(l.role || l.name)} · Az ${Math.round(l.azimuth || 0)}° ·
+          El ${Math.round(l.elevation || 0)}° ·
+          ${Number(l.intensity || 0).toFixed(2)}×${
+          l.gobo_pattern && l.gobo_pattern !== "none"
+            ? ` · gobo ${esc(l.gobo_pattern)}` : ""}</span>
         <span class="card-tools">
           <span style="width:14px;height:14px;border-radius:50%;
             background:${esc(l.color || "#fff")};border:1px solid var(--border-strong)"></span>
@@ -1095,8 +1595,20 @@ function viewRelight() {
         ${S.relightTab === "presets"
           ? `<div class="row-list">${presetRows}${customRows}</div>`
           : `<div class="row-list">${lightRows}</div>
+             <div class="panel-title">Add light</div>
+             <div style="display:flex;gap:6px;flex-wrap:wrap">
+               ${["sun", "area", "spot", "point"].map((kind) =>
+                 `<button class="btn btn-sm" data-action="add-light"
+                    data-kind="${kind}">+ ${kind}</button>`).join("")}
+             </div>
              <p class="small muted">Drag a light handle on the image —
-               azimuth/elevation follow the pointer 1:1.</p>`}
+               azimuth/elevation follow the pointer 1:1. Drag
+               preview is downscaled diffuse (fast); the full
+               render lands on release.${
+               S.relightPreviewMs != null
+                 ? ` Last preview ${S.relightPreviewMs}ms ` +
+                   `(${esc(S.relightPreviewMode || "full")}).`
+                 : ""}</p>`}
       </div>
     </aside>
     <section class="centre">
@@ -1122,30 +1634,67 @@ function sliderRow(id, label, value, lo, hi, step) {
 }
 
 /* ========================= Stage ========================= */
-const refreshStagePreview = debounce(async () => {
+
+function rigKeyLight() {
+  const lights = ((S.relightSettings || {}).lights || [])
+    .filter((l) => l.enabled);
+  return lights.find((l) => (l.role || l.name) === "key") ||
+    lights.find((l) => l.name === "key") || lights[0] || null;
+}
+function stageBody() {
   const st = S.stage;
-  if (!st.character || !st.plate) { st.preview = null; return; }
-  const keyLight = ((S.relightSettings || {}).lights || [])
-    .find((l) => l.name === "key") || {};
-  const az = (keyLight.azimuth || 315) * Math.PI / 180;
-  const el = (keyLight.elevation || 45) * Math.PI / 180;
+  const key = rigKeyLight();
   const body = {
     plate: st.plate, frame: S.frame,
     scale: st.scale, center_x: st.centerX, bottom_y: st.bottomY,
     shadow_opacity: st.shadowOpacity,
     shadow_softness: st.shadowSoftness,
+    shadow_length: st.shadowLength,
+    shadow_direction: st.shadowDirection,
+    shadow_contact: st.shadowContact,
+    shadow_floor: st.shadowFloor,
+    shadow_color: st.shadowColor || undefined,
     rim_strength: st.rimStrength,
-    // Shadow follows the Relight rig's key light.
-    light_position: [Math.sin(az) * Math.cos(el),
-      Math.sin(el), Math.cos(az) * Math.cos(el)],
+    stage_options: {
+      color_match: st.colorMatch,
+      temperature_match: st.temperatureMatch,
+      brightness_match: st.brightnessMatch,
+      saturation_match: st.saturationMatch,
+      blend_screen: st.blendScreen,
+      blend_multiply: st.blendMultiply,
+      blend_overlay: st.blendOverlay,
+    },
   };
+  if (st.rigFollow && key) {
+    // Shadow direction/colour/opacity + rim follow the
+    // Relight rig's key light (role=key).
+    body.rig_light = { azimuth: key.azimuth || 315,
+      elevation: key.elevation || 45, color: key.color,
+      intensity: key.intensity || 1.6,
+      role: key.role || "key", kind: key.kind || "point" };
+  } else if (key) {
+    const az = (key.azimuth || 315) * Math.PI / 180;
+    const el = (key.elevation || 45) * Math.PI / 180;
+    body.light_position = [Math.sin(az) * Math.cos(el),
+      Math.sin(el), Math.cos(az) * Math.cos(el)];
+  }
   if (st.characterIsJob) body.job_dir = st.character;
   else body.character = st.character;
+  return body;
+}
+const refreshStagePreview = debounce(async () => {
+  const st = S.stage;
+  if (!st.character || !st.plate) { st.preview = null; return; }
+  const body = stageBody();
   try {
     const r = await api("POST", "/api/stage", body);
     st.preview = r.path;
     st.warnings = warnList(r.warnings);
-    if (S.section === "stage") render();
+    if (S.section === "stage") {
+      const img = $("[data-source-img]");
+      if (S.playing && img) img.src = fileUrl(r.path, true);
+      else if (!S.playing) render();
+    }
   } catch (err) {
     st.warnings = [err.message];
     if (S.section === "stage") render();
@@ -1188,9 +1737,32 @@ function viewStage() {
     ${sliderRow("stage:centerX", "Centre X", st.centerX, 0, 1, 0.005)}
     ${sliderRow("stage:bottomY", "Feet Y", st.bottomY, 0, 1.2, 0.005)}
     <div class="panel-title">Shadow &amp; rim</div>
-    ${sliderRow("stage:shadowOpacity", "Shadow", st.shadowOpacity, 0, 1, 0.01)}
+    ${sliderRow("stage:shadowOpacity", "Shadow opacity", st.shadowOpacity, 0, 1, 0.01)}
     ${sliderRow("stage:shadowSoftness", "Softness", st.shadowSoftness, 0, 40, 0.5)}
+    ${sliderRow("stage:shadowLength", "Shadow length", st.shadowLength, 0.1, 3, 0.05)}
+    ${sliderRow("stage:shadowDirection", "Direction offset°", st.shadowDirection, -90, 90, 1)}
+    ${sliderRow("stage:shadowContact", "Contact", st.shadowContact, 0, 2, 0.05)}
+    ${sliderRow("stage:shadowFloor", "Floor offset", st.shadowFloor, -0.2, 0.4, 0.01)}
+    <div class="slider-row"><label>Shadow colour</label>
+      <input type="color" value="${esc(st.shadowColor || "#334466")}"
+        data-color="stage:shadowColor">
+      <button class="btn btn-sm" data-action="stage-shadow-auto">
+        Auto (rig)</button></div>
     ${sliderRow("stage:rimStrength", "Rim", st.rimStrength, 0, 2, 0.01)}
+    <label class="check-row">
+      <input type="checkbox" data-stage-toggle="rigFollow"
+        ${st.rigFollow ? "checked" : ""}>
+      Shadow + rim follow Relight rig key (direction, colour,
+      intensity)</label>
+    <div class="panel-title">Colour match (character → plate)</div>
+    ${sliderRow("stage:colorMatch", "Colour match", st.colorMatch, 0, 1, 0.01)}
+    ${sliderRow("stage:temperatureMatch", "Temperature", st.temperatureMatch, -1, 1, 0.01)}
+    ${sliderRow("stage:brightnessMatch", "Brightness", st.brightnessMatch, -1, 1, 0.01)}
+    ${sliderRow("stage:saturationMatch", "Saturation", st.saturationMatch, -1, 1, 0.01)}
+    <div class="panel-title">Blend character</div>
+    ${sliderRow("stage:blendScreen", "Screen", st.blendScreen, 0, 1, 0.01)}
+    ${sliderRow("stage:blendMultiply", "Multiply", st.blendMultiply, 0, 1, 0.01)}
+    ${sliderRow("stage:blendOverlay", "Overlay", st.blendOverlay, 0, 1, 0.01)}
     <p class="small muted">Shadow direction follows the Relight rig's
       key light — aim it in Relight and the stage shadow follows.</p>
     ${st.warnings.slice(0, 3).map((w) =>
@@ -1230,19 +1802,7 @@ async function saveStage() {
   const out = await bridge.saveFile("amvfx-stage.png",
     [{ name: "PNG image", extensions: ["png"] }]);
   if (!out) return;
-  const keyLight = ((S.relightSettings || {}).lights || [])
-    .find((l) => l.name === "key") || {};
-  const az = (keyLight.azimuth || 315) * Math.PI / 180;
-  const el = (keyLight.elevation || 45) * Math.PI / 180;
-  const body = { plate: st.plate, frame: S.frame, scale: st.scale,
-    center_x: st.centerX, bottom_y: st.bottomY,
-    shadow_opacity: st.shadowOpacity,
-    shadow_softness: st.shadowSoftness,
-    rim_strength: st.rimStrength, out,
-    light_position: [Math.sin(az) * Math.cos(el), Math.sin(el),
-      Math.cos(az) * Math.cos(el)] };
-  if (st.characterIsJob) body.job_dir = st.character;
-  else body.character = st.character;
+  const body = { ...stageBody(), out };
   try {
     const r = await api("POST", "/api/stage", body);
     st.savedPath = r.path || out;
@@ -1268,6 +1828,47 @@ function makeChainLayer(effectId) {
 function pushChainUndo() {
   S.chainUndo.push(JSON.stringify(S.chain));
   if (S.chainUndo.length > 40) S.chainUndo.shift();
+  S.chainRedo = [];
+}
+function undoChain() {
+  const prev = S.chainUndo.pop();
+  if (!prev) { toast("Nothing to undo in the chain."); return; }
+  S.chainRedo.push(JSON.stringify(S.chain));
+  S.chain = JSON.parse(prev);
+  S.selectedChainUid = (S.chain[0] || {}).uid || null;
+  toast(`Undone — ${S.chain.length} tool(s) in chain.`);
+  render(); refreshColorPreview();
+}
+function redoChain() {
+  const next = S.chainRedo.pop();
+  if (!next) { toast("Nothing to redo in the chain."); return; }
+  S.chainUndo.push(JSON.stringify(S.chain));
+  S.chain = JSON.parse(next);
+  S.selectedChainUid = (S.chain[0] || {}).uid || null;
+  toast(`Redone — ${S.chain.length} tool(s) in chain.`);
+  render(); refreshColorPreview();
+}
+function pushTimelineUndo() {
+  if (!S.timeline.doc) return;
+  S.timelineUndo.push(JSON.stringify(S.timeline.doc));
+  if (S.timelineUndo.length > 40) S.timelineUndo.shift();
+  S.timelineRedo = [];
+}
+function undoTimeline() {
+  const prev = S.timelineUndo.pop();
+  if (!prev) { toast("Nothing to undo in the timeline."); return; }
+  S.timelineRedo.push(JSON.stringify(S.timeline.doc));
+  S.timeline.doc = JSON.parse(prev);
+  toast("Timeline undone.");
+  render(); validateTimeline(); refreshTimelineFrame();
+}
+function redoTimeline() {
+  const next = S.timelineRedo.pop();
+  if (!next) { toast("Nothing to redo in the timeline."); return; }
+  S.timelineUndo.push(JSON.stringify(S.timeline.doc));
+  S.timeline.doc = JSON.parse(next);
+  toast("Timeline redone.");
+  render(); validateTimeline(); refreshTimelineFrame();
 }
 function addToChain(effectId, select) {
   pushChainUndo();
@@ -1297,29 +1898,91 @@ function starterChain() {
   render();
   refreshColorPreview();
 }
-const refreshColorPreview = debounce(async () => {
+/* Live colour preview (v0.317.2): slider/control drags render
+   a 384px fast preview coalesced latest-wins (one in flight,
+   one pending — never a queue of stale frames), release renders
+   960px. Identical stack+frame+width hits a small cache.
+   Latency + mode are named in the transport. */
+const colorPreviewCache = new Map();
+let colorPreviewInFlight = false, colorPreviewPending = null;
+async function runColorPreview(fast) {
   if (!S.chain.length) { S.colorPreview = null; return; }
   if (!S.job && !(S.clip && S.clip.framePath)) return;
-  const token = ++refreshColorPreview.token;
-  const body = { stack: S.chain, preview_width: 960,
+  if (colorPreviewInFlight) { colorPreviewPending = fast; return; }
+  const width = fast ? 384 : 960;
+  const key = JSON.stringify([S.chain, S.frame, width,
+    S.job ? S.job.dir : S.clip.framePath, S.colourMgmt]);
+  const hit = colorPreviewCache.get(key);
+  if (hit) {
+    S.colorPreview = hit.path; S.colorScopes = hit.scopes;
+    S.colorBeforeScopes = hit.beforeScopes;
+    S.colorNotes = hit.notes; S.colorPreviewMs = 0;
+    S.colorPreviewMode = fast ? "fast 384px (cached)"
+      : "full 960px (cached)";
+    const img = $("[data-source-img]");
+    if (img && S.section === "color" && !S.colorBefore) {
+      img.src = fileUrl(hit.path, true);
+    }
+    const ms = $("[data-color-preview-ms]");
+    if (ms) ms.textContent = `preview ${S.colorPreviewMode} · 0ms`;
+    return;
+  }
+  colorPreviewInFlight = true;
+  const started = performance.now();
+  const body = { stack: S.chain, preview_width: width,
     colour_mgmt: S.colourMgmt };
   if (S.job) { body.job_dir = S.job.dir; body.frame = S.frame; }
   else body.image = S.clip.framePath;
   try {
     const r = await api("POST", "/api/effects/apply", body);
-    if (token !== refreshColorPreview.token) return;
+    S.colorPreviewMs = Math.round(performance.now() - started);
+    S.colorPreviewMode = fast ? "fast 384px" : "full 960px";
     S.colorPreview = r.path;
     S.colorNotes = warnList(r.notes);
     S.colorScopes = r.scopes || null;
-    if (S.section === "color") render();
+    S.colorBeforeScopes = r.before_scopes || null;
+    colorPreviewCache.set(key, { path: r.path, scopes: S.colorScopes,
+      beforeScopes: S.colorBeforeScopes, notes: S.colorNotes });
+    if (colorPreviewCache.size > 24) {
+      colorPreviewCache.delete(colorPreviewCache.keys().next().value);
+    }
+    if (S.section === "color") {
+      const img = $("[data-source-img]");
+      if (img && !S.colorBefore) img.src = fileUrl(r.path, true);
+      const ms = $("[data-color-preview-ms]");
+      if (ms) {
+        ms.textContent = `preview ${S.colorPreviewMode} · ` +
+          `${S.colorPreviewMs}ms`;
+      }
+      const hist = $("[data-levels-hist]");
+      if (hist) drawHistogram(hist, S.colorBeforeScopes || {});
+      const scope = $("[data-scope='histogram']");
+      if (scope && S.colorScopes) drawHistogram(scope, S.colorScopes);
+    }
   } catch (err) {
-    if (token === refreshColorPreview.token) {
-      S.colorNotes = [err.message];
-      if (S.section === "color") render();
+    S.colorNotes = [err.message];
+    if (S.section === "color") render();
+  } finally {
+    colorPreviewInFlight = false;
+    if (colorPreviewPending !== null) {
+      const pendingFast = colorPreviewPending;
+      colorPreviewPending = null;
+      runColorPreview(pendingFast);
     }
   }
-}, 280);
-refreshColorPreview.token = 0;
+}
+const refreshColorPreviewFast = debounce(
+  () => runColorPreview(true), 40);
+function refreshColorPreview(fast) {
+  if (fast) refreshColorPreviewFast();
+  else {
+    // Release wins: a queued fast drag preview must not land
+    // after the full render and downgrade it.
+    refreshColorPreviewFast.cancel();
+    if (colorPreviewPending === true) colorPreviewPending = false;
+    runColorPreview(false);
+  }
+}
 
 function colorBrowserHtml() {
   const search = `<div class="search-box">${icon("search")}
@@ -1347,19 +2010,24 @@ function colorBrowserHtml() {
           data-action="clear-color-search">Clear search</button></div></div>`;
     }
     const thumb = (name) => S.lookThumbs && S.lookThumbs[name]
-      ? `<img src="${esc(fileUrl(S.lookThumbs[name]))}" alt="">` : "";
+      ? `<img src="${esc(fileUrl(S.lookThumbs[name], true))}" alt="">` : "";
+    const presetThumb = (name) => S.presetThumbsColor &&
+      S.presetThumbsColor[name]
+      ? `<img src="${esc(fileUrl(S.presetThumbsColor[name], true))}"
+          alt="">` : "";
     return search + `
       <p class="small muted">${S.looks.length} looks ·
         ${presets.length} starter looks (tool stacks).
         ${S.job || S.clip
           ? `<button class="btn btn-ghost btn-sm" data-action="look-thumbs"
                ${S.lookThumbsBusy ? "disabled" : ""}>
-               ${S.lookThumbsBusy ? "Rendering…" : "Preview on my frame"}</button>`
+               ${S.lookThumbsBusy ? "Rendering…" : "Refresh previews on my frame"}</button>`
           : "Open a clip/job to preview looks on your frame."}</p>
       ${presets.length ? `<div class="panel-title">Starter looks (stacks)</div>
         <div class="look-grid">${presets.map((name) => `
           <button class="look-card" data-action="apply-stack-preset"
             data-preset="${esc(name)}">
+            ${presetThumb(name)}
             <span class="look-name">${esc(name)}</span>
             <div class="micro faint">${esc(((S.effects.preset_categories || {})[name]) || "Stack")}</div>
           </button>`).join("")}</div>` : ""}
@@ -1413,6 +2081,528 @@ function colorBrowserHtml() {
         ${icon("plus", "icon-sm")}
       </div>`).join("")}</div>`;
 }
+/* ---- Interactive colour controls (v0.317.2) ----
+   Levels arrows, Curves points, LGG wheels, qualifier hue
+   window, XY pads (vignette/CA/god-rays/shadow/balance) and the
+   LUT folder browser. Every drag writes the same layer.params
+   the engine renders and calls the fast live preview; release
+   renders full width. No control is decorative. */
+const CURVE_CHANNELS = [
+  ["master", "RGB", "#F2F3F5"], ["red", "R", "#FF5A5A"],
+  ["green", "G", "#4ADE80"], ["blue", "B", "#5A8CFF"]];
+function curvePoints(layer, key, xMax, yMax) {
+  const raw = layer.params[key];
+  if (Array.isArray(raw) && raw.length >= 2) {
+    return raw.map((p) => [Number(p[0]), Number(p[1])])
+      .sort((a, b) => a[0] - b[0]);
+  }
+  return key === "master" || xMax === 1
+    ? [[0, 0], [xMax, yMax === 1 ? 1 : yMax / 3]]
+    : [[0, 1], [xMax, 1]];
+}
+function curveEditorHtml(layer, channels, xMax, yMax, yBase) {
+  const active = channels.some(([k]) => k === S.curveChannel)
+    ? S.curveChannel : channels[0][0];
+  const lines = channels.map(([key, label, color]) => {
+    const pts = curvePoints(layer, key, xMax, yMax);
+    const d = pts.map(([x, y], i) =>
+      `${i ? "L" : "M"}${(x / xMax * 100).toFixed(2)} ` +
+      `${(100 - y / yMax * 100).toFixed(2)}`).join(" ");
+    const dots = key === active ? pts.map(([x, y], i) =>
+      `<circle class="curve-point" data-curve-point="${i}"
+        data-curve-key="${key}" cx="${x / xMax * 100}"
+        cy="${100 - y / yMax * 100}" r="3.2" fill="${color}"
+        tabindex="0" role="slider"
+        aria-label="${label} curve point ${i + 1}"></circle>`).join("")
+      : "";
+    return `<path d="${d}" fill="none" stroke="${color}"
+      stroke-width="${key === active ? 2.2 : 1.2}"
+      opacity="${key === active ? 1 : 0.55}"
+      vector-effect="non-scaling-stroke"></path>${dots}`;
+  }).join("");
+  const baseY = 100 - (yBase / yMax * 100);
+  return `<div class="curve-editor" data-curve-editor
+      data-x-max="${xMax}" data-y-max="${yMax}">
+    <div class="seg" role="tablist" aria-label="Curve channel">
+      ${channels.map(([key, label, color]) =>
+        `<button data-action="curve-channel" data-channel="${key}"
+          class="${key === active ? "active" : ""}"
+          style="color:${color}">${label}</button>`).join("")}
+      <button data-action="curve-reset" title="Reset this channel">
+        Reset</button>
+    </div>
+    <svg class="curve-svg" data-curve-svg viewBox="0 0 100 100"
+      preserveAspectRatio="none" role="application"
+      aria-label="Curve editor: drag points, click to add,
+        right-click a point to remove">
+      ${[25, 50, 75].map((v) =>
+        `<line x1="${v}" y1="0" x2="${v}" y2="100" class="curve-grid"/>
+         <line x1="0" y1="${v}" x2="100" y2="${v}" class="curve-grid"/>`)
+        .join("")}
+      <line x1="0" y1="${baseY}" x2="100" y2="${baseY}"
+        class="curve-base"/>
+      ${lines}
+    </svg>
+    <p class="micro faint">Drag points · click empty space to add ·
+      right-click / double-click a point to remove.</p>
+  </div>`;
+}
+function levelsHtml(layer) {
+  const p = layer.params;
+  const black = p.black ?? 0, white = p.white ?? 1;
+  const mid = black + (p.midpoint ?? 0.5) * (white - black);
+  const arrow = (name, x, label, cls) =>
+    `<button class="levels-arrow ${cls}" data-levels-arrow="${name}"
+      style="left:${clamp(x, 0, 1) * 100}%" title="${label}"
+      aria-label="${label}"></button>`;
+  return `<div class="levels-editor" data-levels-editor>
+    <canvas class="levels-hist" data-levels-hist width="280"
+      height="86"></canvas>
+    <div class="levels-track" data-levels-track="input">
+      ${arrow("black", black, "Input black point", "is-black")}
+      ${arrow("midpoint", mid, "Midpoint (gamma)", "is-mid")}
+      ${arrow("white", white, "Input white point", "is-white")}
+    </div>
+    <div class="levels-readout mono" data-levels-readout>
+      in ${Math.round(black * 255)} · mid ${(p.midpoint ?? 0.5)
+        .toFixed(2)} · ${Math.round(white * 255)}</div>
+    <div class="levels-track is-output" data-levels-track="output">
+      ${arrow("out_black", p.out_black ?? 0, "Output black", "is-black")}
+      ${arrow("out_white", p.out_white ?? 1, "Output white", "is-white")}
+    </div>
+    <p class="micro faint">Drag the arrows (AE-style): black / gamma /
+      white on the histogram, output range below.</p>
+  </div>`;
+}
+const WHEELS = [
+  ["lift", "Lift", 0.5], ["gamma", "Gamma", 1],
+  ["gain", "Gain", 1], ["offset", "Offset", 0.5]];
+function wheelHtml(layer, [key, label, scale]) {
+  const r = layer.params[`${key}_r`] ?? 0;
+  const g = layer.params[`${key}_g`] ?? 0;
+  const b = layer.params[`${key}_b`] ?? 0;
+  const mean = (r + g + b) / 3;
+  const dx = clamp((r - b) / (2 * scale), -1, 1);
+  const dy = clamp((g - (r + b) / 2) / (1.5 * scale), -1, 1);
+  return `<div class="wheel-cell">
+    <div class="wheel" data-wheel="${key}" data-wheel-scale="${scale}"
+      role="slider" tabindex="0" aria-label="${label} colour wheel"
+      title="${label}: drag toward a colour, double-click resets">
+      <span class="wheel-dot" style="left:${50 + dx * 42}%;
+        top:${50 - dy * 42}%"></span>
+    </div>
+    <div class="wheel-label">${label}</div>
+    <input type="range" data-wheel-master="${key}"
+      min="${key === "gamma" ? 0.2 : key === "gain" ? 0 : -0.5}"
+      max="${key === "gamma" || key === "gain" ? 3 : 0.5}"
+      step="0.01" value="${mean.toFixed(3)}"
+      aria-label="${label} master">
+  </div>`;
+}
+function xyPadHtml(layer, xKey, yKey, label, extra) {
+  const x = layer.params[xKey] ?? 0.5, y = layer.params[yKey] ?? 0.5;
+  return `<div class="xy-pad" data-xy-pad data-x-key="${xKey}"
+      data-y-key="${yKey}" role="slider" tabindex="0"
+      aria-label="${label}" title="${label}: drag the centre">
+    ${extra || ""}
+    <span class="xy-dot" style="left:${clamp(x, 0, 1) * 100}%;
+      top:${clamp(y, 0, 1) * 100}%"></span>
+    <span class="xy-label">${esc(label)}</span>
+  </div>`;
+}
+function qualifierHtml(layer) {
+  const p = layer.params;
+  const center = (p.hue_center ?? 35) / 360;
+  const width = clamp((p.hue_width ?? 70) / 360, 0.02, 1);
+  return `<div class="qualifier-editor">
+    <div class="hue-bar" data-hue-bar role="slider" tabindex="0"
+      aria-label="Qualifier hue window">
+      <span class="hue-window" data-hue-window
+        style="left:${clamp(center - width / 2, 0, 1) * 100}%;
+          width:${width * 100}%"></span>
+      <span class="hue-center" data-hue-center
+        style="left:${center * 100}%"></span>
+    </div>
+    <p class="micro faint">Drag the window to pick the hue range ·
+      drag its edges to widen/narrow · Show mask (below) previews
+      the selection.</p>
+  </div>`;
+}
+function lutBrowserHtml(layer) {
+  const lib = S.lutLib;
+  const applied = layer.lut ? layer.lut.name : "";
+  const cards = lib && lib.luts.length ? lib.luts.map((entry) => {
+    const thumb = S.lutThumbs[entry.file];
+    const err = entry.error || S.lutErrors[entry.file];
+    return `<button class="lut-card ${applied === entry.name
+        ? "selected" : ""}" data-action="lut-apply"
+        data-lut-file="${esc(entry.file)}" ${err ? "disabled" : ""}
+        title="${esc(err || entry.path)}">
+      ${thumb ? `<img src="${esc(fileUrl(thumb, true))}" alt="">`
+        : `<span class="lut-no-thumb">${err ? "bad .cube"
+            : "no frame"}</span>`}
+      <span class="look-name">${esc(entry.title || entry.name)}</span>
+      <span class="micro faint">${entry.size
+        ? `${entry.size}³` : ""}${applied === entry.name
+        ? " · applied" : ""}${err ? ` · ${esc(err)}` : ""}</span>
+    </button>`;
+  }).join("") : "";
+  return `<div class="lut-browser" data-lut-browser>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-sm btn-primary" data-action="lut-find">
+        ${icon("folder-open", "icon-sm")} Find LUT…</button>
+      <button class="btn btn-sm" data-action="lut-open-folder">
+        Open LUT Folder</button>
+      <button class="btn btn-sm btn-ghost" data-action="lut-refresh">
+        ${icon("refresh-cw", "icon-sm")} Refresh</button>
+      ${layer.lut ? `<button class="btn btn-sm btn-ghost"
+        data-action="lut-clear">Clear</button>` : ""}
+    </div>
+    <p class="small muted">${applied
+      ? `Applied: <strong>${esc(applied)}</strong>. `
+      : "No LUT applied yet. "}Drop .cube files into
+      <span class="mono">${esc(lib ? lib.dir : "~/.amvfx/luts")}</span>
+      — the list auto-syncs${S.job || S.clip
+        ? " and previews render on your current frame" : ""}.</p>
+    ${cards ? `<div class="look-grid">${cards}</div>`
+      : `<div class="note">No .cube files in the LUT folder yet.
+          <div style="margin-top:8px">
+            <button class="btn btn-sm" data-action="lut-find">
+              Find a LUT on this computer…</button>
+            <button class="btn btn-sm" data-action="lut-open-folder">
+              Open the folder to drop files in</button>
+          </div></div>`}
+  </div>`;
+}
+async function refreshLutLibrary(withPreviews) {
+  try {
+    const body = { action: withPreviews ? "previews" : "list",
+      frame: S.frame };
+    if (withPreviews) {
+      if (S.job) body.job_dir = S.job.dir;
+      else if (S.clip && S.clip.framePath) {
+        body.image = S.clip.framePath;
+      }
+    }
+    const r = await api("POST", "/api/luts", body);
+    const changed = r.signature !== S.lutSig;
+    S.lutLib = r; S.lutSig = r.signature;
+    if (r.thumbs) S.lutThumbs = r.thumbs;
+    if (r.errors) S.lutErrors = r.errors;
+    return changed;
+  } catch (err) {
+    S.lutErrors = { _library: err.message };
+    return false;
+  }
+}
+const HANDLED_PARAMS = {
+  "pass.levels": ["black", "white", "midpoint", "out_black",
+    "out_white"],
+  "colour.curves": ["master", "red", "green", "blue"],
+  "colour.hue_vs": ["sat_points", "lum_points"],
+  "colour.lift_gamma_gain": ["lift_r", "lift_g", "lift_b",
+    "gamma_r", "gamma_g", "gamma_b", "gain_r", "gain_g", "gain_b",
+    "offset_r", "offset_g", "offset_b"],
+  "colour.qualifier": ["hue_center", "hue_width"],
+  "colour.balance": ["temperature", "tint"],
+  "fx.vignette": ["centre_x", "centre_y"],
+  "fx.chromatic_aberration": ["centre_x", "centre_y"],
+  "relight.god_rays": ["source_x", "source_y"],
+  "fx.drop_shadow": ["offset_x", "offset_y"],
+};
+function specialControlHtml(layer) {
+  switch (layer.effect_id) {
+    case "pass.levels": return levelsHtml(layer);
+    case "colour.curves":
+      return curveEditorHtml(layer, CURVE_CHANNELS, 1, 1, 0);
+    case "colour.hue_vs":
+      return curveEditorHtml(layer,
+        [["sat_points", "Hue→Sat", "#FF6B96"],
+         ["lum_points", "Hue→Lum", "#FFD166"]], 360, 3, 1);
+    case "colour.lift_gamma_gain":
+      return `<div class="wheel-grid">${WHEELS.map((w) =>
+        wheelHtml(layer, w)).join("")}</div>
+        <p class="micro faint">Wheels: drag toward a colour;
+          slider under each is its master (all channels).</p>`;
+    case "colour.qualifier": return qualifierHtml(layer);
+    case "colour.lut": return lutBrowserHtml(layer);
+    case "colour.balance":
+      return `<div class="xy-pad is-balance" data-xy-pad
+          data-x-key="temperature" data-y-key="tint"
+          data-x-range="-1,1" data-y-range="1,-1" role="slider"
+          tabindex="0" aria-label="Temperature and tint pad"
+          title="Drag: left cool / right warm, up green / down magenta">
+        <span class="xy-dot" style="left:${50 +
+          (layer.params.temperature ?? 0) * 42}%;top:${50 -
+          (layer.params.tint ?? 0) * 42}%"></span>
+        <span class="xy-label">Cool ↔ Warm · Tint</span></div>`;
+    case "fx.vignette":
+      return xyPadHtml(layer, "centre_x", "centre_y",
+        "Vignette centre",
+        `<span class="vignette-ellipse" style="width:${(layer
+          .params.size ?? 0.7) * 100}%;height:${(layer.params.size
+          ?? 0.7) * 100}%;left:${(layer.params.centre_x ?? 0.5)
+          * 100}%;top:${(layer.params.centre_y ?? 0.5) * 100}%">
+          </span>`);
+    case "fx.chromatic_aberration":
+      return xyPadHtml(layer, "centre_x", "centre_y",
+        "Aberration centre");
+    case "relight.god_rays":
+      return xyPadHtml(layer, "source_x", "source_y", "Ray source");
+    case "fx.drop_shadow":
+      return `<div class="xy-pad" data-xy-pad data-x-key="offset_x"
+          data-y-key="offset_y" data-x-range="-0.5,0.5"
+          data-y-range="-0.5,0.5" role="slider" tabindex="0"
+          aria-label="Shadow offset pad">
+        <span class="xy-dot" style="left:${50 +
+          (layer.params.offset_x ?? 0) * 84}%;top:${50 +
+          (layer.params.offset_y ?? 0) * 84}%"></span>
+        <span class="xy-label">Shadow offset</span></div>`;
+    case "fx.grain":
+      return `<canvas class="grain-swatch" data-grain-swatch
+          width="280" height="54"></canvas>
+        <p class="micro faint">Grain swatch at the current amount /
+          size / mono — the frame preview carries the real grain.</p>`;
+    default: return "";
+  }
+}
+function selectedLayer() {
+  return S.chain.find((l) => l.uid === S.selectedChainUid) || null;
+}
+function dragXY(el, ev, onMove, onUp) {
+  ev.preventDefault();
+  const rect = el.getBoundingClientRect();
+  const width = rect.width || 260, height = rect.height || 260;
+  const pos = (e) => [clamp((e.clientX - rect.left) / width, 0, 1),
+    clamp((e.clientY - rect.top) / height, 0, 1)];
+  onMove(...pos(ev), ev);
+  const move = (e) => onMove(...pos(e), e);
+  const up = (e) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    if (onUp) onUp(...pos(e), e);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+function wireColorControls() {
+  const layer = selectedLayer();
+  if (!layer || S.section !== "color") return;
+  const hist = $("[data-levels-hist]");
+  if (hist) drawHistogram(hist, S.colorBeforeScopes || S.colorScopes
+    || {});
+  const grain = $("[data-grain-swatch]");
+  if (grain) {
+    const ctx = grain.getContext("2d");
+    if (ctx) {
+      const amount = layer.params.amount ?? 0.5;
+      const size = Math.max(1, Math.round(layer.params.size ?? 1));
+      let seed = 42;
+      const rnd = () => (seed = (seed * 1103515245 + 12345)
+        % 2147483648) / 2147483648;
+      ctx.fillStyle = "#808080";
+      ctx.fillRect(0, 0, grain.width, grain.height);
+      for (let y = 0; y < grain.height; y += size) {
+        for (let x = 0; x < grain.width; x += size) {
+          const v = 128 + (rnd() - 0.5) * 255 * amount;
+          ctx.fillStyle = layer.params.mono === false
+            ? `rgb(${v},${128 + (rnd() - 0.5) * 255 * amount},` +
+              `${128 + (rnd() - 0.5) * 255 * amount})`
+            : `rgb(${v},${v},${v})`;
+          ctx.fillRect(x, y, size, size);
+        }
+      }
+    }
+  }
+  $$("[data-levels-arrow]").forEach((arrow) => {
+    arrow.addEventListener("pointerdown", (ev) => {
+      const track = arrow.closest("[data-levels-track]");
+      const name = arrow.dataset.levelsArrow;
+      dragXY(track, ev, (x) => {
+        const p = layer.params;
+        if (name === "black") {
+          p.black = clamp(x, 0, (p.white ?? 1) - 0.01);
+        } else if (name === "white") {
+          p.white = clamp(x, (p.black ?? 0) + 0.01, 1);
+        } else if (name === "midpoint") {
+          const span = (p.white ?? 1) - (p.black ?? 0);
+          p.midpoint = clamp((x - (p.black ?? 0)) / span, 0.05, 0.95);
+        } else if (name === "out_black") {
+          p.out_black = clamp(x, 0, (p.out_white ?? 1) - 0.01);
+        } else {
+          p.out_white = clamp(x, (p.out_black ?? 0) + 0.01, 1);
+        }
+        arrow.style.left = `${clamp(name === "midpoint"
+          ? (p.black ?? 0) + p.midpoint *
+            ((p.white ?? 1) - (p.black ?? 0))
+          : p[name], 0, 1) * 100}%`;
+        const readout = $("[data-levels-readout]");
+        if (readout) {
+          readout.textContent = `in ${Math.round((p.black ?? 0)
+            * 255)} · mid ${(p.midpoint ?? 0.5).toFixed(2)} · ` +
+            `${Math.round((p.white ?? 1) * 255)}`;
+        }
+        refreshColorPreview(true);
+      }, () => { render(); refreshColorPreview(); });
+    });
+  });
+  const svg = $("[data-curve-svg]");
+  if (svg) {
+    const editor = svg.closest("[data-curve-editor]");
+    const xMax = Number(editor.dataset.xMax);
+    const yMax = Number(editor.dataset.yMax);
+    const key = () => (S.curveChannel in layer.params
+      || ["master", "red", "green", "blue", "sat_points",
+        "lum_points"].includes(S.curveChannel))
+      ? S.curveChannel : Object.keys(layer.params)[0];
+    svg.addEventListener("pointerdown", (ev) => {
+      const dot = ev.target.closest("[data-curve-point]");
+      const k = dot ? dot.dataset.curveKey : key();
+      let pts = curvePoints(layer, k, xMax, yMax);
+      let idx = dot ? Number(dot.dataset.curvePoint) : -1;
+      if (ev.button === 2 && dot) return; // contextmenu removes
+      if (idx < 0) {
+        const rect = svg.getBoundingClientRect();
+        const x = clamp((ev.clientX - rect.left) /
+          (rect.width || 260), 0, 1) * xMax;
+        const y = (1 - clamp((ev.clientY - rect.top) /
+          (rect.height || 260), 0, 1)) * yMax;
+        pts.push([x, y]);
+        pts.sort((a, b) => a[0] - b[0]);
+        idx = pts.findIndex(([px, py]) => px === x && py === y);
+        layer.params[k] = pts;
+      }
+      dragXY(svg, ev, (x01, y01) => {
+        pts = curvePoints(layer, k, xMax, yMax);
+        const lo = idx > 0 ? pts[idx - 1][0] + xMax * 0.001 : 0;
+        const hi = idx < pts.length - 1
+          ? pts[idx + 1][0] - xMax * 0.001 : xMax;
+        pts[idx] = [clamp(x01 * xMax, lo, hi),
+          clamp((1 - y01) * yMax, 0, yMax)];
+        layer.params[k] = pts;
+        const circle = svg.querySelector(
+          `[data-curve-point="${idx}"]`);
+        if (circle) {
+          circle.setAttribute("cx", pts[idx][0] / xMax * 100);
+          circle.setAttribute("cy", 100 - pts[idx][1] / yMax * 100);
+        }
+        refreshColorPreview(true);
+      }, () => { render(); refreshColorPreview(); });
+    });
+    const removePoint = (ev) => {
+      const dot = ev.target.closest("[data-curve-point]");
+      if (!dot) return;
+      ev.preventDefault();
+      const k = dot.dataset.curveKey;
+      const pts = curvePoints(layer, k, xMax, yMax);
+      if (pts.length <= 2) {
+        setStatus("A curve keeps at least its two end points.",
+          "warn");
+        return;
+      }
+      pts.splice(Number(dot.dataset.curvePoint), 1);
+      layer.params[k] = pts;
+      render(); refreshColorPreview();
+    };
+    svg.addEventListener("contextmenu", removePoint);
+    svg.addEventListener("dblclick", removePoint);
+  }
+  $$("[data-wheel]").forEach((wheel) => {
+    const key = wheel.dataset.wheel;
+    const scale = Number(wheel.dataset.wheelScale);
+    const apply = (x01, y01) => {
+      const dx = clamp((x01 - 0.5) * 2, -1, 1) * scale;
+      const dy = clamp((0.5 - y01) * 2, -1, 1) * scale;
+      const mean = ((layer.params[`${key}_r`] ?? 0) +
+        (layer.params[`${key}_g`] ?? 0) +
+        (layer.params[`${key}_b`] ?? 0)) / 3;
+      const dg = dy / 1.5;
+      layer.params[`${key}_r`] = mean + (dx - dg) / 2;
+      layer.params[`${key}_g`] = mean + dg;
+      layer.params[`${key}_b`] = mean + (-dg - dx) / 2;
+      const dot = $(".wheel-dot", wheel);
+      if (dot) {
+        dot.style.left = `${50 + clamp(dx / scale, -1, 1) * 42}%`;
+        dot.style.top = `${50 - clamp(dy / scale, -1, 1) * 42}%`;
+      }
+      refreshColorPreview(true);
+    };
+    wheel.addEventListener("pointerdown", (ev) =>
+      dragXY(wheel, ev, apply,
+        () => { render(); refreshColorPreview(); }));
+    wheel.addEventListener("dblclick", () => {
+      const neutral = key === "gamma" || key === "gain" ? 1 : 0;
+      for (const c of "rgb") layer.params[`${key}_${c}`] = neutral;
+      render(); refreshColorPreview();
+    });
+  });
+  $$("[data-wheel-master]").forEach((slider) => {
+    slider.addEventListener("input", () => {
+      const key = slider.dataset.wheelMaster;
+      const mean = ((layer.params[`${key}_r`] ?? 0) +
+        (layer.params[`${key}_g`] ?? 0) +
+        (layer.params[`${key}_b`] ?? 0)) / 3;
+      const delta = Number(slider.value) - mean;
+      for (const c of "rgb") {
+        layer.params[`${key}_${c}`] =
+          (layer.params[`${key}_${c}`] ?? 0) + delta;
+      }
+      refreshColorPreview(true);
+    });
+    slider.addEventListener("change", () => {
+      render(); refreshColorPreview();
+    });
+  });
+  $$("[data-xy-pad]").forEach((pad) => {
+    pad.addEventListener("pointerdown", (ev) => {
+      const [xLo, xHi] = (pad.dataset.xRange || "0,1")
+        .split(",").map(Number);
+      const [yLo, yHi] = (pad.dataset.yRange || "0,1")
+        .split(",").map(Number);
+      dragXY(pad, ev, (x01, y01) => {
+        layer.params[pad.dataset.xKey] = xLo + x01 * (xHi - xLo);
+        layer.params[pad.dataset.yKey] = yLo + y01 * (yHi - yLo);
+        const dot = $(".xy-dot", pad);
+        if (dot) {
+          dot.style.left = `${x01 * 100}%`;
+          dot.style.top = `${y01 * 100}%`;
+        }
+        refreshColorPreview(true);
+      }, () => { render(); refreshColorPreview(); });
+    });
+  });
+  const hueBar = $("[data-hue-bar]");
+  if (hueBar) {
+    hueBar.addEventListener("pointerdown", (ev) => {
+      const p = layer.params;
+      const center0 = (p.hue_center ?? 35) / 360;
+      const width0 = clamp((p.hue_width ?? 70) / 360, 0.02, 1);
+      const rect = hueBar.getBoundingClientRect();
+      const x0 = clamp((ev.clientX - rect.left) /
+        (rect.width || 260), 0, 1);
+      const edge = Math.abs(x0 - (center0 - width0 / 2)) < 0.04
+        || Math.abs(x0 - (center0 + width0 / 2)) < 0.04;
+      dragXY(hueBar, ev, (x) => {
+        if (edge) {
+          p.hue_width = clamp(Math.abs(x - center0) * 2, 0.02, 1)
+            * 360;
+        } else {
+          p.hue_center = clamp(x, 0, 1) * 360;
+        }
+        const win = $("[data-hue-window]");
+        const cen = $("[data-hue-center]");
+        const c = p.hue_center / 360;
+        const w = clamp(p.hue_width / 360, 0.02, 1);
+        if (win) {
+          win.style.left = `${clamp(c - w / 2, 0, 1) * 100}%`;
+          win.style.width = `${w * 100}%`;
+        }
+        if (cen) cen.style.left = `${c * 100}%`;
+        refreshColorPreview(true);
+      }, () => { render(); refreshColorPreview(); });
+    });
+  }
+}
 function chainInspectorHtml() {
   const layer = S.chain.find((l) => l.uid === S.selectedChainUid);
   if (!layer) {
@@ -1426,7 +2616,9 @@ function chainInspectorHtml() {
   }
   const fx = effectById(layer.effect_id);
   const groups = {};
+  const handled = HANDLED_PARAMS[layer.effect_id] || [];
   for (const [name, spec] of Object.entries((fx && fx.params) || {})) {
+    if (handled.includes(name)) continue;
     const group = spec.group || "Settings";
     (groups[group] = groups[group] || []).push([name, spec]);
   }
@@ -1456,8 +2648,9 @@ function chainInspectorHtml() {
       }
       if (typeof spec.min === "number" && typeof spec.max === "number") {
         return sliderRow(`param:${name}`, name, value,
-          spec.min, spec.max, spec.step || 0.01);
+          spec.min, spec.max, spec.step || (spec.integer ? 1 : 0.01));
       }
+      if (spec.type === "points") return "";
       return `<div class="field"><label>${esc(name)}</label>
         <input type="text" value="${esc(value)}"
           data-param-text="${esc(name)}"></div>`;
@@ -1478,6 +2671,7 @@ function chainInspectorHtml() {
         ${((S.effects || {}).targets || ["frame"]).map((t) =>
           `<option ${layer.target === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
       </select></div>
+    ${specialControlHtml(layer)}
     ${paramHtml}
     <div class="panel-title">Scopes</div>
     <canvas class="scope-canvas" data-scope="histogram" width="280" height="110"></canvas>
@@ -1561,6 +2755,7 @@ function viewColor() {
         <button class="btn btn-ghost btn-sm" data-action="before-toggle"
           title="Hold \\ or click to compare">
           ${icon("eye", "icon-sm")} ${S.colorBefore ? "After" : "Before"}</button>
+        <span class="small muted" data-color-preview-ms>${S.colorPreviewMs != null ? `preview ${esc(S.colorPreviewMode)} · ${S.colorPreviewMs}ms` : "live preview on drag"}</span>
         <span class="small muted">${S.chain.length} tool(s) in chain ·
           drag cards to reorder · Delete removes · Ctrl+Z undoes</span>
         <span style="flex:1"></span>
@@ -1625,6 +2820,7 @@ const refreshTimelineFrame = debounce(async () => {
       preview_width: 960 });
     if (token !== refreshTimelineFrame.token) return;
     S.timeline.preview = r.path;
+    S.timeline.previewFrame = S.timeline.frame;
     S.timeline.warnings = warnList(r.warnings);
     if (S.section === "timeline") {
       const img = $("[data-timeline-img]");
@@ -1637,12 +2833,110 @@ const refreshTimelineFrame = debounce(async () => {
       if (S.section === "timeline") render();
     }
   }
-}, 180);
+}, 90);
 refreshTimelineFrame.token = 0;
 
 function timelineLayersDisplay() {
   // Top layer = top row (display only; engine order is bottom→top).
   return (S.timeline.doc.layers || []).slice().reverse();
+}
+
+const BLEND_MODES = ["normal", "multiply", "screen", "overlay",
+  "add", "subtract", "divide", "soft_light", "hard_light",
+  "color_dodge", "color_burn", "linear_dodge", "darken",
+  "lighten", "difference"];
+async function importMediaToBin(paths) {
+  const tl = S.timeline.doc;
+  if (!tl || !paths || !paths.length) return;
+  try {
+    const r = await api("POST", "/api/timeline/media/probe",
+      { paths });
+    tl.media_bin = tl.media_bin || [];
+    let added = 0;
+    for (const entry of r.media || []) {
+      if (tl.media_bin.some((e) => e.path === entry.path)) continue;
+      let id = entry.id, n = 2;
+      while (tl.media_bin.some((e) => e.id === id)) {
+        id = `${entry.id}-${n++}`;
+      }
+      entry.id = id;
+      tl.media_bin.push(entry);
+      added++;
+    }
+    const errs = r.errors || [];
+    setStatus(added
+      ? `${added} file(s) in the media bin — Add to timeline ` +
+        "or drag onto the lanes." +
+        (errs.length ? ` Skipped: ${errs.join("; ")}` : "")
+      : (errs.join("; ") || "Already in the media bin."),
+      errs.length && !added ? "error" : "warn");
+    render();
+  } catch (err) { setStatus(err.message, "error"); }
+}
+function addBinEntryToTimeline(entry, startFrame) {
+  const tl = S.timeline.doc;
+  if (!tl || !entry) return;
+  const start = clamp(Math.round(
+    startFrame == null ? S.timeline.frame : startFrame),
+    0, Math.max(0, (tl.frames || 1) - 1));
+  const duration = Math.max(1, Math.min(
+    entry.frames || tl.frames, (tl.frames || 1) - start));
+  const layer = {
+    id: `${entry.id}-${Date.now() % 100000}`,
+    name: entry.name,
+    kind: entry.kind === "audio" ? "audio" : "media",
+    media: entry.path, media_kind: entry.kind,
+    waveform: entry.waveform || null, pass: null,
+    start_frame: start, in_frame: 0, duration_frames: duration,
+    enabled: true, guide: false, blend: "normal", opacity: 100,
+    effects: [], keyframes: [], transform: null, key: null,
+    unmult: null };
+  pushTimelineUndo();
+  tl.layers.push(layer);
+  S.timeline.selectedLayerId = layer.id;
+  setStatus(`${entry.name} added at frame ${start + 1} ` +
+    `(${duration}f, ${layer.kind} lane).`);
+  render(); validateTimeline(); refreshTimelineFrame();
+}
+function mediaBinHtml(tl) {
+  const bin = tl.media_bin || [];
+  const rows = bin.map((entry) => `
+    <div class="bin-row" draggable="true"
+      data-media-id="${esc(entry.id)}"
+      title="Drag onto the lanes, or Add at the playhead">
+      ${entry.thumb
+        ? `<img class="bin-thumb" src="${esc(fileUrl(entry.thumb))}"
+             alt="">`
+        : `<span class="bin-thumb bin-thumb-audio">${
+            icon("zap", "icon-sm")}</span>`}
+      <div class="row-main">
+        <div class="row-name">${esc(entry.name)}</div>
+        <div class="row-desc">${esc(entry.kind)}${
+          entry.width ? ` · ${entry.width}×${entry.height}` : ""}${
+          entry.frames > 1 ? ` · ${entry.frames}f` : ""}${
+          entry.has_audio ? " · audio" : ""}</div>
+      </div>
+      <button class="btn btn-sm" data-action="media-add"
+        data-media-id="${esc(entry.id)}">Add</button>
+      <button class="icon-btn" data-action="media-remove"
+        data-media-id="${esc(entry.id)}"
+        title="Remove from bin (layers stay)">${
+        icon("trash-2", "icon-sm")}</button>
+    </div>`).join("");
+  return `<aside class="media-bin" data-media-bin>
+    <div class="panel-title">Media bin</div>
+    <button class="btn btn-sm" data-action="media-import">
+      ${icon("plus", "icon-sm")} Import media…</button>
+    <p class="small muted">Drag video, image or audio files
+      here, then Add or drag them onto the lanes.</p>
+    <div class="row-list">${rows ||
+      `<div class="note">Bin is empty — import media or drop
+        video/image/audio files here, then Add or drag them onto
+        the lanes.
+        <div style="margin-top:8px"><button class="btn btn-sm"
+          data-action="media-import">Import media…</button></div>
+      </div>`}</div>
+  </aside>`;
 }
 function viewTimeline() {
   const tl = S.timeline.doc;
@@ -1701,9 +2995,26 @@ function viewTimeline() {
         <span class="badge">${esc(layer.kind)}${layer.guide ? " guide" : ""}</span>
       </div>
       <div class="lane-track" style="width:${trackWidth}px;flex:0 0 ${trackWidth}px">
-        <div class="lane-bar" data-layer-bar="${esc(layer.id)}"
-          style="left:${left}px;width:${width}px">
-          ${esc(layer.pass || layer.kind)} · ${dur}f</div>
+        <div class="lane-bar ${layer.kind === "audio" ? "audio" : ""}"
+          data-layer-bar="${esc(layer.id)}"
+          title="Drag to move · drag edges to trim"
+          style="left:${left}px;width:${width}px${
+            layer.kind === "media" && layer.media_kind === "image"
+              ? `;background-image:url(${fileUrl(layer.media)})`
+              : ""}">
+          <span class="trim-handle trim-left"
+            data-trim="left" data-layer-id="${esc(layer.id)}"></span>
+          ${layer.kind === "audio" && layer.waveform
+            ? `<canvas data-layer-waveform="${esc(layer.id)}"
+                 width="${Math.round(width)}" height="28"></canvas>`
+            : ""}
+          <span class="lane-bar-label">${esc(layer.pass ||
+            layer.kind)} · ${dur}f${
+            layer.blend && layer.blend !== "normal"
+              ? ` · ${esc(layer.blend)}` : ""}</span>
+          <span class="trim-handle trim-right"
+            data-trim="right" data-layer-id="${esc(layer.id)}"></span>
+        </div>
       </div>
     </div>`;
   }).join("");
@@ -1735,12 +3046,53 @@ function viewTimeline() {
           ? " (guide — never renders)" : ""}</span></div>
       ${sliderRow("layer:opacity", "Opacity", selected.opacity ?? 100,
         0, 100, 1)}
-      <div class="field"><label>Blend</label>
+      <div class="field"><label>Blend mode</label>
         <select data-bind="layer-blend">
-          ${["normal", "multiply", "screen", "overlay", "add",
-             "soft_light", "hard_light"].map((b) =>
-            `<option ${selected.blend === b ? "selected" : ""}>${b}</option>`).join("")}
+          ${BLEND_MODES.map((b) =>
+            `<option value="${b}" ${selected.blend === b
+              ? "selected" : ""}>${b.replace(/_/g, " ")}</option>`).join("")}
         </select></div>
+      <div class="panel-title">Transform</div>
+      ${sliderRow("layer-tx:x", "Position X",
+        (selected.transform || {}).x || 0, -1, 1, 0.01)}
+      ${sliderRow("layer-tx:y", "Position Y",
+        (selected.transform || {}).y || 0, -1, 1, 0.01)}
+      ${sliderRow("layer-tx:scale", "Scale",
+        (selected.transform || {}).scale ?? 1, 0.05, 4, 0.01)}
+      ${sliderRow("layer-tx:rotation", "Rotation°",
+        (selected.transform || {}).rotation || 0, -180, 180, 1)}
+      <div class="panel-title">Unmult</div>
+      <label class="check-row">
+        <input type="checkbox" data-layer-toggle="unmult"
+          ${(selected.unmult || {}).enabled ? "checked" : ""}>
+        Unmult (recover alpha from solid background)</label>
+      ${sliderRow("layer-unmult:strength", "Unmult strength",
+        (selected.unmult || {}).strength ?? 1, 0, 1, 0.01)}
+      <div class="slider-row"><label>Background</label>
+        <input type="color"
+          value="${esc((selected.unmult || {}).color || "#000000")}"
+          data-color="layer-unmult:color">
+        <span class="small muted">black = glow/fire</span></div>
+      <div class="panel-title">Green-screen removal</div>
+      <div class="field"><label>Key</label>
+        <select data-bind="layer-key-mode">
+          ${[["none", "Off"], ["chroma", "Chroma key + despill"],
+             ["ai_alpha", "AI alpha model (any background)"]]
+            .map(([v, label]) => `<option value="${v}"
+              ${((selected.key || {}).mode || "none") === v
+                ? "selected" : ""}>${label}</option>`).join("")}
+        </select></div>
+      <div class="slider-row"><label>Key colour</label>
+        <input type="color"
+          value="${esc((selected.key || {}).color || "#00ff00")}"
+          data-color="layer-key:color">
+        <span class="small muted">screen colour</span></div>
+      ${sliderRow("layer-key:similarity", "Similarity",
+        (selected.key || {}).similarity ?? 0.25, 0, 1, 0.01)}
+      ${sliderRow("layer-key:smoothness", "Smoothness",
+        (selected.key || {}).smoothness ?? 0.15, 0, 1, 0.01)}
+      ${sliderRow("layer-key:despill", "Despill",
+        (selected.key || {}).despill ?? 1, 0, 1, 0.01)}
       ${sliderRow("layer:start", "Start frame",
         selected.start_frame || 0, 0, Math.max(0, total - 1), 1)}
       ${sliderRow("layer:duration", "Duration",
@@ -1759,8 +3111,8 @@ function viewTimeline() {
       <button class="btn btn-sm" data-action="layer-add-pass">Pass layer</button>
       <button class="btn btn-sm" data-action="layer-add-adjustment">
         Adjustment</button>
-      <button class="btn btn-sm" data-action="layer-add-clip">
-        From clip…</button>
+      <button class="btn btn-sm" data-action="media-import">
+        Import media…</button>
     </div>
     <div class="panel-title">Timeline</div>
     <div class="kv"><span class="k">Frames</span>
@@ -1797,6 +3149,8 @@ function viewTimeline() {
         </div>
         ${transportHtml()}
       </div>
+      <div class="timeline-lower">
+      ${mediaBinHtml(tl)}
       <div class="lanes" data-lanes>
         <div class="lane-grid" style="width:${260 + trackWidth}px">
           <div class="ruler">
@@ -1813,6 +3167,7 @@ function viewTimeline() {
           <div class="playhead" data-playhead
             style="left:${playheadLeft}px"></div>
         </div>
+      </div>
       </div>
     </div>
     ${inspector}
@@ -1842,7 +3197,143 @@ async function loadSavedTimelines() {
   }
 }
 
+/* Looks + starter presets previewed on the current frame,
+   automatically (v0.317.2): one render per frame key, cached
+   server-side; the button forces a refresh. */
+async function ensureLookPreviews(force) {
+  if (!S.job && !(S.clip && S.clip.framePath)) return;
+  const key = `${S.job ? S.job.dir : S.clip.framePath}|${S.frame}`;
+  if (!force && S.lookThumbsKey === key && S.lookThumbs) return;
+  if (S.lookThumbsBusy) return;
+  S.lookThumbsBusy = true;
+  try {
+    const body = { frame: S.frame };
+    if (S.job) body.job_dir = S.job.dir;
+    else body.image = S.clip.framePath;
+    const [looks, presets] = await Promise.all([
+      api("POST", "/api/looks/previews", body),
+      api("POST", "/api/effects/preset-previews", body)
+        .catch(() => ({ previews: [] }))]);
+    S.lookThumbs = {};
+    for (const row of looks.previews || []) {
+      S.lookThumbs[row.name] = row.path;
+    }
+    S.presetThumbsColor = {};
+    for (const row of presets.previews || []) {
+      S.presetThumbsColor[row.name] = row.path;
+    }
+    S.lookThumbsKey = key;
+    if (force) {
+      setStatus(`${(looks.previews || []).length} looks + ` +
+        `${(presets.previews || []).length} starter presets ` +
+        `previewed on frame ${S.frame + 1}.`);
+    }
+  } catch (err) {
+    if (force) setStatus(err.message, "error");
+  }
+  S.lookThumbsBusy = false;
+  if (S.section === "color") render();
+}
 /* ========================= Export ========================= */
+async function ensurePiecePreviews(force) {
+  const ex = S.exportState;
+  if (!S.job) return;
+  if (!S.timeline.doc) { await ensureTimeline(); }
+  if (!S.timeline.doc || ex.previewsBusy) return;
+  const key = `${S.job.dir}|${S.frame}|` +
+    `${(S.timeline.doc.layers || []).length}`;
+  if (!force && ex.previews && ex.previewsKey === key) return;
+  ex.previewsBusy = true; ex.previewsError = "";
+  if (S.section === "export") render();
+  try {
+    ex.previews = await api("POST",
+      "/api/timeline/piece-previews",
+      { timeline: S.timeline.doc, job_dir: S.job.dir,
+        frame: S.frame, force: !!force });
+    ex.previewsKey = key;
+  } catch (err) {
+    ex.previewsError = err.message;
+  }
+  ex.previewsBusy = false;
+  if (S.section === "export") render();
+}
+function pieceSectionsHtml() {
+  const ex = S.exportState;
+  if (!S.job) {
+    return `<div class="note">Pieces come from a generated job's
+      timeline — each piece previews here before you export.
+      <div style="margin-top:8px">
+        <button class="btn btn-sm btn-primary" data-action="open-job">
+          ${icon("folder-open", "icon-sm")} Open job folder</button>
+        <button class="btn btn-sm" data-action="open-clip">
+          ${icon("film", "icon-sm")} Open clip to generate</button>
+      </div></div>`;
+  }
+  if (ex.previewsBusy && !ex.previews) {
+    return `<p class="muted">Rendering piece previews on frame
+      ${S.frame + 1}…</p>`;
+  }
+  if (ex.previewsError) {
+    return `<div class="note error">Piece previews failed:
+      ${esc(ex.previewsError)}
+      <div style="margin-top:8px"><button class="btn btn-sm"
+        data-action="piece-previews-refresh">Retry</button></div></div>`;
+  }
+  if (!ex.previews) {
+    return `<div class="note">No piece previews yet.
+      <div style="margin-top:8px"><button class="btn btn-sm"
+        data-action="piece-previews-refresh">
+        Render previews on frame ${S.frame + 1}</button></div></div>`;
+  }
+  const sections = (ex.previews.sections || []).map((section) => {
+    const groupOn = ex.groups.has(section.group);
+    const cards = section.pieces.map((piece) => {
+      const on = groupOn && !ex.piecesOff.has(piece.id);
+      return `<label class="piece-card ${on ? "" : "is-off"}"
+          title="${esc(piece.error || (piece.notes || []).join("; "))}">
+        ${piece.thumb
+          ? `<img src="${esc(fileUrl(piece.thumb, true))}" alt=""
+              class="${piece.alpha ? "piece-alpha" : ""}">`
+          : `<span class="lut-no-thumb">${esc(piece.error ||
+              "no preview")}</span>`}
+        <span class="piece-card-row">
+          <input type="checkbox" class="check"
+            data-piece-toggle="${esc(piece.id)}"
+            data-piece-group-of="${esc(section.group)}"
+            ${on ? "checked" : ""}>
+          <span class="look-name">${esc(piece.name)}</span>
+        </span>
+        <span class="micro faint">${esc(piece.kind)} ·
+          ${piece.duration_frames}f${piece.alpha ? " · alpha" : ""}
+          ${piece.blend && piece.blend !== "normal"
+            ? ` · ${esc(piece.blend)}` : ""}</span>
+      </label>`;
+    }).join("");
+    return `<div class="panel-title">${esc(section.label)}
+        <span class="micro faint">${section.pieces.length} piece(s)
+        ${groupOn ? "" : "· group off (left rail)"}</span></div>
+      <div class="piece-grid">${cards}</div>`;
+  }).join("");
+  const skipped = (ex.previews.skipped || []).slice(0, 6).map((sk) =>
+    `<div class="note info">${esc(sk.piece)}: ${esc(sk.reason)}</div>`)
+    .join("");
+  const onCount = (ex.previews.sections || []).reduce(
+    (n, section) => n + (ex.groups.has(section.group)
+      ? section.pieces.filter(
+          (piece) => !ex.piecesOff.has(piece.id)).length : 0), 0);
+  return `<div style="display:flex;gap:8px;align-items:center;
+      margin:8px 0">
+      <span class="small muted">${onCount} of
+        ${ex.previews.piece_count} piece(s) will export · frame
+        ${S.frame + 1} previews</span>
+      <span style="flex:1"></span>
+      <button class="btn btn-ghost btn-sm"
+        data-action="piece-previews-refresh"
+        ${ex.previewsBusy ? "disabled" : ""}>
+        ${icon("refresh-cw", "icon-sm")}
+        ${ex.previewsBusy ? "Rendering…" : "Refresh previews"}</button>
+    </div>${sections}${skipped}`;
+}
 function viewExport() {
   const ex = S.exportState;
   const groupRows = PIECE_GROUPS.map(([id, label, desc]) => `
@@ -1877,7 +3368,7 @@ function viewExport() {
     </div></aside>
     <section class="centre">
       <div class="preview-wrap" style="place-items:start center;overflow-y:auto">
-        <div style="width:min(640px,100%);padding:8px 0">
+        <div style="width:min(860px,100%);padding:8px 0">
           <h2 style="margin:0 0 8px">Export pieces</h2>
           <p class="muted">${S.job
             ? `From job <strong>${esc(S.job.info.name)}</strong> — ` +
@@ -1894,6 +3385,7 @@ function viewExport() {
               data-path="${esc(result.out_dir || "")}">Open folder</button>
           </div>` : ""}
           ${progressOverlayHtml()}
+          ${pieceSectionsHtml()}
         </div>
       </div>
     </section>
@@ -1938,7 +3430,9 @@ async function doExportPieces() {
   }
   const ex = S.exportState;
   const body = { timeline: S.timeline.doc,
-    groups: Array.from(ex.groups), output_mode: ex.mode,
+    groups: Array.from(ex.groups),
+    exclude_pieces: Array.from(ex.piecesOff),
+    output_mode: ex.mode,
     video_container: ex.container, video_codec: ex.codec };
   if (ex.dest) body.out_dir = ex.dest;
   await startJob("export-pieces", body, "Export pieces", (result) => {
@@ -2031,25 +3525,75 @@ function viewLibrary() {
       : `<p class="muted">No generated jobs yet.</p>`;
   } else if (cat === "models") {
     const profiles = (S.status && S.status.model_profiles) || {};
-    centre = `${Object.entries(profiles).map(([name, p]) => `
+    const disk = S.diskUsage;
+    const busy = S.activeJob &&
+      ["install-model", "install-profile", "remove-model",
+       "verify-model", "prune-model-incomplete"]
+        .includes(S.activeJob.kind);
+    centre = `${disk ? `<div class="note info">
+        <strong>Model cache:</strong>
+        ${fmtBytes(disk.total_model_bytes)} in
+        ${esc(disk.cache_dir)} —
+        ${disk.installed_count} installed
+        (${fmtBytes(disk.installed_bytes)}),
+        ${disk.partial_count} partial
+        (${fmtBytes(disk.partial_bytes)})
+        ${disk.disk_free_bytes != null
+          ? `· ${fmtBytes(disk.disk_free_bytes)} free on disk`
+          : ""}</div>` : ""}
+      ${Object.entries(profiles).map(([name, p]) => `
       <div class="note ${p.ready ? "info" : "warn"}">
         <strong>${esc(name)}</strong> profile —
         ${p.ready ? "ready" : `missing ${(p.missing || []).join(", ") || "models"}`}
         (${(p.installed || []).length}/${p.total || "?"} installed)
         ${p.ready ? "" : `<button class="btn btn-sm"
-          data-action="install-profile" data-profile="${esc(name)}">
+          data-action="install-profile" data-profile="${esc(name)}"
+          ${busy ? "disabled" : ""}>
           Install ${esc(name)} models</button>`}
       </div>`).join("")}
       <div class="row-list">${S.models.map((m) => `
-        <div class="row">
+        <div class="row" style="align-items:flex-start">
           <div class="row-main">
-            <div class="row-name">${esc(m.name || m.id)}</div>
+            <div class="row-name">${esc(m.name || m.id)}
+              ${m.wired ? `<span class="badge accent">wired</span>`
+                : `<span class="badge">not wired</span>`}</div>
             <div class="row-desc">${esc(m.pass || "")} ·
-              ${esc(m.license || "")} · ${esc(m.profile || "")}</div>
+              ${esc(m.license || "")} · ${esc(m.profile || "")}
+              profile · ${m.size_bytes
+                ? fmtBytes(m.size_bytes) + " on disk"
+                : "not downloaded"}
+              ${m.commercial && m.commercial !== "yes"
+                ? `· commercial: ${esc(m.commercial)}` : ""}</div>
+            <div class="small muted">${esc(m.detail || "")}</div>
+            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+              ${m.state !== "installed" ? `<button class="btn btn-sm"
+                  data-action="download-model" data-model="${esc(m.id)}"
+                  ${busy ? "disabled" : ""}>
+                  ${m.state === "partial" ? "Repair" : "Download"}</button>`
+                : `<button class="btn btn-sm"
+                    data-action="verify-model" data-model="${esc(m.id)}"
+                    ${busy ? "disabled" : ""}>Verify</button>
+                   <button class="btn btn-sm"
+                    data-action="download-model" data-model="${esc(m.id)}"
+                    data-force="1" ${busy ? "disabled" : ""}>
+                    Re-download</button>`}
+              ${m.state !== "missing" ? `<button class="btn btn-sm btn-danger"
+                  data-action="uninstall-model" data-model="${esc(m.id)}"
+                  ${busy ? "disabled" : ""}>Uninstall</button>` : ""}
+              ${m.stale_incomplete_files ? `<button class="btn btn-sm"
+                  data-action="prune-model" data-model="${esc(m.id)}"
+                  ${busy ? "disabled" : ""}>
+                  Clean ${m.stale_incomplete_files} stale partial(s)</button>` : ""}
+            </div>
           </div>
-          <span class="badge ${m.installed ? "ok" : "warn"}">
-            ${m.installed ? "Installed" : "Not installed"}</span>
-        </div>`).join("")}</div>`;
+          <span class="badge ${m.state === "installed" ? "ok"
+            : m.state === "partial" ? "warn" : ""}">
+            ${esc(m.state || (m.installed ? "installed" : "missing"))}</span>
+        </div>`).join("")}</div>
+      <p class="small muted">Downloads show progress and can be
+        cancelled; a partial download is never shown as installed
+        and Repair resumes it. Verify checks completeness and
+        SHA-256 of hash-named blobs.</p>`;
   } else if (cat === "stills") {
     const stills = S.library.stills;
     centre = stills == null ? `<p class="muted">Loading…</p>`
@@ -2172,7 +3716,18 @@ function viewSystem() {
     const check = S.system.check;
     const rows = (check && (check.rows || check.checks)) || [];
     centre = !check ? `<p class="muted">Running system check…</p>`
-      : rows.length ? rows.map((r) => `
+      : rows.length ? `${check.gpu ? `<div class="note ${
+          check.gpu.cuda_ready ? "info" : "warn"}">
+          <strong>${esc(check.gpu.headline)}</strong>
+          <div class="small muted">${esc(
+            (check.gpu.defaults || {}).note || "")}</div>
+          ${(check.gpu.blockers || []).some(
+              (b) => b.action === "install-cuda-torch")
+            ? `<button class="btn btn-sm"
+                 data-action="install-cuda-torch">
+                 Install CUDA torch</button>` : ""}
+          <button class="btn btn-sm" data-action="system-recheck">
+            Re-run check</button></div>` : ""}` + rows.map((r) => `
         <div class="row">
           <span class="badge ${r.status === "ok" ? "ok"
             : r.status === "warn" ? "warn" : "accent"}">${esc(r.status)}</span>
@@ -2342,34 +3897,34 @@ function viewSystem() {
 
 /* ========================= after-render wiring ========================= */
 function afterRender() {
-  // Video preview: swap still -> video only when it can actually play.
+  // Proxy video: seek to the playhead frame once it can play;
+  // a decode failure falls back to stills, named (never black,
+  // never a second stacked element).
   const video = $("#preview-video");
   if (video) {
+    video.playbackRate = S.playback.speed;
+    video.loop = S.playback.loop;
     video.addEventListener("canplay", () => {
-      if (S.clip && !S.clip.videoOk) {
-        S.clip.videoOk = true;
-        video.hidden = false;
-        const img = $("[data-source-img]");
-        if (img) img.hidden = true;
-      }
+      seekMediaToFrame();
+      if (S.playing) syncMediaPlayback();
     });
     video.addEventListener("error", () => {
-      if (S.clip) {
-        S.clip.videoOk = false;
-        video.hidden = true;
-        const img = $("[data-source-img]");
-        if (img) img.hidden = false;
-        setStatus("This clip's codec does not play in the browser — " +
-          "showing engine-extracted frames; frame-stepping still works.",
-          "warn");
-      }
+      S.playback.proxyError =
+        "the playback proxy did not decode in this browser";
+      S.playback.proxy = null;
+      setStatus("Playback proxy did not decode — showing " +
+        "engine-extracted frames; frame-stepping still works.",
+        "warn");
+      render();
     });
-    video.addEventListener("timeupdate", () => {
-      if (S.clip && S.clip.fps) {
-        S.frame = clamp(Math.round(video.currentTime * S.clip.fps),
-          0, Math.max(0, frameCount() - 1));
-        updateTransport();
-      }
+  }
+  const audioEl = $("#preview-audio");
+  if (audioEl) {
+    audioEl.playbackRate = S.playback.speed;
+    audioEl.loop = S.playback.loop;
+    audioEl.addEventListener("canplay", () => {
+      seekMediaToFrame();
+      if (S.playing) syncMediaPlayback();
     });
   }
   // Chain reorder (SortableJS, MIT) with keyboard alternative.
@@ -2450,6 +4005,7 @@ function afterRender() {
   // Scopes histogram.
   const scope = $("[data-scope='histogram']");
   if (scope && S.colorScopes) drawHistogram(scope, S.colorScopes);
+  wireColorControls();
   // Light handles: pointer drag, 1:1 with the pointer.
   $$("[data-light-handle]").forEach((handle) => {
     handle.addEventListener("pointerdown", (ev) => {
@@ -2470,7 +4026,7 @@ function afterRender() {
           .find((l) => l.name === name);
         if (light) {
           lightFromHandlePos(light, xPct, yPct);
-          refreshRelightPreview();
+          refreshRelightPreview(true);
         }
       };
       const up = () => {
@@ -2510,6 +4066,99 @@ function afterRender() {
       };
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
+    });
+  }
+  // Audio-layer waveform canvases (bin media peaks).
+  $$("[data-layer-waveform]").forEach((canvas) => {
+    const layer = ((S.timeline.doc || {}).layers || [])
+      .find((l) => l.id === canvas.dataset.layerWaveform);
+    if (layer && layer.waveform) {
+      drawWaveform(canvas, { has_audio: true,
+        min: layer.waveform.min, max: layer.waveform.max });
+    }
+  });
+  // Lane bar drag: body moves, edge handles trim (head trim
+  // keeps media sync via in_frame, like the engine trim).
+  $$("[data-layer-bar]").forEach((bar) => {
+    bar.addEventListener("pointerdown", (ev) => {
+      const tl = S.timeline.doc;
+      const layer = tl && tl.layers.find(
+        (l) => l.id === bar.dataset.layerBar);
+      if (!layer || layer.locked) return;
+      ev.preventDefault();
+      S.timeline.selectedLayerId = layer.id;
+      const track = bar.closest(".lane-track");
+      const pxPerFrame = track.offsetWidth /
+        Math.max(1, tl.frames || 1);
+      const mode = ev.target.dataset.trim || "move";
+      const startX = ev.clientX;
+      const orig = { start: layer.start_frame || 0,
+        dur: layer.duration_frames || tl.frames,
+        inFrame: layer.in_frame || 0 };
+      const move = (e) => {
+        const dFrames = Math.round(
+          (e.clientX - startX) / pxPerFrame);
+        if (mode === "move") {
+          layer.start_frame = clamp(orig.start + dFrames, 0,
+            Math.max(0, tl.frames - 1));
+        } else if (mode === "left") {
+          const d = clamp(dFrames, -orig.inFrame, orig.dur - 1);
+          layer.start_frame = Math.max(0, orig.start + d);
+          layer.in_frame = orig.inFrame +
+            (layer.start_frame - orig.start);
+          layer.duration_frames = orig.dur -
+            (layer.start_frame - orig.start);
+        } else {
+          layer.duration_frames = clamp(orig.dur + dFrames, 1,
+            tl.frames - (layer.start_frame || 0));
+        }
+        bar.style.left =
+          `${(layer.start_frame / tl.frames) *
+            track.offsetWidth}px`;
+        bar.style.width = `${Math.max(24,
+          (layer.duration_frames / tl.frames) *
+            track.offsetWidth)}px`;
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        render(); validateTimeline(); refreshTimelineFrame();
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    });
+  });
+  // Media bin drag onto lanes (frame from drop x).
+  $$("[data-media-id].bin-row").forEach((row) => {
+    row.addEventListener("dragstart", (ev) => {
+      ev.dataTransfer.setData("text/amvfx-media",
+        row.dataset.mediaId);
+      ev.dataTransfer.effectAllowed = "copy";
+    });
+  });
+  const lanes = $("[data-lanes]");
+  if (lanes) {
+    lanes.addEventListener("dragover", (ev) => {
+      if (Array.from(ev.dataTransfer.types || [])
+          .includes("text/amvfx-media")) ev.preventDefault();
+    });
+    lanes.addEventListener("drop", (ev) => {
+      const id = ev.dataTransfer.getData("text/amvfx-media");
+      if (!id || !S.timeline.doc) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const entry = (S.timeline.doc.media_bin || [])
+        .find((e) => e.id === id);
+      const ruler = $("[data-ruler]");
+      let frame = S.timeline.frame;
+      if (ruler) {
+        const rect = ruler.getBoundingClientRect();
+        frame = clamp(Math.round(
+          (ev.clientX - rect.left) / rect.width *
+            (S.timeline.doc.frames || 1)),
+          0, (S.timeline.doc.frames || 1) - 1);
+      }
+      addBinEntryToTimeline(entry, frame);
     });
   }
   if (S.section === "timeline") loadSavedTimelines();
@@ -2629,6 +4278,14 @@ async function handleAction(action, el) {
   switch (action) {
     case "section": switchSection(el.dataset.section); break;
     case "open-clip": pickClip(); break;
+    case "open-recent":
+      if (el.dataset.kind === "job") loadJob(el.dataset.path);
+      else loadClip(el.dataset.path);
+      break;
+    case "shortcuts-close":
+      S.showShortcuts = false; renderShortcuts(); break;
+    case "shortcuts-open":
+      S.showShortcuts = true; renderShortcuts(); break;
     case "open-job": pickJob(); break;
     case "open-history": {
       const dir = el.dataset.job;
@@ -2642,15 +4299,55 @@ async function handleAction(action, el) {
     case "cancel-job": cancelActiveJob(); break;
     case "generate": doGenerate(); break;
     case "select-pass": S.selectedPass = el.dataset.pass; render(); break;
+    case "select-pass-model": {
+      S.modelChoices[el.dataset.pass] = el.dataset.model;
+      saveSettings({ model_choices: { ...S.modelChoices } });
+      setStatus(`Model for ${el.dataset.pass}: ` +
+        `${el.dataset.model} — governs Generate, recorded in ` +
+        "manifest provenance.");
+      render(); runPreflight();
+      break;
+    }
+    case "download-model": {
+      const model = el.dataset.model, pass = el.dataset.pass;
+      await startJob("install-model",
+        { model, force: el.dataset.force === "1" },
+        `Download model ${model}`, async () => {
+          await loadStatus();
+          const opt = pass
+            ? ((S.passModels[pass] || {}).options || [])
+              .find((o) => o.id === model) : null;
+          if (opt && opt.selectable) {
+            S.modelChoices[pass] = model;
+            saveSettings({ model_choices: { ...S.modelChoices } });
+            setStatus(`${model} downloaded and selected for ` +
+              `the ${pass} pass.`);
+          } else if (pass) {
+            setStatus(`${model} downloaded. ` +
+              `${opt && opt.reason ? opt.reason : ""}`, "warn");
+          } else {
+            setStatus(`${model} installed.`);
+          }
+          render();
+        });
+      break;
+    }
     case "passes-defaults":
       S.selectedPasses = null;
       saveSettings({ passes: [] });
       render(); runPreflight(); break;
-    case "frame-first": setFrame(0); break;
-    case "frame-last": setFrame(frameCount() - 1); break;
-    case "frame-prev": setFrame(S.frame - 1); break;
-    case "frame-next": setFrame(S.frame + 1); break;
+    case "frame-first": stopPlayback(); setFrame(0); render(); break;
+    case "frame-last":
+      stopPlayback(); setFrame(frameCount() - 1); render(); break;
+    case "frame-prev":
+      stopPlayback(); setFrame(S.frame - 1); render(); break;
+    case "frame-next":
+      stopPlayback(); setFrame(S.frame + 1); render(); break;
     case "play-toggle": togglePlayback(); break;
+    case "play-loop":
+      S.playback.loop = !S.playback.loop;
+      syncMediaPlayback(); render(); break;
+    case "proxy-cancel": cancelProxy(); break;
     /* Relight */
     case "relight-tab": S.relightTab = el.dataset.tab; render(); break;
     case "relight-preset": {
@@ -2713,6 +4410,40 @@ async function handleAction(action, el) {
         });
       break;
     }
+    case "add-light": {
+      if (!S.relightSettings) {
+        S.relightSettings = { lights: defaultLights() };
+      }
+      const kind = el.dataset.kind || "point";
+      const lights = S.relightSettings.lights;
+      let n = lights.length + 1;
+      let name = `${kind}${n}`;
+      while (lights.some((l) => l.name === name)) {
+        name = `${kind}${++n}`;
+      }
+      lights.push({ name, enabled: true, azimuth: 315,
+        elevation: 45, distance: 2.2, radius: 2.5,
+        color: "#ffffff", intensity: 1.0, wrap: 0.4, kind,
+        role: kind === "sun" ? "key" : "custom", x: 0, y: 0,
+        cone_angle: 45, cone_softness: 0.4, link: "both",
+        area_size: 1.5, sun_angle: 5, gobo_pattern: "none",
+        gobo_strength: 0, gobo_angle: 0, gobo_scale: 1,
+        gobo_softness: 0.35, gobo_image: "" });
+      S.selectedLight = name;
+      setStatus(`${kind} light “${name}” added — set its role ` +
+        "and gobo in the inspector.");
+      render(); refreshRelightPreview();
+      break;
+    }
+    case "delete-light": {
+      const lights = (S.relightSettings || {}).lights || [];
+      S.relightSettings.lights = lights.filter(
+        (l) => l.name !== S.selectedLight);
+      S.selectedLight =
+        (S.relightSettings.lights[0] || {}).name || "key";
+      render(); refreshRelightPreview();
+      break;
+    }
     case "load-gizmo": loadGizmo(); break;
     case "color-picker": {
       const slot = $("#color-picker-slot");
@@ -2762,25 +4493,50 @@ async function handleAction(action, el) {
       break;
     }
     case "save-stage": saveStage(); break;
+    case "stage-shadow-auto":
+      S.stage.shadowColor = "";
+      setStatus("Shadow colour auto — derived from the " +
+        "Relight rig key + plate.");
+      render(); refreshStagePreview();
+      break;
     case "open-path":
       if (bridge && el.dataset.path) bridge.openPath(el.dataset.path);
       break;
     /* Color */
-    case "color-tab": S.colorTab = el.dataset.tab; render(); break;
+    case "color-tab":
+      S.colorTab = el.dataset.tab; render();
+      if (S.colorTab === "looks") ensureLookPreviews();
+      break;
     case "clear-color-search":
       S.colorSearch = ""; S.toolCategory = "All"; render(); break;
     case "retry-registry":
       setStatus("Reloading looks and tools…");
       await loadEffectsAndLooks(); render(); break;
     case "starter-chain": starterChain(); break;
-    case "add-tool": addToChain(el.dataset.effect); break;
+    case "add-tool": {
+      addToChain(el.dataset.effect);
+      if (el.dataset.effect === "colour.lut") {
+        refreshLutLibrary(true).then(() => {
+          if (S.section === "color") render();
+        });
+      }
+      break;
+    }
     case "add-tool-focus":
       S.colorTab = "tools"; render();
       { const search = $("[data-search='color']");
         if (search) search.focus(); }
       break;
-    case "select-chain":
-      S.selectedChainUid = el.dataset.uid; render(); break;
+    case "select-chain": {
+      S.selectedChainUid = el.dataset.uid; render();
+      const layer = selectedLayer();
+      if (layer && layer.effect_id === "colour.lut") {
+        refreshLutLibrary(true).then(() => {
+          if (S.section === "color") render();
+        });
+      }
+      break;
+    }
     case "apply-stack-preset": {
       const stack = ((S.effects || {}).presets || {})[el.dataset.preset];
       if (stack) {
@@ -2816,22 +4572,87 @@ async function handleAction(action, el) {
       } catch (err) { setStatus(err.message, "error"); }
       break;
     }
-    case "look-thumbs": {
-      if (S.lookThumbsBusy) break;
-      S.lookThumbsBusy = true; render();
+    case "look-thumbs":
+      ensureLookPreviews(true); break;
+    case "piece-previews-refresh":
+      ensurePiecePreviews(true); break;
+    case "curve-channel":
+      S.curveChannel = el.dataset.channel; render(); break;
+    case "curve-reset": {
+      const layer = selectedLayer();
+      if (layer) {
+        pushChainUndo();
+        const isHue = layer.effect_id === "colour.hue_vs";
+        layer.params[S.curveChannel] = isHue
+          ? [[0, 1], [360, 1]] : [[0, 0], [1, 1]];
+        render(); refreshColorPreview();
+      }
+      break;
+    }
+    case "lut-find": {
+      const layer = selectedLayer();
+      if (!bridge) {
+        setStatus("Find LUT needs the desktop app — or drop " +
+          ".cube files into the LUT folder.", "error");
+        break;
+      }
+      const path = await bridge.pickFile("lut");
+      if (!path) break;
       try {
-        const body = { frame: S.frame };
-        if (S.job) body.job_dir = S.job.dir;
-        else body.image = S.clip.framePath;
-        const r = await api("POST", "/api/looks/previews", body);
-        S.lookThumbs = {};
-        for (const row of r.previews || []) {
-          S.lookThumbs[row.name] = row.path;
-        }
-        setStatus(`${(r.previews || []).length} look previews ` +
-          "rendered on your frame.");
+        const r = await api("POST", "/api/luts",
+          { action: "import", path });
+        S.lutLib = r; S.lutSig = r.signature;
+        await refreshLutLibrary(true);
+        setStatus(`LUT “${r.name}” copied into the LUT folder ` +
+          `(${r.size}³) — click it to apply.`);
+        if (layer) { /* stay; user clicks the card to apply */ }
+        render();
       } catch (err) { setStatus(err.message, "error"); }
-      S.lookThumbsBusy = false; render();
+      break;
+    }
+    case "lut-open-folder": {
+      await refreshLutLibrary(false);
+      const dir = S.lutLib && S.lutLib.dir;
+      if (bridge && dir) {
+        const err = await bridge.openPath(dir);
+        setStatus(err ? `Could not open ${dir}: ${err}`
+          : `LUT folder open: ${dir} — drop .cube files in, ` +
+            "they appear here automatically.",
+          err ? "error" : "");
+      } else {
+        setStatus(`LUT folder: ${dir || "~/.amvfx/luts"} — ` +
+          "drop .cube files in; the list auto-syncs.");
+      }
+      render();
+      break;
+    }
+    case "lut-refresh":
+      await refreshLutLibrary(true); render();
+      setStatus(`LUT folder synced: ${(S.lutLib || {}).count || 0} ` +
+        ".cube file(s).");
+      break;
+    case "lut-apply": {
+      const layer = selectedLayer();
+      if (!layer) break;
+      try {
+        const r = await api("POST", "/api/luts",
+          { action: "get", file: el.dataset.lutFile });
+        pushChainUndo();
+        layer.lut = r.lut;
+        if (!(layer.params.strength > 0)) layer.params.strength = 1;
+        setStatus(`LUT “${r.lut.name}” applied (${r.lut.size}³).`);
+        render(); refreshColorPreview();
+      } catch (err) { setStatus(err.message, "error"); }
+      break;
+    }
+    case "lut-clear": {
+      const layer = selectedLayer();
+      if (layer) {
+        pushChainUndo();
+        delete layer.lut;
+        setStatus("LUT cleared — layer renders identity.");
+        render(); refreshColorPreview();
+      }
       break;
     }
     case "before-toggle":
@@ -2935,6 +4756,12 @@ async function handleAction(action, el) {
       const layer = tl && tl.layers.find(
         (l) => l.id === S.timeline.selectedLayerId);
       if (!layer) break;
+      pushTimelineUndo();
+      if (layer.locked && action !== "layer-duplicate") {
+        setStatus(`Layer “${layer.name || layer.id}” is locked ` +
+          "— unlock it to split or delete.", "warn");
+        break;
+      }
       if (action === "layer-delete") {
         tl.layers = tl.layers.filter((l) => l.id !== layer.id);
         S.timeline.selectedLayerId =
@@ -2967,6 +4794,39 @@ async function handleAction(action, el) {
       render(); validateTimeline(); refreshTimelineFrame();
       break;
     }
+    case "media-import": {
+      if (!S.timeline.doc) {
+        setStatus("Open a job first — the timeline (and its " +
+          "media bin) is built from it.", "warn");
+        break;
+      }
+      if (bridge && bridge.pickFiles) {
+        const paths = await bridge.pickFiles();
+        if (paths && paths.length) importMediaToBin(paths);
+      } else if (bridge) {
+        const path = await bridge.pickFile();
+        if (path) importMediaToBin([path]);
+      } else {
+        setStatus("Import needs the desktop app — or drag " +
+          "files onto the media bin.", "warn");
+      }
+      break;
+    }
+    case "media-add": {
+      const entry = ((S.timeline.doc || {}).media_bin || [])
+        .find((e) => e.id === el.dataset.mediaId);
+      addBinEntryToTimeline(entry);
+      break;
+    }
+    case "media-remove": {
+      const tl2 = S.timeline.doc;
+      if (tl2) {
+        tl2.media_bin = (tl2.media_bin || [])
+          .filter((e) => e.id !== el.dataset.mediaId);
+        render();
+      }
+      break;
+    }
     case "layer-add-pass": case "layer-add-adjustment":
     case "layer-add-clip": {
       const tl = S.timeline.doc;
@@ -2982,8 +4842,11 @@ async function handleAction(action, el) {
         if (!bridge) break;
         const path = await bridge.pickFile();
         if (!path) break;
-        kind = "overlay"; name = baseName(path);
-        media = path;
+        await importMediaToBin([path]);
+        const entry = ((S.timeline.doc || {}).media_bin || [])
+          .find((e) => e.path === path);
+        addBinEntryToTimeline(entry);
+        break;
       }
       const layer = { id: `layer-${Date.now() % 1000000}`, name, kind,
         pass, media,
@@ -3045,6 +4908,54 @@ async function handleAction(action, el) {
         S.history = []; render();
         setStatus("History cleared.");
       } catch (err) { setStatus(err.message, "error"); }
+      break;
+    }
+    case "verify-model": {
+      const model = el.dataset.model;
+      await startJob("verify-model", { model, online: true },
+        `Verify model ${model}`, (result) => {
+          setStatus(`Verify ${model}: ${result.detail || ""}`,
+            result.ok ? "" : "warn");
+          loadStatus().then(render);
+        });
+      break;
+    }
+    case "uninstall-model": {
+      const model = el.dataset.model;
+      if (!window.confirm(
+          `Uninstall model ${model}? Its downloaded files are ` +
+          "deleted from the model cache; other models, settings " +
+          "and jobs are untouched.")) break;
+      await startJob("remove-model", { model },
+        `Uninstall model ${model}`, (result) => {
+          setStatus(`Uninstalled ${model} — freed ` +
+            `${fmtBytes(result.freed_bytes || 0)}.`);
+          loadStatus().then(render);
+        });
+      break;
+    }
+    case "prune-model": {
+      const model = el.dataset.model;
+      await startJob("prune-model-incomplete", { model },
+        `Clean stale partials ${model}`, (result) => {
+          setStatus(`Cleaned ${result.removed_files || 0} stale ` +
+            `partial(s) for ${model}, freed ` +
+            `${fmtBytes(result.freed_bytes || 0)}.`);
+          loadStatus().then(render);
+        });
+      break;
+    }
+    case "install-cuda-torch": {
+      await startJob("install-cuda-torch", {},
+        "Install CUDA torch", (result) => {
+          setStatus(result.already
+            ? `CUDA already ready: ${result.headline || ""}`
+            : `CUDA torch installed, verified=${result.verified}: ` +
+              `${result.detail || ""} ${result.note || ""}`,
+            result.verified || result.already ? "" : "warn");
+          S.system.check = null;
+          loadStatus().then(render);
+        });
       break;
     }
     case "install-profile": {
@@ -3169,23 +5080,23 @@ function applySlider(id, value) {
     const light = selectedLightObj();
     if (light) {
       light[id.slice(6)] = v;
-      refreshRelightPreview();
+      refreshRelightPreview(true);
       syncLightReadouts();
     }
   } else if (id.startsWith("relight-finish:")) {
     S.relightSettings[id.slice(15)] = v;
-    refreshRelightPreview();
+    refreshRelightPreview(true);
   } else if (id.startsWith("stage:")) {
     S.stage[id.slice(6)] = v;
     refreshStagePreview();
   } else if (id === "chain:opacity") {
     const layer = S.chain.find((l) => l.uid === S.selectedChainUid);
-    if (layer) { layer.opacity = v; refreshColorPreview(); }
+    if (layer) { layer.opacity = v; refreshColorPreview(true); }
   } else if (id.startsWith("param:")) {
     const layer = S.chain.find((l) => l.uid === S.selectedChainUid);
     if (layer) {
       layer.params[id.slice(6)] = v;
-      refreshColorPreview();
+      refreshColorPreview(true);
     }
   } else if (id.startsWith("layer:")) {
     const layer = (S.timeline.doc.layers || [])
@@ -3194,6 +5105,19 @@ function applySlider(id, value) {
       const key = { opacity: "opacity", start: "start_frame",
         duration: "duration_frames" }[id.slice(6)];
       layer[key] = Math.round(v);
+      validateTimeline(); refreshTimelineFrame();
+    }
+  } else if (id.startsWith("layer-tx:") ||
+             id.startsWith("layer-key:") ||
+             id.startsWith("layer-unmult:")) {
+    const layer = ((S.timeline.doc || {}).layers || [])
+      .find((l) => l.id === S.timeline.selectedLayerId);
+    if (layer) {
+      const [group, field] = id.split(":");
+      const payload = group === "layer-tx" ? "transform"
+        : group === "layer-key" ? "key" : "unmult";
+      layer[payload] = layer[payload] || {};
+      layer[payload][field] = v;
       validateTimeline(); refreshTimelineFrame();
     }
   }
@@ -3315,6 +5239,15 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("change", (e) => {
   const t = e.target;
+  if (t.matches && t.matches("[data-slider]") &&
+      (t.dataset.slider.startsWith("light:") ||
+       t.dataset.slider.startsWith("relight-finish:") ||
+       t.dataset.slider.startsWith("stage:"))) {
+    // Slider released: replace the fast drag preview with the
+    // full render.
+    if (S.section === "relight") refreshRelightPreview();
+    if (S.section === "stage") refreshStagePreview();
+  }
   if (t.matches("[data-pass-toggle]")) {
     const id = t.dataset.passToggle;
     if (!S.selectedPasses) {
@@ -3333,6 +5266,21 @@ document.addEventListener("change", (e) => {
     render(); runPreflight();
     return;
   }
+  if (t.matches("[data-stage-toggle]")) {
+    S.stage[t.dataset.stageToggle] = t.checked;
+    refreshStagePreview();
+    return;
+  }
+  if (t.matches("[data-layer-toggle]")) {
+    const layer = ((S.timeline.doc || {}).layers || [])
+      .find((l) => l.id === S.timeline.selectedLayerId);
+    if (layer && t.dataset.layerToggle === "unmult") {
+      layer.unmult = layer.unmult || {};
+      layer.unmult.enabled = t.checked;
+      validateTimeline(); refreshTimelineFrame();
+    }
+    return;
+  }
   if (t.matches("[data-light-toggle]")) {
     const light = ((S.relightSettings || {}).lights || [])
       .find((l) => l.name === t.dataset.lightToggle);
@@ -3340,6 +5288,17 @@ document.addEventListener("change", (e) => {
       light.enabled = t.checked;
       render(); refreshRelightPreview();
     }
+    return;
+  }
+  if (t.matches("[data-piece-toggle]")) {
+    const ex = S.exportState;
+    if (t.checked) {
+      ex.piecesOff.delete(t.dataset.pieceToggle);
+      ex.groups.add(t.dataset.pieceGroupOf);
+    } else {
+      ex.piecesOff.add(t.dataset.pieceToggle);
+    }
+    render();
     return;
   }
   if (t.matches("[data-piece-group]")) {
@@ -3371,7 +5330,14 @@ document.addEventListener("change", (e) => {
   }
   if (t.matches("[data-bind]")) {
     const bind = t.dataset.bind, value = t.value;
-    if (bind === "speed") {
+    if (bind === "play-speed") {
+      S.playback.speed = Number(value) || 1;
+      if (S.playing) {
+        S.playback.anchorMs = performance.now();
+        S.playback.anchorFrame = S.frame;
+      }
+      syncMediaPlayback();
+    } else if (bind === "speed") {
       S.speed = value; saveSettings({ speed_profile: value });
       runPreflight();
     } else if (bind === "output-format") {
@@ -3402,6 +5368,33 @@ document.addEventListener("change", (e) => {
         layer.blend = value;
         validateTimeline(); refreshTimelineFrame();
       }
+    } else if (bind === "light-kind" || bind === "light-role" ||
+               bind === "light-gobo") {
+      const light = selectedLightObj();
+      if (light) {
+        if (bind === "light-kind") light.kind = value;
+        else if (bind === "light-role") light.role = value;
+        else {
+          light.gobo_pattern = value;
+          if (value !== "none" && !(light.gobo_strength > 0)) {
+            light.gobo_strength = 0.75;
+          }
+        }
+        render(); refreshRelightPreview();
+      }
+    } else if (bind === "layer-key-mode") {
+      const layer = (S.timeline.doc.layers || [])
+        .find((l) => l.id === S.timeline.selectedLayerId);
+      if (layer) {
+        layer.key = layer.key || {};
+        layer.key.mode = value;
+        if (value === "ai_alpha") {
+          setStatus("AI green-screen: alpha model matte keys " +
+            "the layer (job alpha pass for job layers; model " +
+            "must be downloaded for bin media).");
+        }
+        validateTimeline(); refreshTimelineFrame();
+      }
     } else if (bind === "export-container") {
       S.exportState.container = value;
     } else if (bind === "export-codec") {
@@ -3429,10 +5422,22 @@ document.addEventListener("change", (e) => {
     }
   }
 });
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.matches && t.matches("[data-slider]") &&
+      (t.dataset.slider.startsWith("param:") ||
+       t.dataset.slider === "chain:opacity")) {
+    refreshColorPreview();
+  }
+});
 document.addEventListener("input", (e) => {
   const t = e.target;
   if (t.matches("[data-transport-range]")) {
     setFrame(Number(t.value));
+    if (S.playing) {
+      S.playback.anchorMs = performance.now();
+      S.playback.anchorFrame = S.frame;
+    }
     return;
   }
   if (t.matches("[data-search='color']")) {
@@ -3462,6 +5467,20 @@ document.addEventListener("input", (e) => {
     if (t.dataset.color === "light:color") {
       const light = selectedLightObj();
       if (light) { light.color = t.value; refreshRelightPreview(); }
+    } else if (t.dataset.color === "layer-key:color" ||
+               t.dataset.color === "layer-unmult:color") {
+      const layer = ((S.timeline.doc || {}).layers || [])
+        .find((l) => l.id === S.timeline.selectedLayerId);
+      if (layer) {
+        const payload = t.dataset.color.startsWith("layer-key")
+          ? "key" : "unmult";
+        layer[payload] = layer[payload] || {};
+        layer[payload].color = t.value;
+        validateTimeline(); refreshTimelineFrame();
+      }
+    } else if (t.dataset.color === "stage:shadowColor") {
+      S.stage.shadowColor = t.value;
+      refreshStagePreview();
     } else if (t.dataset.color === "ambient:color") {
       S.relightSettings.ambient_color = t.value;
       refreshRelightPreview();
@@ -3496,22 +5515,49 @@ document.addEventListener("keydown", (e) => {
     if (!S.colorBefore) { S.colorBefore = true; render(); }
     return;
   }
-  if (typing) return;
+  if (typing && !(e.ctrlKey || e.metaKey) && e.key !== "Escape") {
+    return;
+  }
+  if (typing && (e.ctrlKey || e.metaKey) &&
+      !["z", "y", "o", "s"].includes(e.key.toLowerCase())) return;
   if (e.key === " ") {
     e.preventDefault(); togglePlayback();
   } else if (e.key === "ArrowLeft") {
-    setFrame(S.frame - (e.shiftKey ? 10 : 1));
+    stopPlayback(); setFrame(S.frame - (e.shiftKey ? 10 : 1)); render();
   } else if (e.key === "ArrowRight") {
-    setFrame(S.frame + (e.shiftKey ? 10 : 1));
-  } else if (e.key === "Home") setFrame(0);
-  else if (e.key === "End") setFrame(frameCount() - 1);
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-    const prev = S.chainUndo.pop();
-    if (prev) {
-      S.chain = JSON.parse(prev);
-      S.selectedChainUid = (S.chain[0] || {}).uid || null;
-      render(); refreshColorPreview();
+    stopPlayback(); setFrame(S.frame + (e.shiftKey ? 10 : 1)); render();
+  } else if (e.key === "Home") { stopPlayback(); setFrame(0); render(); }
+  else if (e.key === "End") {
+    stopPlayback(); setFrame(frameCount() - 1); render();
+  } else if (e.key.toLowerCase() === "l") {
+    S.playback.loop = !S.playback.loop; syncMediaPlayback(); render();
+  } else if ((e.ctrlKey || e.metaKey) &&
+      (e.key.toLowerCase() === "y" ||
+       (e.shiftKey && e.key.toLowerCase() === "z"))) {
+    e.preventDefault();
+    if (S.section === "timeline") redoTimeline();
+    else redoChain();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    if (S.section === "timeline") undoTimeline();
+    else undoChain();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+    e.preventDefault();
+    if (e.shiftKey) pickJob(); else pickClip();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (S.section === "color" && S.job && S.chain.length) {
+      handleAction("save-stack", document.body);
+    } else {
+      toast("Ctrl+S saves the Color chain into a loaded job.");
     }
+  } else if (e.key === "?") {
+    S.showShortcuts = !S.showShortcuts; renderShortcuts();
+  } else if (e.key === "Escape") {
+    S.showShortcuts = false; renderShortcuts(); closeMenu();
+  } else if (e.key === "," || e.key === ".") {
+    stopPlayback();
+    setFrame(S.frame + (e.key === "." ? 1 : -1)); render();
   } else if (e.key === "Delete" || e.key === "Backspace") {
     if (S.section === "color" && S.selectedChainUid) {
       pushChainUndo();
@@ -3541,25 +5587,78 @@ document.addEventListener("keyup", (e) => {
     S.colorBefore = false; render();
   }
 });
-/* Drag & drop: clip file or job folder anywhere. */
+/* Drag & drop everywhere (QoL audit): clip/job anywhere,
+   .cube -> LUT folder + Color, media -> timeline bin. The hint
+   names what the drop will do before you let go. */
+function dropHint() {
+  let el = $("#drop-hint");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "drop-hint";
+    document.body.appendChild(el);
+  }
+  return el;
+}
 document.addEventListener("dragover", (e) => {
+  if (!Array.from(e.dataTransfer.types || []).includes("Files")) {
+    return;
+  }
   e.preventDefault();
   document.body.classList.add("dragging");
+  dropHint().textContent = S.section === "timeline" &&
+    S.timeline.doc
+    ? "Drop to add to the media bin"
+    : "Drop a clip / job folder to open · .cube to add a LUT";
 });
-document.addEventListener("dragleave", () => {
+document.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget) return;
   document.body.classList.remove("dragging");
+  const el = $("#drop-hint");
+  if (el) el.textContent = "";
 });
 document.addEventListener("drop", async (e) => {
   e.preventDefault();
   document.body.classList.remove("dragging");
-  const file = e.dataTransfer.files && e.dataTransfer.files[0];
+  const hint = $("#drop-hint");
+  if (hint) hint.textContent = "";
+  const files = Array.from(e.dataTransfer.files || []);
+  const file = files[0];
   if (!file) return;
-  const path = bridge && bridge.pathForFile
-    ? bridge.pathForFile(file) : "";
+  const paths = files.map((f) => bridge && bridge.pathForFile
+    ? bridge.pathForFile(f) : "").filter(Boolean);
+  const path = paths[0] || "";
   if (!path) {
     setStatus("Could not read the dropped file's path — use Open clip.",
       "error");
     return;
+  }
+  const cubes = paths.filter((p) => p.toLowerCase()
+    .endsWith(".cube"));
+  if (cubes.length && cubes.length === paths.length) {
+    for (const cube of cubes) {
+      try {
+        const r = await api("POST", "/api/luts",
+          { action: "import", path: cube });
+        S.lutLib = r; S.lutSig = r.signature;
+        toast(`LUT “${r.name}” added to the LUT folder.`);
+      } catch (err) { setStatus(err.message, "error"); }
+    }
+    switchSection("color");
+    if (!S.chain.some((l) => l.effect_id === "colour.lut")) {
+      addToChain("colour.lut");
+    }
+    await refreshLutLibrary(true);
+    render();
+    return;
+  }
+  if (S.section === "timeline" && S.timeline.doc) {
+    importMediaToBin(paths);
+    return;
+  }
+  if (paths.length > 1) {
+    toast(`Opening ${baseName(paths[0])} — ${paths.length - 1} ` +
+      "other file(s) ignored here (drop them in Timeline to " +
+      "bin them all).", "warn");
   }
   // A folder with a manifest is a job; anything else is a clip.
   try {
@@ -3637,7 +5736,10 @@ document.addEventListener("click", (e) => {
 });
 
 /* ========================= init ========================= */
+let initDone = false;
 async function init() {
+  if (initDone) return; // double DOMContentLoaded must not
+  initDone = true;       // duplicate listeners/intervals
   renderTabs();
   $("#open-clip-top").addEventListener("click", pickClip);
   $("#open-job-top").addEventListener("click", pickJob);
@@ -3683,6 +5785,20 @@ async function init() {
   }
   render();
   loadEffectsAndLooks();
+  // LUT folder auto-sync: cheap header poll while in Color;
+  // a changed signature re-renders previews on the frame.
+  setInterval(async () => {
+    if (S.section !== "color") return;
+    const layer = selectedLayer();
+    if (!layer || layer.effect_id !== "colour.lut") return;
+    const changed = await refreshLutLibrary(false);
+    if (changed) {
+      await refreshLutLibrary(true);
+      setStatus(`LUT folder synced: ${(S.lutLib || {}).count || 0} ` +
+        ".cube file(s).");
+      render();
+    }
+  }, 3000);
   if (S.settings.last_job_dir) {
     // Restore last job so studios open on the user's work, not empty.
     loadJob(S.settings.last_job_dir);

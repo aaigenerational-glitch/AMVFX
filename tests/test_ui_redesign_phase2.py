@@ -25,9 +25,9 @@ CSS = _read("desktop", "renderer", "styles.css")
 
 
 def test_version_bumped_everywhere():
-    assert _read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in _read(
+    assert _read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.313.1"' in _read(
+    assert '"version": "0.317.2"' in _read(
         "desktop", "package.json")
     assert "## v0.313.0" in _read("CHANGELOG.md")

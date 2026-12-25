@@ -345,8 +345,15 @@ function runEngine(args, label, cb, opts) {
   status(label + "…");
   var child;
   try {
+    /* Thread caps + unbuffered: uncapped OMP/MKL threads each
+     * reserve workspaces beside AE's RAM cache; Quality OOM'd
+     * allocating 1 MB with the heap already full (v0.314.0). */
+    var env = Object.assign({}, process.env, {
+      PYTHONUNBUFFERED: "1", OMP_NUM_THREADS: "4",
+      MKL_NUM_THREADS: "4", OPENBLAS_NUM_THREADS: "4",
+      NUMEXPR_NUM_THREADS: "4" });
     child = node.cp.spawn(pythonCmd(), args,
-      { cwd: dir, windowsHide: true });
+      { cwd: dir, windowsHide: true, env: env });
   } catch (e) {
     state.busy = false; progress(null);
     fail("Could not start Python (“" + pythonCmd() + "”): " + e.message +
@@ -380,9 +387,15 @@ function runEngine(args, label, cb, opts) {
         opts.acceptCodes.indexOf(code) >= 0)) { progress(100);
       setTimeout(function(){progress(null);}, 600); cb(null, tail); }
     else { progress(null);
-      status(label + " failed (exit " + code + "). Last output:\n" +
-             tail.split("\n").slice(-6).join("\n"), "err");
-      cb(new Error("exit " + code), tail); }
+      /* Plain cause+fix from the engine's error line, kept in
+       * status AND the callback (queue detail used to keep only
+       * "exit N", losing the cause). */
+      var errLine = tail.split("\n").filter(function (l) {
+        return l.indexOf("error:") >= 0; }).pop() ||
+        tail.split("\n").slice(-6).join("\n");
+      status(label + " failed (exit " + code + "): " + errLine,
+             "err");
+      cb(new Error(errLine), tail); }
   }
   child.on("error", function (e) {
     status(label + " failed to start: " + e.message, "err"); finish(e);
@@ -675,6 +688,13 @@ function pumpQueue() {
     job.detail = "source file not found at run time";
     state.queueRunning = false; renderQueue(); pumpQueue(); return;
   }
+  status("Will run: " + job.profile + " profile, " +
+         job.speedProfile + " speed" +
+         (job.speedProfile === "quality"
+           ? " (alpha 1024, depth 518, Marigold 8 steps)"
+           : job.speedProfile === "balanced"
+             ? " (alpha 512, depth 384, Marigold 4 steps)" : "") +
+         ", passes " + job.passes.join(","));
   var args = ["-m", "amvfx", job.src, "--out", job.out,
               "--profile", job.profile,
               "--speed-profile", job.speedProfile,
@@ -690,7 +710,8 @@ function pumpQueue() {
         job.detail = job.cancelRequested ? "cancelled by user"
           : String(err.message || err);
         status("Queue job " + job.status + ": " + job.src +
-               " — continuing with the rest of the queue.", "err");
+               " — " + job.detail +
+               " (retry resumes completed stages) — continuing with the rest of the queue.", "err");
       } else if (!exists(job.out + "/manifest.json")) {
         job.status = "failed";
         job.detail = "finished without manifest.json in " + job.out;
@@ -768,6 +789,22 @@ $("gen").addEventListener("click", function () {
   if (!src && !hasQueued && !state.queueRunning) {
     status("Pick a source clip first (Browse or selected clip).",
            "err"); return; }
+  if (src) {
+    /* Refresh a queued-but-not-running job's settings snapshot:
+     * switching to Quality then Generate used to run the old
+     * Balanced snapshot silently. */
+    state.queue.forEach(function (j) {
+      if (j.src === src && j.status === "queued") {
+        var fresh = makeQueueJob(src, state.selStart, state.selEnd);
+        if (!fresh.error) {
+          j.profile = fresh.profile;
+          j.speedProfile = fresh.speedProfile;
+          j.passes = fresh.passes;
+          j.autoImport = fresh.autoImport;
+        }
+      }
+    });
+  }
   if (src && !queueHasActive(src)) {
     /* Enqueue the current source, then run the whole queue. While
      * a job runs this queues instead of busy-rejecting. A bad

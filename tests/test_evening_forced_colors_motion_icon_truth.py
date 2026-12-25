@@ -65,6 +65,6 @@ def test_updater_restores_every_generated_icon():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
-    assert '"version": "0.313.1"' in read("desktop", "package.json")
+    assert read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in read("amvfx", "__init__.py")
+    assert '"version": "0.317.2"' in read("desktop", "package.json")

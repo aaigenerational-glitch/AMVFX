@@ -480,7 +480,9 @@ ipcMain.handle("pick-file", async (e, kind) => {
   // from the hero Browse… (the hero note even tells users to use
   // avif) while offering it avi/tif files it then rejects.
   // Electron filter extensions are bare names, no dots/wildcards.
-  const filters = kind === "hero"
+  const filters = kind === "lut"
+    ? [{ name: "3D LUT (.cube)", extensions: ["cube"] }]
+    : kind === "hero"
     ? [{ name: "Hero clips & images",
          extensions: ["mp4", "webm", "mov", "m4v", "mkv",
                       "png", "jpg", "jpeg", "gif", "webp", "bmp",
@@ -494,6 +496,18 @@ ipcMain.handle("pick-file", async (e, kind) => {
     filters,
   });
   return r.canceled ? "" : r.filePaths[0];
+});
+ipcMain.handle("pick-files", async (e) => {
+  // Media bin import: many files at once, audio included.
+  const r = await showOpen(e, {
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "Media (video, image, audio)",
+      extensions: ["mp4", "mov", "mkv", "webm", "m4v", "avi",
+                   "png", "jpg", "jpeg", "gif", "webp", "bmp",
+                   "tif", "tiff", "avif", "mp3", "wav", "m4a",
+                   "aac", "ogg", "flac", "opus"] }],
+  });
+  return r.canceled ? [] : r.filePaths;
 });
 ipcMain.handle("pick-folder", async (e) => {
   const r = await showOpen(e, { properties: ["openDirectory"] });

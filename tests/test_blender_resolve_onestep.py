@@ -746,15 +746,15 @@ def test_main_dry_run_stack_plan(tmp_path, monkeypatch, capsys):
 
 
 def test_version_0_239_0_everywhere():
-    assert _read("VERSION").strip() == "0.313.1"
+    assert _read("VERSION").strip() == "0.317.2"
     from amvfx import __version__
-    assert __version__ == "0.313.1"
+    assert __version__ == "0.317.2"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.313.1" in _read(rel), rel
-    assert "(0, 313, 1)" in _read(
+        assert "0.317.2" in _read(rel), rel
+    assert "(0, 317, 2)" in _read(
         "Blender Export/amvfx_blender_export/__init__.py")
     assert "## v0.238.0" in _read("CHANGELOG.md")

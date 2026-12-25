@@ -114,4 +114,4 @@ def test_legacy_export_flags_reject_string_false():
 
 
 def test_version_coherence():
-    assert _read("VERSION").strip() == "0.313.1"
+    assert _read("VERSION").strip() == "0.317.2"

@@ -1406,7 +1406,7 @@ def verify_repo(repo, timeout=20):
     """Check the HF repo exists and is downloadable before installing."""
     repo = validate_repo_id(repo)
     url = "https://huggingface.co/api/models/" + urllib.parse.quote(
-        repo, safe="/")
+        repo, safe="/") + "?blobs=true"
     req = urllib.request.Request(url, headers={"User-Agent": "AMVFX"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1441,7 +1441,19 @@ def verify_repo(repo, timeout=20):
             f"({', '.join(_WEIGHT_EXTS)}) on Hugging Face - "
             "installing it would never produce a usable model.")
     licence = _card_licence(data.get("cardData"))
-    return {"repo": repo, "files": siblings,
+    sizes = {}
+    if isinstance(raw_siblings, list):
+        for item in raw_siblings:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("rfilename")
+            size = _count(item.get("size"))
+            if size is None and isinstance(item.get("lfs"), dict):
+                size = _count(item["lfs"].get("size"))
+            if isinstance(name, str) and size is not None:
+                sizes[name] = size
+    return {"repo": repo, "files": siblings, "sizes": sizes,
+            "total_bytes": sum(sizes.values()) or None,
             "downloads": _count(data.get("downloads")),
             "license": licence}
 
@@ -1450,6 +1462,89 @@ def _check_cancel(cancel_event, where):
     if cancel_event is not None and cancel_event.is_set():
         from .pipeline import CancelledError
         raise CancelledError(f"model install cancelled at {where}")
+
+
+def _folder_bytes(folder):
+    total, seen = 0, set()
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                real = os.path.realpath(path)
+                if real in seen:
+                    continue
+                seen.add(real)
+                total += os.path.getsize(path)
+            except OSError:
+                continue
+    return total
+
+
+def _download_repo(repo, info, verb, progress=None,
+                   cancel_event=None):
+    """Download file-by-file with byte progress + real cancel.
+
+    hf_hub_download per file: progress reports downloaded/total
+    bytes (sizes from the HF API) and a watcher polls the cache
+    folder so a single large weight file still moves the bar.
+    Cancel is honoured between files (and named as such); the
+    partial stays partial for Repair. Falls back to
+    snapshot_download when hf_hub_download is unavailable.
+    """
+    import threading
+    import time
+    try:
+        from huggingface_hub import hf_hub_download
+    except Exception:
+        hf_hub_download = None
+    files = info["files"]
+    sizes = info.get("sizes") or {}
+    total = info.get("total_bytes") or sum(sizes.values()) or None
+    folder = _repo_folder(repo)
+    base_bytes = _folder_bytes(folder)
+    stop = threading.Event()
+
+    def report(done_files):
+        if not progress:
+            return
+        if total:
+            got = max(0, _folder_bytes(folder) - 0)
+            frac = min(0.95, 0.2 + 0.75 * min(1.0, got / total))
+            progress(
+                f"{verb} {repo}: {_fmt_bytes(min(got, total))} / "
+                f"{_fmt_bytes(total)} "
+                f"({done_files}/{len(files)} files)", frac)
+        else:
+            progress(
+                f"{verb} {repo}: {done_files}/{len(files)} files",
+                0.2 + 0.75 * done_files / max(1, len(files)))
+
+    def watcher():
+        while not stop.wait(0.5):
+            report(0)
+
+    thread = None
+    if progress and total:
+        thread = threading.Thread(target=watcher, daemon=True)
+        thread.start()
+    try:
+        if hf_hub_download is None:
+            from huggingface_hub import snapshot_download
+            return snapshot_download(repo)
+        path = folder
+        for i, name in enumerate(files):
+            _check_cancel(
+                cancel_event,
+                f"file {i + 1}/{len(files)} ({name}) - the "
+                "partial download stays in the cache for Repair")
+            got = hf_hub_download(repo, name)
+            path = os.path.dirname(got) if got else folder
+            report(i + 1)
+        return path
+    finally:
+        stop.set()
+        if thread is not None:
+            thread.join(timeout=2)
 
 
 def install_model(model_id_or_repo, progress=None, force=False,
@@ -1501,8 +1596,16 @@ def install_model(model_id_or_repo, progress=None, force=False,
         if progress:
             progress(f"Clearing the entry blocking {folder}…", 0.25)
         os.remove(folder)
-    from huggingface_hub import snapshot_download
-    path = snapshot_download(repo)
+    # Record the expected file list BEFORE downloading: a cancel
+    # or crash mid-download then reads partial (missing files),
+    # never installed (v0.315.2).
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        pass
+    _write_expected(folder, repo, info["files"])
+    path = _download_repo(repo, info, verb, progress=progress,
+                          cancel_event=cancel_event)
     _check_cancel(cancel_event, "download finish")
     missing_after = _missing_expected(repo, info["files"])
     if missing_after:
@@ -1654,11 +1757,19 @@ def models_needed(profile, passes=None, alpha_quality=False):
 
 
 def ensure_profile_ready(profile, progress=None, cancel_event=None,
-                         passes=None, alpha_quality=False):
+                         passes=None, alpha_quality=False,
+                         model_ids=None):
     """Auto-install everything a generate needs before it starts —
-    only the models its passes use."""
+    only the models its passes use. ``model_ids`` adds the user's
+    explicit per-pass model choices (v0.315.1) so a chosen wired
+    model is installed before Generate, never silently swapped."""
     _check_cancel(cancel_event, "profile install start")
     needed = models_needed(profile, passes, alpha_quality)
+    for mid in model_ids or []:
+        if catalog_entry(mid) is None:
+            raise ValueError(f"unknown model id {mid!r}")
+        if mid not in needed:
+            needed.append(mid)
     if profile == "gpu" and needed:
         ensure_gpu_deps(progress, cancel_event=cancel_event)
     missing = [catalog_entry(mid) for mid in needed
@@ -1779,3 +1890,349 @@ def discover(query, limit=20, timeout=20):
                  key=lambda item: item["downloads"] or 0,
                  reverse=True)
     return out
+
+
+# ---- pass model choice (v0.315.1) ----------------------------------
+# Which model produces each pass is a user choice among the models
+# actually WIRED into Generate. Catalogue candidates that are not
+# wired yet are listed as unavailable with the reason named --
+# never selectable, never silently substituted. A wired model that
+# is not downloaded is unavailable until downloaded (the inspector
+# offers Download; Generate auto-installs a chosen wired model
+# exactly like profile models, and provenance names it).
+PASS_MODEL_WIRED = {
+    "source": [],
+    "alpha": ["alpha", "alpha-quality"],
+    "depth": ["depth"],
+    "normal": ["depth-derived", "normals", "normalcrafter"],
+    "basecolor": ["iid"],
+    "roughness": ["iid"],
+    "metallic": ["iid"],
+    "specular": ["iid"],
+    "ao": ["depth"],
+}
+PASS_MODEL_DEFAULTS = {
+    "source": "none", "alpha": "alpha", "depth": "depth",
+    "normal": "depth-derived", "basecolor": "iid",
+    "roughness": "iid", "metallic": "iid", "specular": "iid",
+    "ao": "depth",
+}
+_DERIVED_NOTES = {
+    "source": "your original frames - no model",
+    "ao": "derived from the depth model below (local "
+          "depth-occlusion approximation)",
+    "specular": "derived PBR F0 from the IID model's basecolor + "
+                "metallic",
+    "depth-derived": "derived: screen-space gradient of the "
+                     "depth pass (lite profile, no extra model)",
+}
+
+
+def _pass_candidates(pass_name):
+    """Catalogue entries claiming this pass (for unavailable rows)."""
+    out = []
+    for entry in CATALOG:
+        tokens = [t.strip() for t in
+                  str(entry.get("pass", "")).split("+")]
+        if pass_name in tokens:
+            out.append(entry)
+    return out
+
+
+def pass_model_options(profile="lite", choices=None,
+                       cache_dir=None):
+    """Inspector truth per pass: wired options + unavailable rows.
+
+    Each option: id, name, repo, license, commercial, profile,
+    size_bytes (on disk; 0 when not downloaded), state
+    (installed/partial/missing/derived/none), selectable,
+    downloadable, reason (why not selectable, "" when it is),
+    selected. ``choices`` is the user's {pass: model_id} map;
+    defaults follow the profile (gpu normal = Marigold).
+    """
+    choices = choices if isinstance(choices, dict) else {}
+    defaults = dict(PASS_MODEL_DEFAULTS)
+    if profile == "gpu":
+        defaults["normal"] = "normals"
+    out = {}
+    for pass_name, wired_ids in PASS_MODEL_WIRED.items():
+        selected = choices.get(pass_name) or defaults[pass_name]
+        options = []
+        if pass_name == "source":
+            options.append({
+                "id": "none", "name": "No model (original frames)",
+                "repo": "", "license": "", "commercial": "yes",
+                "profile": "lite", "size_bytes": 0,
+                "state": "none", "installed": True, "wired": True,
+                "selectable": True, "downloadable": False,
+                "reason": "", "notes": _DERIVED_NOTES["source"],
+                "selected": True})
+        for mid in wired_ids:
+            if mid == "depth-derived":
+                options.append({
+                    "id": mid,
+                    "name": "Depth-derived (no model)",
+                    "repo": "", "license": "",
+                    "commercial": "yes", "profile": "lite",
+                    "size_bytes": 0, "state": "derived",
+                    "installed": True, "wired": True,
+                    "selectable": True, "downloadable": False,
+                    "reason": "",
+                    "notes": _DERIVED_NOTES[mid],
+                    "selected": selected == mid})
+                continue
+            entry = catalog_entry(mid)
+            state = model_state(entry["repo"], cache_dir=cache_dir)
+            reason = ""
+            selectable = state["installed"]
+            if mid == "normalcrafter":
+                # Downloading the weights does not make it run:
+                # it needs the upstream clone + CUDA. Name that.
+                try:
+                    from .backends import NormalCrafterBackend
+                    nc_reason = NormalCrafterBackend(
+                    ).availability_reason()
+                except Exception as exc:
+                    nc_reason = f"NormalCrafter unavailable: {exc}"
+                if nc_reason:
+                    selectable = False
+                    reason = nc_reason
+            if not selectable and not reason:
+                reason = (f"not downloaded ({state['state']}) - "
+                          "Download it here or in Library > "
+                          "Models, then select it")
+            options.append({
+                "id": mid, "name": entry["name"],
+                "repo": entry["repo"],
+                "license": entry.get("license", ""),
+                "commercial": commercial_use(entry),
+                "profile": entry.get("profile", ""),
+                "size_bytes": state["size_bytes"],
+                "state": state["state"],
+                "installed": state["installed"], "wired": True,
+                "selectable": selectable,
+                "downloadable": not state["installed"],
+                "reason": reason,
+                "notes": entry.get("notes", ""),
+                "selected": selected == mid})
+        wired_set = set(wired_ids)
+        for entry in _pass_candidates(pass_name):
+            if entry["id"] in wired_set:
+                continue
+            state = model_state(entry["repo"], cache_dir=cache_dir)
+            options.append({
+                "id": entry["id"], "name": entry["name"],
+                "repo": entry["repo"],
+                "license": entry.get("license", ""),
+                "commercial": commercial_use(entry),
+                "profile": entry.get("profile", ""),
+                "size_bytes": state["size_bytes"],
+                "state": state["state"],
+                "installed": state["installed"], "wired": False,
+                "selectable": False,
+                "downloadable": not state["installed"],
+                "reason": "not wired into Generate yet - "
+                          "downloading it does not make it "
+                          "selectable for this pass",
+                "notes": entry.get("notes", ""),
+                "selected": False})
+        out[pass_name] = {
+            "pass": pass_name, "selected": selected,
+            "note": _DERIVED_NOTES.get(pass_name, ""),
+            "options": options}
+    return out
+
+
+def validate_model_choices(choices, profile="lite", passes=None):
+    """Resolve {pass: model_id} into Generate settings + provenance.
+
+    Returns {choices, alpha_quality (bool|None), normal_backend,
+    profile, model_ids, provenance}. Unknown pass/model, a model
+    wired for a different pass, or an unwired catalogue model
+    raises with the fix named -- a choice never silently falls
+    back to a different model than the one picked.
+    """
+    if choices is None:
+        choices = {}
+    if not isinstance(choices, dict):
+        raise ValueError(
+            f"model_choices must be an object {{pass: model_id}}, "
+            f"got {choices!r}")
+    resolved = {}
+    alpha_quality = None
+    normal_backend = "auto"
+    need_gpu = profile == "gpu"
+    model_ids = []
+    provenance = {}
+    for pass_name, mid in choices.items():
+        if pass_name not in PASS_MODEL_WIRED:
+            raise ValueError(
+                f"unknown pass {pass_name!r} in model_choices - "
+                f"expected one of {sorted(PASS_MODEL_WIRED)}")
+        if not isinstance(mid, str) or not mid:
+            raise ValueError(
+                f"model choice for {pass_name!r} must be a model "
+                f"id, got {mid!r}")
+        allowed = PASS_MODEL_WIRED[pass_name] or ["none"]
+        if mid not in allowed:
+            entry = catalog_entry(mid)
+            if entry is not None and not entry.get("wired"):
+                raise ValueError(
+                    f"model {mid!r} ({entry['name']}) is not "
+                    f"wired into Generate yet, so it cannot "
+                    f"produce the {pass_name} pass - choose one "
+                    f"of {allowed}")
+            raise ValueError(
+                f"model {mid!r} cannot produce the {pass_name} "
+                f"pass - choose one of {allowed}")
+        resolved[pass_name] = mid
+        if mid in ("none", "depth-derived"):
+            provenance[pass_name] = {
+                "id": mid, "name": "derived/no model",
+                "repo": "", "license": "", "profile": "lite"}
+            continue
+        entry = catalog_entry(mid)
+        if entry.get("profile") == "gpu":
+            need_gpu = True
+        if mid not in model_ids:
+            model_ids.append(mid)
+        state = model_state(entry["repo"])
+        provenance[pass_name] = {
+            "id": mid, "name": entry["name"], "repo": entry["repo"],
+            "license": entry.get("license", ""),
+            "commercial": commercial_use(entry),
+            "profile": entry.get("profile", ""),
+            "installed_at_choice": state["installed"],
+            "size_bytes": state["size_bytes"]}
+        if pass_name == "alpha":
+            alpha_quality = mid == "alpha-quality"
+        if pass_name == "normal" and mid == "normalcrafter":
+            normal_backend = "normalcrafter"
+    return {"choices": resolved,
+            "alpha_quality": alpha_quality,
+            "normal_backend": normal_backend,
+            "profile": "gpu" if need_gpu else profile,
+            "model_ids": model_ids,
+            "provenance": provenance}
+
+
+# ---- download manager: verify + disk usage (v0.315.2) ---------------
+def verify_model(model_id_or_repo, online=False, progress=None,
+                 cancel_event=None):
+    """Verify an installed model: completeness + blob hashes.
+
+    HF LFS blobs are named by their SHA-256, so a snapshot file
+    resolving to ``blobs/<64-hex>`` can be hash-checked offline.
+    Files without a hash-named blob are completeness-checked only
+    and counted as such -- the result never claims a hash check
+    that did not happen. ``online=True`` also compares against
+    the live repo file list.
+    """
+    import hashlib
+    entry = catalog_entry(model_id_or_repo)
+    repo = entry["repo"] if entry else validate_repo_id(
+        model_id_or_repo)
+    state = model_state(repo)
+    folder = _repo_folder(repo)
+    expected = _load_expected(folder, repo)
+    online_files = None
+    if online:
+        info = verify_repo(repo)
+        online_files = info["files"]
+        expected = online_files
+        _write_expected(folder, repo, expected)
+        state = model_state(repo)
+    snapshots = os.path.join(folder, "snapshots")
+    checked = hash_checked = 0
+    mismatches = []
+    seen_real = set()
+    files = []
+    if os.path.isdir(snapshots):
+        for root, _dirs, names in os.walk(snapshots):
+            for name in names:
+                if name.endswith((".incomplete", ".lock")):
+                    continue
+                files.append(os.path.join(root, name))
+    for i, path in enumerate(sorted(files)):
+        _check_cancel(cancel_event, "model verify")
+        if not os.path.isfile(path):
+            continue
+        real = os.path.realpath(path)
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        checked += 1
+        blob = os.path.basename(real)
+        if re.fullmatch(r"[0-9a-f]{64}", blob):
+            digest = hashlib.sha256()
+            with open(real, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    _check_cancel(cancel_event, "model verify")
+                    digest.update(chunk)
+            hash_checked += 1
+            if digest.hexdigest() != blob:
+                rel = os.path.relpath(path, snapshots)
+                mismatches.append(
+                    rel.partition(os.sep)[2].replace(os.sep, "/")
+                    or rel)
+        if progress:
+            progress(f"Verifying {repo}: {i + 1}/{len(files)} "
+                     "files", (i + 1) / max(1, len(files)))
+    missing = state["missing_files"]
+    ok = state["installed"] and not mismatches and not missing
+    if mismatches:
+        detail = (f"{len(mismatches)} file(s) fail their SHA-256 "
+                  f"hash ({', '.join(mismatches[:3])}) - Repair "
+                  "re-downloads them")
+    elif not state["installed"]:
+        detail = state["detail"]
+    elif hash_checked:
+        detail = (f"complete; {hash_checked} file(s) SHA-256 "
+                  f"verified, {checked - hash_checked} "
+                  "completeness-checked only")
+    else:
+        detail = ("complete against the repo file list; no "
+                  "hash-named blobs to SHA-256 check")
+    return {"repo": repo, "ok": ok, "state": state["state"],
+            "installed": state["installed"],
+            "checked_files": checked,
+            "hash_checked": hash_checked,
+            "hash_mismatches": mismatches,
+            "missing_files": missing,
+            "completeness_verified":
+                state["completeness_verified"] or bool(online_files),
+            "size_bytes": state["size_bytes"],
+            "detail": detail}
+
+
+def disk_usage(cache_dir=None):
+    """Model-cache disk truth for the Library manager header."""
+    import shutil
+    cache = cache_dir or hf_cache_dir()
+    installed_bytes = partial_bytes = 0
+    installed = partial = 0
+    for entry in CATALOG:
+        state = model_state(entry["repo"], cache_dir=cache_dir)
+        if state["state"] == "installed":
+            installed += 1
+            installed_bytes += state["size_bytes"]
+        elif state["state"] == "partial":
+            partial += 1
+            partial_bytes += state["size_bytes"] + \
+                state["incomplete_bytes"]
+    free = total = None
+    probe = cache
+    while probe and not os.path.isdir(probe):
+        probe = os.path.dirname(probe)
+    try:
+        usage = shutil.disk_usage(probe or ".")
+        free, total = usage.free, usage.total
+    except OSError:
+        pass
+    return {"cache_dir": cache,
+            "installed_count": installed,
+            "installed_bytes": installed_bytes,
+            "partial_count": partial,
+            "partial_bytes": partial_bytes,
+            "total_model_bytes": installed_bytes + partial_bytes,
+            "disk_free_bytes": free, "disk_total_bytes": total}

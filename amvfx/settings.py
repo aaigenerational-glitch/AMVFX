@@ -58,6 +58,9 @@ DEFAULT_SETTINGS = {
     "last_update_check": 0,
     "extensions_enabled": {},
     "last_job_dir": "",
+    # Recent media (v0.317.2): newest-first {path, kind, at}
+    # clips/jobs for one-click reopen in Generate (max 12).
+    "recent_media": [],
     "profile": "lite",
     "device": "auto",             # auto | gpu | cpu
     "onnx_provider": "auto",      # auto | cuda | directml | coreml | cpu
@@ -97,6 +100,9 @@ DEFAULT_SETTINGS = {
     # means "profile defaults" (lite five / gpu nine), never an
     # empty job -- the renderer omits passes entirely then.
     "passes": [],
+    # Per-pass model choice (v0.315.1): {pass: model_id} among
+    # wired models; {} = profile defaults. Validated below.
+    "model_choices": {},
     # Workspace layout (bundle 13): where the user left the app --
     # last section, per-panel collapse states (panel key -> open),
     # whether the first-run tour is done, and the Color Correction
@@ -619,6 +625,22 @@ def validate_settings(data, warnings=None):
             else:
                 warn(f"passes={value!r} is not a list of pass "
                      "names -- using [] (profile defaults)")
+        elif key == "model_choices":
+            if isinstance(value, dict):
+                cleaned = {}
+                for pass_name, mid in value.items():
+                    if pass_name in PASS_NAMES and \
+                            isinstance(mid, str) and mid and \
+                            len(mid) <= 80:
+                        cleaned[pass_name] = mid
+                    else:
+                        warn(f"model_choices[{pass_name!r}]="
+                             f"{mid!r} is not a pass/model-id "
+                             "pair -- dropped")
+                out[key] = cleaned
+            else:
+                warn(f"model_choices={value!r} is not an object "
+                     "-- using profile defaults")
         elif key == "panel_states":
             if isinstance(value, dict):
                 flags = {}
@@ -661,6 +683,33 @@ def validate_settings(data, warnings=None):
         elif key == "cc_tool_recents":
             out[key] = _validate_tool_id_list(
                 value, warn, key, 24)
+        elif key == "recent_media":
+            if not isinstance(value, list):
+                warn(f"recent_media={value!r} is not a list -- "
+                     "dropped")
+                out[key] = []
+            else:
+                cleaned, seen = [], set()
+                for entry in value:
+                    if not isinstance(entry, dict):
+                        continue
+                    path = entry.get("path")
+                    kind = entry.get("kind")
+                    if not isinstance(path, str) or not path \
+                            or len(path) > 4096 \
+                            or kind not in ("clip", "job") \
+                            or path in seen:
+                        continue
+                    seen.add(path)
+                    at = entry.get("at")
+                    cleaned.append({
+                        "path": path, "kind": kind,
+                        "at": int(at) if isinstance(
+                            at, (int, float))
+                        and not isinstance(at, bool) else 0})
+                    if len(cleaned) >= 12:
+                        break
+                out[key] = cleaned
         elif key == "recent_projects":
             out[key] = _validate_recent_projects(value, warn)
         elif key == "extensions_enabled":

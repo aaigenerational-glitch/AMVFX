@@ -142,5 +142,5 @@ def test_cep_client_and_host_parse():
 
 
 def test_version_0_263_0():
-    assert _read("VERSION").strip() == "0.313.1"
+    assert _read("VERSION").strip() == "0.317.2"
     assert "## v0.295.0" in _read("CHANGELOG.md")

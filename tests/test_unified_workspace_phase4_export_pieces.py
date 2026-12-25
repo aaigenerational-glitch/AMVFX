@@ -185,6 +185,6 @@ def test_cli_and_api_parity(tl, tmp_path, capsys):
 
 
 def test_version():
-    assert _read("VERSION").strip() == "0.313.1"
-    assert '__version__ = "0.313.1"' in _read(
+    assert _read("VERSION").strip() == "0.317.2"
+    assert '__version__ = "0.317.2"' in _read(
         "amvfx", "__init__.py")

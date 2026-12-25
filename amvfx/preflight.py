@@ -66,7 +66,8 @@ _VIDEO_BYTES = {"h264": 0.30, "h265": 0.20, "vp9": 0.22,
 
 def estimate_output_bytes(frames, width, height, passes, output=None,
                           export_video=False, export_exr=False,
-                          previous_job=False):
+                          previous_job=False, alpha_size=512,
+                          depth_size=384, profile="lite"):
     """Disk + RAM estimate for a job, from what will actually be
     written: OUTPUT resolution (after max_width), mode, image
     format / video codec, EXR companion, and staging.
@@ -107,16 +108,28 @@ def estimate_output_bytes(frames, width, height, passes, output=None,
     # one until the swap, so peak ~= final + previous job (~final
     # again when overwriting a similar job).
     peak = final + staging + (final if previous_job else 0)
-    # RAM: source frames (float32 RGB) + per-frame pass dicts +
-    # one model-stage intermediate list (depths/alphas) + slack.
-    ram = frames * px * (12 + channels * 4 + 4) * 1.25
+    # RAM (v0.314.0 storage): source frames float32 RGB are the
+    # floor until decode streams; stage outputs are held float16
+    # and freed as assembly consumes them, results float32.
+    # Plus a model-activation allowance: alpha 1024 activations
+    # are ~4x alpha 512, Marigold adds its 768px pipeline.
+    ram = frames * px * (12 + channels * 2 + 4) * 1.25
+    ram += (int(alpha_size or 512) ** 2) * 48
+    ram += (int(depth_size or 384) ** 2) * 32
+    if profile == "gpu":
+        ram += 768 * 768 * 64
     return {"final_bytes": int(final), "staging_bytes": int(staging),
             "peak_bytes": int(peak), "ram_bytes": int(ram),
             "mode": mode, "exr": bool(exr)}
 
 
 def _system_ram_bytes():
-    """(total, available) RAM bytes, either may be None."""
+    """(total, available) RAM bytes, either may be None.
+
+    Windows/macOS included (v0.314.0): this used to read only
+    sysconf + /proc, so on John's Windows AE machine the RAM
+    warning could never fire and Quality OOM'd mid-generate
+    with no warning at all."""
     total = available = None
     try:
         total = os.sysconf("SC_PHYS_PAGES") \
@@ -131,6 +144,38 @@ def _system_ram_bytes():
                     break
     except (OSError, ValueError, IndexError):
         pass
+    if total is None:
+        try:
+            import ctypes
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual",
+                             ctypes.c_ulonglong)]
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(
+                    ctypes.byref(ms)):
+                total = int(ms.ullTotalPhys)
+                available = int(ms.ullAvailPhys)
+        except Exception:
+            pass
+    if total is None:
+        try:
+            import subprocess
+            out = subprocess.run(["sysctl", "-n", "hw.memsize"],
+                                 capture_output=True, text=True,
+                                 timeout=5)
+            if out.returncode == 0 and out.stdout.strip().isdigit():
+                total = int(out.stdout.strip())
+        except Exception:
+            pass
     return total, available
 
 
@@ -141,9 +186,12 @@ def _ram_warning(ram_bytes, total=None, available=None):
         return None
     return (f"memory: holding every frame and pass in RAM needs "
             f"~{ram_bytes / 1e9:.1f} GB but only "
-            f"~{limit / 1e9:.1f} GB is available — trim frames, "
-            "lower max width, or drop passes, or the job may run "
-            "out of memory mid-generate")
+            f"~{limit / 1e9:.1f} GB is available — suggested "
+            "downgrade (never applied silently): Balanced "
+            "(alpha 512) instead of Quality (alpha 1024), trim frames, "
+            "lower max width, or drop passes; "
+            "or purge After Effects' RAM cache and retry Quality "
+            "(completed stages resume from checkpoint)")
 
 
 def _nearest_existing(path):
@@ -521,10 +569,18 @@ def check_generate(input_path, out_dir, profile="lite", passes=None,
         out_res = info.get("output_resolution") or [width, height]
         previous = bool(out_dir and os.path.isfile(
             os.path.join(str(out_dir), "manifest.json")))
+        from . import speed as _speed
+        _eff = _speed.resolve(speed_profile,
+                              alpha_quality=alpha_quality,
+                              alpha_size=alpha_size,
+                              depth_size=depth_size,
+                              marigold_steps=marigold_steps)
         est = estimate_output_bytes(
             frames_est, out_res[0], out_res[1], passes,
             output=output, export_video=export_video,
-            export_exr=export_exr, previous_job=previous)
+            export_exr=export_exr, previous_job=previous,
+            alpha_size=_eff["alpha_size"],
+            depth_size=_eff["depth_size"], profile=profile)
         info["output_estimate"] = est
         info["output_estimate_bytes"] = est["peak_bytes"]
         info["ram_estimate_bytes"] = est["ram_bytes"]

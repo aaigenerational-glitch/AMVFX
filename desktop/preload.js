@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("amvfx", {
   apiPort: () => ipcRenderer.invoke("api-port"),
   apiToken: () => ipcRenderer.invoke("api-token"),
   pickFile: (kind) => ipcRenderer.invoke("pick-file", kind),
+  pickFiles: () => ipcRenderer.invoke("pick-files"),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   // saveFile(name) = PNG dialog (old call); saveFile(name, filters)
   // = format-aware dialog, filters = [{name, extensions:[...]}].

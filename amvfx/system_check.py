@@ -191,12 +191,20 @@ def profile_verdicts(facts):
                                  + ", ".join(deps) + ")")
                 elif not (torch_probe.get("cuda_available")
                           or torch_probe.get("mps_available")):
-                    # Deps present (torch importable) but no GPU
-                    # device: the driver/build is the blocker.
-                    needs.append(
-                        "a CUDA/MPS GPU visible to torch "
-                        "(check the GPU driver / torch build) -- "
-                        "Marigold would run on CPU")
+                    # Exact blocker, never generic "need GPU"
+                    # (v0.315.3): card + cause + fix step.
+                    diag = facts.get("gpu_diagnosis") or {}
+                    blockers = diag.get("blockers") or []
+                    if blockers:
+                        needs.append(
+                            "GPU visible to torch: "
+                            + blockers[0]["cause"]
+                            + " -- fix: " + blockers[0]["fix"])
+                    else:
+                        needs.append(
+                            "a CUDA/MPS GPU visible to torch "
+                            "(check the GPU driver / torch "
+                            "build) -- Marigold would run on CPU")
                 vram = torch_probe.get("vram_gb")
                 if vram is not None and vram < 6:
                     needs.append(
@@ -246,7 +254,8 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
                  model_states=None, gpu_deps_missing=None,
                  ram_gb=None, disk_free_gb=None, ffmpeg=None,
                  include_workspace=True, device="auto",
-                 provider_preference="auto", fp16=False):
+                 provider_preference="auto", fp16=False,
+                 gpu_facts=None):
     """One readiness report. Probe arguments are injectable for
     tests (None = probe the real machine); include_workspace=False
     skips the workspace scan."""
@@ -346,6 +355,31 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
 
     # ---- torch / Marigold, driver and build named ----
     probe = torch_probe if torch_probe is not None else _torch_probe()
+    # GPU diagnosis (v0.315.3): nvidia-smi hardware truth + torch
+    # build + ONNX provider usable, exact blocker + fix.
+    from . import gpu_probe as _gpu
+    if gpu_facts is None and torch_probe is None:
+        gpu_facts = _gpu.probe_all(verify=True)
+    if gpu_facts is None:
+        gpu_facts = {
+            "nvidia": {"present": bool(probe.get("device_name")),
+                       "name": probe.get("device_name", ""),
+                       "vram_gb": probe.get("vram_gb"),
+                       "driver": probe.get("driver", ""),
+                       "compute_cap": probe.get(
+                           "capability", ""), "error": ""},
+            "torch": probe,
+            "onnx": {"installed": onnx_ok, "version": onnx_version,
+                     "providers": providers, "usable": {},
+                     "error": ""},
+            "env": {}, "python": sys.executable}
+    gpu_diag = _gpu.diagnose(gpu_facts)
+    row("GPU", "ok" if not gpu_diag["blockers"] else "warn",
+        gpu_diag["headline"]
+        + (f" (driver {gpu_diag['driver']}, {gpu_diag['sm']})"
+           if gpu_diag["driver"] and gpu_diag["sm"] else "")
+        + f"; {gpu_diag['defaults']['note']}",
+        "; ".join(b["fix"] for b in gpu_diag["blockers"]))
     if not probe.get("installed"):
         row("GPU (torch/Marigold)", "warn",
             "torch not installed -- the gpu profile installs it "
@@ -478,6 +512,7 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
         "onnx_gpu": bool(onnx_info["is_gpu"]),
         "chosen_provider": chosen_provider,
         "torch": probe,
+        "gpu_diagnosis": gpu_diag,
         "models": model_states,
         "gpu_deps_missing": deps_missing,
         "disk_free_gb": free,
@@ -552,4 +587,6 @@ def system_check(app_dir=None, providers=None, torch_probe=None,
             "precision_requested":
                 onnx_info.get("precision_requested", "fp32"),
             "onnx_info": onnx_info,
+            "gpu": {k: v for k, v in gpu_diag.items()
+                    if k != "facts"},
             "workspace": workspace}

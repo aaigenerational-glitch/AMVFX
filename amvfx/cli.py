@@ -2046,12 +2046,15 @@ def main(argv=None):
                            flush=True))
     except ValueError as exc:
         ap.error(str(exc))
-    except (RuntimeError, OSError) as exc:
-        # A missing model / unwritable output used to dump a raw
-        # traceback; one clean line + nonzero exit is the CLI
-        # contract scripts can actually surface.
-        print(f"error: {' '.join(str(exc).split())}",
-              file=sys.stderr)
+    except Exception as exc:
+        # MemoryError/ImportError used to dump a raw traceback
+        # into the AE panel (John, Quality generate: "unable to
+        # allocate 1.000 MB" + traceback popups). Plain cause +
+        # fix + log path is the contract; full traceback goes
+        # to the log file, never the panel as primary UX.
+        from .errors import report_error
+        info = report_error(exc, "generate")
+        print(f"error: {info['message']}", file=sys.stderr)
         return 1
     print(json.dumps(manifest, indent=2))
     return 0

@@ -67,7 +67,9 @@ TIMELINE_KIND = "amvfx-timeline"
 TIMELINE_SCHEMA = 1
 
 LAYER_KINDS = ("source", "pass", "relight", "effect", "overlay",
-               "light", "adjustment")
+               "light", "adjustment", "media", "audio")
+MEDIA_KINDS = ("video", "image", "audio")
+KEY_MODES = ("none", "chroma", "ai_alpha")
 BLEND_MODES = ("normal", "multiply", "screen", "overlay", "add",
                "subtract", "divide", "soft_light", "hard_light",
                "color_dodge", "color_burn", "linear_dodge",
@@ -182,6 +184,9 @@ def new_layer(layer_id, name, kind, duration_frames, **kw):
         "relight_settings": kw.pop("relight_settings", None),
         "keyframes": kw.pop("keyframes", []) or [],
         "transition_in": kw.pop("transition_in", None),
+        "transform": kw.pop("transform", None),
+        "key": kw.pop("key", None),
+        "unmult": kw.pop("unmult", None),
     }
     layer.update(kw)  # overlay/light payloads
     return layer
@@ -586,6 +591,363 @@ _OVERLAY_RANGES = {"opacity": (0.0, 100.0), "scale": (0.01, 8.0),
 def _note(notes, message):
     if notes is not None:
         notes.append(message)
+
+
+# ------------------------------------------------------------------
+# layer tools (v0.316.0): transform / unmult / keying / media bin
+# AE/CapCut basics on every image-bearing layer. All three payloads
+# are optional dicts on the layer; absent = identity, so old
+# timelines render byte-identical.
+TRANSFORM_DEFAULTS = {"x": 0.0, "y": 0.0, "scale": 1.0,
+                      "rotation": 0.0}
+_TRANSFORM_RANGES = {"x": (-2.0, 2.0), "y": (-2.0, 2.0),
+                     "scale": (0.01, 8.0),
+                     "rotation": (-360.0, 360.0)}
+KEY_DEFAULTS = {"mode": "none", "color": "#00ff00",
+                "similarity": 0.25, "smoothness": 0.15,
+                "despill": 1.0}
+UNMULT_DEFAULTS = {"enabled": False, "color": "#000000",
+                   "strength": 1.0}
+MEDIA_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp",
+                    ".bmp", ".avif", ".tif", ".tiff")
+MEDIA_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v",
+                    ".avi")
+MEDIA_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg",
+                    ".flac", ".opus")
+
+
+def _clean_numeric_dict(raw, defaults, ranges, label, notes):
+    out = dict(defaults)
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        _note(notes, f"{label} {raw!r:.60} is not an object; "
+                     "using defaults")
+        return out
+    for key, (lo, hi) in ranges.items():
+        if key not in raw:
+            continue
+        value = _finite(raw[key])
+        if value is None:
+            _note(notes, f"{label} {key} {raw[key]!r:.40} is "
+                         f"not a number; using {out[key]:g}")
+            continue
+        clamped = min(hi, max(lo, value))
+        if clamped != value:
+            _note(notes, f"{label} {key} {value:g} is outside "
+                         f"{lo:g}..{hi:g}; using {clamped:g}")
+        out[key] = clamped
+    return out
+
+
+def clean_transform(raw, notes=None):
+    """{x, y, scale, rotation}: x/y are centre offsets as a
+    fraction of canvas width/height (0 = centred), scale
+    multiplies the contain-fit size, rotation degrees CCW."""
+    return _clean_numeric_dict(raw, TRANSFORM_DEFAULTS,
+                               _TRANSFORM_RANGES, "transform",
+                               notes)
+
+
+def clean_key(raw, notes=None):
+    """Green-screen key payload: mode none|chroma|ai_alpha.
+    chroma = classic difference key + despill (keying.py);
+    ai_alpha = the alpha model matte (BiRefNet) as the key, so
+    any background comes out, not just a green screen."""
+    out = _clean_numeric_dict(
+        raw, KEY_DEFAULTS,
+        {"similarity": (0.0, 1.0), "smoothness": (0.0, 1.0),
+         "despill": (0.0, 1.0)}, "key", notes)
+    if isinstance(raw, dict):
+        mode = raw.get("mode", "none")
+        if mode in KEY_MODES:
+            out["mode"] = mode
+        else:
+            _note(notes, f"key mode {mode!r:.40} is not "
+                         f"{'/'.join(KEY_MODES)}; using 'none'")
+        if raw.get("color") is not None:
+            try:
+                out["color"] = rgb_to_hex(raw["color"])
+            except ValueError:
+                _note(notes, f"key colour {raw['color']!r:.40} "
+                             "is not a colour; using #00ff00")
+    return out
+
+
+def clean_unmult(raw, notes=None):
+    """Unmult payload (AE's Unmult): recover alpha + straight
+    colour from an image premultiplied over a solid background
+    (black by default -- glow/fire/smoke on black)."""
+    out = _clean_numeric_dict(raw, UNMULT_DEFAULTS,
+                              {"strength": (0.0, 1.0)},
+                              "unmult", notes)
+    if isinstance(raw, dict):
+        enabled = raw.get("enabled", False)
+        if isinstance(enabled, bool):
+            out["enabled"] = enabled
+        else:
+            _note(notes, f"unmult enabled {enabled!r:.40} is "
+                         "not true/false; using False")
+        if raw.get("color") is not None:
+            try:
+                out["color"] = rgb_to_hex(raw["color"])
+            except ValueError:
+                _note(notes, f"unmult colour "
+                             f"{raw['color']!r:.40} is not a "
+                             "colour; using #000000")
+    return out
+
+
+def unmult_frame(image, color="#000000", strength=1.0):
+    """RGBA from an image composited over solid ``color``.
+
+    Alpha is the largest per-channel distance from the
+    background, normalised by the largest distance that channel
+    can reach (black bg: alpha = max(R,G,B), the classic
+    unmult; white bg: alpha = 1 - min(R,G,B)); colour is then
+    un-premultiplied. ``strength`` 0..1 blends the recovered
+    alpha back toward opaque. An existing alpha channel
+    multiplies the recovered one."""
+    img = np.asarray(image, dtype=np.float32)
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, axis=2)
+    rgb = np.clip(np.nan_to_num(img[..., :3]), 0.0, 1.0)
+    bg = np.array(hex_to_rgb(color), np.float32)
+    reach = np.maximum(bg, 1.0 - bg)
+    reach = np.where(reach < 1e-6, 1.0, reach)
+    alpha = np.max(np.abs(rgb - bg) / reach, axis=2)
+    alpha = np.clip(alpha, 0.0, 1.0)
+    s = float(min(1.0, max(0.0, strength)))
+    alpha = 1.0 - (1.0 - alpha) * s
+    straight = np.where(
+        alpha[..., None] > 1e-6,
+        (rgb - bg * (1.0 - alpha[..., None]))
+        / np.maximum(alpha[..., None], 1e-6), 0.0)
+    if img.shape[2] >= 4:
+        alpha = alpha * np.clip(
+            np.nan_to_num(img[..., 3]), 0.0, 1.0)
+    return np.concatenate(
+        [np.clip(straight, 0.0, 1.0).astype(np.float32),
+         alpha[..., None].astype(np.float32)], axis=2)
+
+
+def apply_layer_key(image, layer, alpha_matte=None, notes=None,
+                    alpha_fn=None):
+    """Apply a layer's unmult + key payloads -> RGBA.
+
+    ``alpha_matte`` is a ready matte for ai_alpha (the job's
+    alpha pass); ``alpha_fn(rgb) -> matte`` runs the alpha
+    model when no matte is supplied. ai_alpha with neither is
+    named in notes and the layer stays unkeyed -- never a
+    silent chroma substitution."""
+    img = np.asarray(image, dtype=np.float32)
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, axis=2)
+    unmult = clean_unmult(layer.get("unmult"))
+    if unmult["enabled"]:
+        img = unmult_frame(img, unmult["color"],
+                           unmult["strength"])
+    key = clean_key(layer.get("key"))
+    if key["mode"] == "none":
+        return img
+    rgb = np.clip(np.nan_to_num(img[..., :3]), 0.0, 1.0)
+    existing = (np.clip(np.nan_to_num(img[..., 3]), 0.0, 1.0)
+                if img.shape[2] >= 4
+                else np.ones(rgb.shape[:2], np.float32))
+    if key["mode"] == "chroma":
+        from . import keying
+        matte, rgb = keying.chroma_key(
+            rgb, key=hex_to_rgb(key["color"]),
+            similarity=key["similarity"],
+            smoothness=key["smoothness"],
+            despill_strength=key["despill"])
+    else:  # ai_alpha
+        matte = alpha_matte
+        if matte is None and alpha_fn is not None:
+            matte = alpha_fn(rgb)
+        if matte is None:
+            _note(notes,
+                  f"layer {layer.get('id')!r} AI green-screen "
+                  "needs the alpha model (Library > Models) "
+                  "or a job alpha pass; shown unkeyed")
+            return img
+        matte = np.asarray(matte, dtype=np.float32)
+        if matte.ndim == 3:
+            matte = matte[..., 0]
+        if matte.shape != rgb.shape[:2]:
+            import cv2
+            matte = cv2.resize(
+                matte, (rgb.shape[1], rgb.shape[0]),
+                interpolation=cv2.INTER_LINEAR)
+        matte = np.clip(np.nan_to_num(matte), 0.0, 1.0)
+        if key["despill"] > 0:
+            from . import keying
+            rgb = keying.despill(
+                rgb, key=hex_to_rgb(key["color"]), alpha=matte,
+                strength=key["despill"])
+    alpha = existing * matte
+    return np.concatenate(
+        [rgb.astype(np.float32), alpha[..., None]], axis=2)
+
+
+def transform_frame(image, transform, canvas_shape):
+    """Place ``image`` on a canvas of ``canvas_shape`` (H, W):
+    contain-fit (never squeezed), then scale/rotation about the
+    centre, then the x/y centre offset. Premultiplied warp so
+    edges do not bleed. Identity transform at canvas size
+    returns the image untouched."""
+    img = np.asarray(image, dtype=np.float32)
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, axis=2)
+    if img.shape[2] == 3:
+        img = np.concatenate(
+            [img, np.ones(img.shape[:2] + (1,), np.float32)],
+            axis=2)
+    t = clean_transform(transform)
+    ch, cw = int(canvas_shape[0]), int(canvas_shape[1])
+    ih, iw = img.shape[:2]
+    if (ih, iw) == (ch, cw) and t == TRANSFORM_DEFAULTS:
+        return img
+    import cv2
+    fit = min(cw / max(iw, 1), ch / max(ih, 1))
+    scale = fit * t["scale"]
+    # Affine: image centre -> canvas centre + offset, rotated.
+    rad = math.radians(t["rotation"])
+    cos_r, sin_r = math.cos(rad) * scale, math.sin(rad) * scale
+    # cv2 rotation is counter-clockwise for positive angles in
+    # image coords (y down): build the same convention.
+    m = np.array([[cos_r, sin_r, 0.0],
+                  [-sin_r, cos_r, 0.0]], np.float64)
+    dst_cx = cw / 2.0 + t["x"] * cw
+    dst_cy = ch / 2.0 + t["y"] * ch
+    m[0, 2] = dst_cx - (m[0, 0] * iw / 2.0 + m[0, 1] * ih / 2.0)
+    m[1, 2] = dst_cy - (m[1, 0] * iw / 2.0 + m[1, 1] * ih / 2.0)
+    premult = img.copy()
+    premult[..., :3] *= premult[..., 3:4]
+    warped = cv2.warpAffine(
+        premult, m, (cw, ch), flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    alpha = np.clip(warped[..., 3:4], 0.0, 1.0)
+    rgb = np.where(alpha > 1e-6,
+                   warped[..., :3] / np.maximum(alpha, 1e-6),
+                   0.0)
+    return np.concatenate(
+        [np.clip(rgb, 0, 1), alpha], axis=2).astype(np.float32)
+
+
+def media_kind_for_path(path):
+    ext = os.path.splitext(str(path or ""))[1].lower()
+    if ext in MEDIA_IMAGE_EXTS:
+        return "image"
+    if ext in MEDIA_VIDEO_EXTS:
+        return "video"
+    if ext in MEDIA_AUDIO_EXTS:
+        return "audio"
+    return None
+
+
+def probe_media(path):
+    """One media-bin entry for a file: kind, size, frames/fps
+    for video, waveform peaks for audio (and video audio).
+    Raises ValueError naming the file when it is not readable
+    media -- the bin never holds a mystery entry."""
+    path = str(path or "")
+    kind = media_kind_for_path(path)
+    if kind is None:
+        raise ValueError(
+            f"{os.path.basename(path) or path!r} is not video, "
+            "image or audio media AMVFX can place on a timeline")
+    if not os.path.isfile(path):
+        raise ValueError(f"media file not found: {path}")
+    entry = {"id": _slug(os.path.splitext(
+                 os.path.basename(path))[0], "media"),
+             "name": os.path.basename(path), "path": path,
+             "kind": kind, "width": 0, "height": 0,
+             "frames": 1, "fps": None, "has_audio": False,
+             "waveform": None, "thumb": None}
+    if kind == "image":
+        from . import io_utils
+        info = io_utils.probe_image(path)
+        entry.update(width=info["width"], height=info["height"],
+                     thumb=path)
+    elif kind == "video":
+        import cv2
+        cap = cv2.VideoCapture(path)
+        try:
+            if not cap.isOpened():
+                raise ValueError(
+                    f"could not open video {path!r}")
+            entry["width"] = int(cap.get(
+                cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            entry["height"] = int(cap.get(
+                cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
+            entry["frames"] = max(frames, 1)
+            entry["fps"] = fps if fps > 0 else None
+        finally:
+            cap.release()
+        from . import audio as audio_mod
+        wave = audio_mod.waveform_peaks(path, buckets=240)
+        entry["has_audio"] = bool(wave.get("has_audio"))
+        if entry["has_audio"]:
+            entry["waveform"] = {
+                k: wave.get(k) for k in
+                ("min", "max", "rms", "buckets", "duration")}
+    else:  # audio
+        from . import audio as audio_mod
+        wave = audio_mod.waveform_peaks(path, buckets=240)
+        if not wave.get("has_audio"):
+            raise ValueError(
+                f"could not decode audio in {path!r}: "
+                f"{wave.get('note') or 'no audio track'}")
+        entry["has_audio"] = True
+        entry["waveform"] = {
+            k: wave.get(k) for k in
+            ("min", "max", "rms", "buckets", "duration")}
+        duration = wave.get("duration") or 0
+        entry["frames"] = max(1, int(round(duration * 24)))
+    return entry
+
+
+def add_media_to_bin(tl, entry):
+    """Add a probed entry to tl['media_bin'] (deduped by path,
+    id uniquified). Returns (timeline, entry)."""
+    out = copy.deepcopy(tl)
+    bin_list = out.setdefault("media_bin", [])
+    for existing in bin_list:
+        if existing.get("path") == entry.get("path"):
+            return out, existing
+    entry = copy.deepcopy(entry)
+    taken = {e.get("id") for e in bin_list}
+    base, n = entry.get("id") or "media", 2
+    while entry.get("id") in taken:
+        entry["id"] = f"{base}-{n}"
+        n += 1
+    bin_list.append(entry)
+    return out, entry
+
+
+def add_media_layer(tl, entry, start_frame=0, duration_frames=None):
+    """Place a bin entry on the timeline at ``start_frame``:
+    video/image -> media layer, audio -> audio lane layer
+    (waveform reference; renders silent like the audio lane).
+    Duration defaults to the media length, clamped to the
+    timeline end. Returns (timeline, layer_id)."""
+    frames = int(tl.get("frames") or 1)
+    start = max(0, min(int(start_frame), frames - 1))
+    if duration_frames is None:
+        duration_frames = int(entry.get("frames") or frames)
+    duration = max(1, min(int(duration_frames), frames - start))
+    kind = "audio" if entry.get("kind") == "audio" else "media"
+    layer = new_layer(
+        entry.get("id") or "media",
+        entry.get("name") or "Media", kind, duration,
+        start_frame=start, media=entry.get("path"),
+        media_kind=entry.get("kind"),
+        waveform=entry.get("waveform"))
+    out = add_layer(tl, layer)
+    return out, out["layers"][-1]["id"]
 
 
 def clean_overlay(raw, notes=None, index=0):
@@ -1109,6 +1471,8 @@ def validate_timeline(tl, job_dir=None):
             if not isinstance(media, str) or not media:
                 errors.append(f"{label} media {media!r:.60} is "
                               "not a path")
+            elif layer.get("kind") in ("media", "audio"):
+                pass  # bin media lives wherever the user keeps it
             elif root and not _media_inside_job(media, root):
                 errors.append(
                     f"{label} media {media!r} escapes the job "
@@ -1201,9 +1565,40 @@ def validate_timeline(tl, job_dir=None):
         if settings is not None and not isinstance(settings, dict):
             errors.append(f"{label} relight_settings must be an "
                           "object or null")
+        for payload, cleaner in (("transform", clean_transform),
+                                 ("key", clean_key),
+                                 ("unmult", clean_unmult)):
+            if layer.get(payload) is not None:
+                if not isinstance(layer[payload], dict):
+                    errors.append(
+                        f"{label} {payload} must be an object "
+                        "or null")
+                else:
+                    notes = []
+                    cleaner(layer[payload], notes)
+                    warnings += [f"{label}: {n}" for n in notes]
+        if layer.get("kind") in ("media", "audio") and \
+                not layer.get("media"):
+            errors.append(f"{label} is a {layer.get('kind')} "
+                          "layer without a media path")
     if tl.get("relight_settings") is not None and \
             not isinstance(tl.get("relight_settings"), dict):
         errors.append("relight_settings must be an object or null")
+    media_bin = tl.get("media_bin")
+    if media_bin is not None:
+        if not isinstance(media_bin, list):
+            errors.append("media_bin must be a list")
+        else:
+            for i, entry in enumerate(media_bin):
+                if not isinstance(entry, dict) or \
+                        not entry.get("path"):
+                    errors.append(
+                        f"media_bin entry {i + 1} needs a path")
+                elif entry.get("kind") not in MEDIA_KINDS:
+                    warnings.append(
+                        f"media_bin entry {i + 1} kind "
+                        f"{entry.get('kind')!r} is not "
+                        f"{'/'.join(MEDIA_KINDS)}")
     return {"ok": not errors, "errors": errors,
             "warnings": warnings}
 
@@ -1355,7 +1750,8 @@ def add_layer(tl, layer, index=None):
                          ("blend", "normal"), ("opacity", 100),
                          ("effects", []), ("relight_settings", None),
                          ("keyframes", []), ("media", None),
-                         ("pass", None)):
+                         ("pass", None), ("transform", None),
+                         ("key", None), ("unmult", None)):
         layer.setdefault(key, default)
     if index is None:
         out["layers"].append(layer)
@@ -1519,7 +1915,8 @@ def _layer_image(layer, frame, layer_images, relight_fn, notes):
 
 
 def composite_timeline(tl, frame_index, layer_images=None,
-                       relight_fn=None, notes=None, base_dir=None):
+                       relight_fn=None, notes=None, base_dir=None,
+                       alpha_fn=None, alpha_mattes=None):
     """Composite one timeline frame (H,W,3) float [0,1].
 
     ``layer_images`` maps layer id (or pass name) to an array or
@@ -1555,6 +1952,11 @@ def composite_timeline(tl, frame_index, layer_images=None,
                     canvas[..., :3] * (1.0 - trans["dip_amount"])
                     + color * trans["dip_amount"])
                 dip_applied = True
+        if kind == "audio":
+            _note(notes, f"audio layer {layer.get('id')!r} is a "
+                         "waveform reference; timeline renders "
+                         "silent")
+            continue
         if kind in ("effect", "adjustment"):
             if canvas is None:
                 _note(notes, f"{kind} layer {layer.get('id')!r} "
@@ -1608,7 +2010,7 @@ def composite_timeline(tl, frame_index, layer_images=None,
                 }, shape, notes)
             if image is None:
                 continue
-        else:  # source / pass / relight
+        else:  # source / pass / relight / media
             image = _layer_image(layer, frame, layer_images,
                                  relight_fn, notes)
             if image is None:
@@ -1630,11 +2032,6 @@ def composite_timeline(tl, frame_index, layer_images=None,
             canvas[..., :3] = (
                 canvas[..., :3] * (1.0 - trans["dip_amount"])
                 + color * trans["dip_amount"])
-        if image.shape[:2] != canvas.shape[:2]:
-            raise ValueError(
-                f"layer {layer.get('id')!r} image is "
-                f"{image.shape[1]}x{image.shape[0]}, timeline "
-                f"canvas is {canvas.shape[1]}x{canvas.shape[0]}")
         if layer.get("effects"):
             rgb = image[..., :3]
             graded = apply_effects(rgb, layer["effects"], frame,
@@ -1642,6 +2039,26 @@ def composite_timeline(tl, frame_index, layer_images=None,
             image = np.concatenate([graded, image[..., 3:]],
                                    axis=2) if image.shape[2] >= 4 \
                 else graded
+        # Unmult + green-screen key (v0.316.0), then transform.
+        # Media layers contain-fit to the canvas; pass/source
+        # layers keep the strict size contract unless a
+        # transform is set (then the transform places them).
+        matte = (alpha_mattes or {}).get(layer.get("id"))
+        image = apply_layer_key(image, layer, alpha_matte=matte,
+                                notes=notes, alpha_fn=alpha_fn)
+        transform = clean_transform(layer.get("transform"))
+        if image.shape[:2] != canvas.shape[:2] or \
+                transform != TRANSFORM_DEFAULTS:
+            if kind in ("media", "overlay", "light") or \
+                    transform != TRANSFORM_DEFAULTS:
+                image = transform_frame(
+                    image, transform, canvas.shape[:2])
+            else:
+                raise ValueError(
+                    f"layer {layer.get('id')!r} image is "
+                    f"{image.shape[1]}x{image.shape[0]}, timeline "
+                    f"canvas is {canvas.shape[1]}x"
+                    f"{canvas.shape[0]}")
         canvas = blend_frame(canvas, image,
                              layer.get("blend", "normal"), opacity)
     if canvas is None:
@@ -1673,9 +2090,75 @@ def render_timeline_frame(tl, frame_index, job_dir=None,
     over the top."""
     from . import relight
     job_dir = job_dir or tl.get("job_dir")
-    if not job_dir:
+    needs_job = any(
+        layer.get("kind") in ("source", "pass", "relight")
+        for layer in tl.get("layers") or [])
+    if not job_dir and needs_job:
         raise ValueError("timeline has no job_dir to render from")
     cache = _cache if _cache is not None else {}
+
+    def media_image(layer, source_frame):
+        """Bin media frame: still image, or video frame seeked
+        by source_frame (capture cached per path)."""
+        path = layer.get("media") or ""
+        if not os.path.isfile(path):
+            _note(notes, f"media layer {layer.get('id')!r} file "
+                         f"{path or '(no path)'!r} is missing; "
+                         "skipped")
+            return None
+        kind = layer.get("media_kind") or media_kind_for_path(path)
+        if kind == "image":
+            key = ("media-image", path)
+            if key not in cache:
+                from . import io_utils
+                rgb, alpha = io_utils.load_image_rgba(path)
+                cache[key] = np.concatenate(
+                    [rgb, alpha[..., None]], axis=2)
+            return cache[key]
+        if kind == "video":
+            import cv2
+            cap_key = ("media-cap", path)
+            cap = cache.get(cap_key)
+            if cap is None:
+                cap = cv2.VideoCapture(path)
+                cache[cap_key] = cap
+            if not cap.isOpened():
+                _note(notes, f"media layer {layer.get('id')!r} "
+                             f"video {path!r} would not open; "
+                             "skipped")
+                return None
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            index = int(source_frame)
+            if total > 0:
+                index = max(0, min(index, total - 1))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                _note(notes, f"media layer {layer.get('id')!r} "
+                             f"has no frame {index}; skipped")
+                return None
+            return (frame[..., ::-1].astype(np.float32) / 255.0)
+        return None
+
+    # AI green-screen mattes: job alpha pass for job layers;
+    # the alpha model (local files only -- a preview never
+    # triggers a download) for bin media. Unavailable model =
+    # named note via apply_layer_key, layer shown unkeyed.
+    alpha_mattes = {}
+    alpha_backend = []
+
+    def alpha_fn(rgb):
+        if not alpha_backend:
+            try:
+                from . import backends
+                alpha_backend.append(backends.BiRefNetOnnx(
+                    local_files_only=True))
+            except Exception:
+                alpha_backend.append(None)
+        backend = alpha_backend[0]
+        if backend is None:
+            return None
+        return backend.alpha(rgb)
 
     def layer_image(layer, source_frame):
         pass_name = layer.get("pass") or (
@@ -1724,10 +2207,23 @@ def render_timeline_frame(tl, frame_index, job_dir=None,
     for layer in tl.get("layers") or []:
         if layer.get("kind") in ("source", "pass"):
             layer_images[layer["id"]] = layer_image
+        elif layer.get("kind") == "media":
+            layer_images[layer["id"]] = media_image
+        # Job alpha pass is the AI key matte for job layers.
+        if job_dir and clean_key(layer.get("key"))["mode"] == \
+                "ai_alpha" and layer.get("kind") in (
+                "source", "pass", "relight"):
+            src_frame = layer_source_frame(layer, frame_index)
+            matte = _job_pass_frame(job_dir, "alpha", src_frame,
+                                    cache)
+            if matte is not None:
+                alpha_mattes[layer["id"]] = matte
     return composite_timeline(tl, frame_index,
                               layer_images=layer_images,
                               relight_fn=relight_layer,
-                              notes=notes, base_dir=job_dir)
+                              notes=notes, base_dir=job_dir,
+                              alpha_fn=alpha_fn,
+                              alpha_mattes=alpha_mattes)
 
 
 def render_timeline(tl, out_dir, start_frame=0, end_frame=None,

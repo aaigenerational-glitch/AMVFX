@@ -65,7 +65,7 @@ def test_colour_wheels_alias_passthrough_neutral_fill():
     assert "colour.wheels" in desc["aliases"]
     # Registry size unchanged: wheels is an alias, not a 61st tool.
     assert len(effects.registry()) == 62
-    assert sum(len(e["params"]) for e in effects.registry()) == 342
+    assert sum(len(e["params"]) for e in effects.registry()) == 346
 
 
 def test_starter_looks_categorised_and_render():
@@ -105,8 +105,8 @@ def test_preset_categories_api_and_cep_mirror():
 
 
 def test_version_0_267_0():
-    assert _read("VERSION").strip() == "0.313.1"
+    assert _read("VERSION").strip() == "0.317.2"
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.313.1"' in _read(
+    assert '__version__ = "0.317.2"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.317.2"' in _read(
         "desktop", "package.json")

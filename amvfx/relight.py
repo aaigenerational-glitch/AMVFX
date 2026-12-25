@@ -112,7 +112,24 @@ class Light:
     color: str = "#ffd9a8"
     intensity: float = 1.6
     wrap: float = 0.35          # wrapped diffuse: soft anime terminator
-    kind: str = "point"         # point | spot | rim (video light types)
+    kind: str = "point"         # point | spot | sun | area | rim
+    # Blender-style type (v0.316.1): sun = directional, no
+    # distance falloff; area = softbox, size softens falloff +
+    # terminator; spot = cone; point = omni. rim is the legacy
+    # grazing-edge type. role = key | fill | rim | back |
+    # custom ("" derives from the light name).
+    role: str = ""
+    area_size: float = 1.0      # area light extent (scene units)
+    sun_angle: float = 5.0      # sun angular diameter, degrees
+    # Per-light gobo (v0.316.1): pattern projected by THIS
+    # light. The settings-level gobo_* fields remain the legacy
+    # key-light gobo for old presets.
+    gobo_pattern: str = "none"
+    gobo_strength: float = 0.0
+    gobo_angle: float = 0.0
+    gobo_scale: float = 1.0
+    gobo_softness: float = 0.35
+    gobo_image: str = ""
     x: float = 0.0              # drag-in-preview offset, plate units
     y: float = 0.0
     cone_angle: float = 45.0    # spot cone half-angle, degrees
@@ -134,10 +151,14 @@ class Light:
 @dataclass
 class RelightSettings:
     lights: list = field(default_factory=lambda: [
-        Light("key", True, 315, 45, 2.2, 2.5, "#ffd9a8", 1.6, 0.35),
-        Light("fill", True, 45, 20, 2.4, 3.0, "#a8c8ff", 0.55, 0.6),
-        Light("rim", True, 180, 35, 2.0, 2.2, "#ffffff", 1.1, 0.15),
-        Light("back", False, 180, 10, 2.6, 3.0, "#ff88cc", 0.8, 0.5),
+        Light("key", True, 315, 45, 2.2, 2.5, "#ffd9a8", 1.6, 0.35,
+              role="key"),
+        Light("fill", True, 45, 20, 2.4, 3.0, "#a8c8ff", 0.55, 0.6,
+              role="fill"),
+        Light("rim", True, 180, 35, 2.0, 2.2, "#ffffff", 1.1, 0.15,
+              role="rim"),
+        Light("back", False, 180, 10, 2.6, 3.0, "#ff88cc", 0.8, 0.5,
+              role="back"),
     ])
     ambient_color: str = "#8899bb"
     ambient_intensity: float = 0.22
@@ -364,7 +385,9 @@ class RelightSettings:
 
 _LIGHT_NUMERIC = ("azimuth", "elevation", "distance", "radius",
                   "intensity", "wrap", "x", "y", "cone_angle",
-                  "cone_softness")
+                  "cone_softness", "area_size", "sun_angle",
+                  "gobo_strength", "gobo_angle", "gobo_scale",
+                  "gobo_softness")
 _SETTING_NUMERIC = ("ambient_intensity", "exposure", "cel_softness",
                     "normal_strength", "diffuse_mix", "specular_strength",
                     "roughness_scale", "metallic_scale", "ao_strength",
@@ -392,6 +415,9 @@ _LIGHT_RANGES = {
     "intensity": (0.0, 100.0), "wrap": (0.0, 1.0),
     "x": (-10.0, 10.0), "y": (-10.0, 10.0),
     "cone_angle": (1.0, 180.0), "cone_softness": (0.0, 1.0),
+    "area_size": (0.05, 20.0), "sun_angle": (0.0, 90.0),
+    "gobo_strength": (0.0, 1.0), "gobo_angle": (-3600.0, 3600.0),
+    "gobo_scale": (0.05, 20.0), "gobo_softness": (0.0, 1.0),
 }
 _SETTING_RANGES = {
     "ambient_intensity": (0.0, 10.0), "exposure": (0.0, 100.0),
@@ -412,7 +438,10 @@ _SETTING_RANGES = {
     "shadow_tint_strength": (0.0, 1.0),
     "saturation": (0, 3), "vibrance": (-1, 1), "temperature": (-1, 1), "tint": (-1, 1), "highlights": (-1, 1), "shadows_lift": (-1, 1), "whites": (-1, 1), "blacks": (-1, 1), "gamma": (0.2, 3), "lift": (-0.5, 0.5), "gain": (0, 3), "hue_shift": (-180, 180), "split_shadow_strength": (0, 1), "split_highlight_strength": (0, 1), "vignette_strength": (0, 1), "vignette_size": (0.1, 1.5), "vignette_protect_subject": (0, 1), "grain_amount": (0, 1), "sharpen": (0, 2), "blur_amount": (0, 1), "chromatic_aberration": (0, 1), "halation": (0, 1), "diffusion": (0, 1), "depth_blur": (0, 1), "focal_depth": (0, 1), "light_wrap": (0, 1), "edge_glow": (0, 2), "outline_strength": (0, 1), "posterize_mix": (0, 1), "duotone_strength": (0, 1), "sepia": (0, 1), "bleach_bypass": (0, 1), "clarity": (-1, 1), "dehaze": (0, 1), "teal_orange": (0, 1), "cross_process": (0, 1),
 }
-GOBO_PATTERNS = ("none", "blinds", "foliage", "caustics", "custom")
+GOBO_PATTERNS = ("none", "blinds", "window", "foliage",
+                 "caustics", "grid", "custom")
+LIGHT_KINDS = ("point", "spot", "sun", "area", "rim")
+LIGHT_ROLES = ("key", "fill", "rim", "back", "custom")
 LIGHT_LINKS = ("both", "subject", "background")
 
 
@@ -483,11 +512,31 @@ def _clean_light_field(key, value, fallback, adjustments=None,
               f"using {fallback}")
         return fallback
     if key == "kind":
-        if value in ("point", "spot", "rim"):
+        if value in LIGHT_KINDS:
             return value
         _note(adjustments,
-              f"{label} {value!r:.60} is not point/spot/rim; "
-              f"using {fallback!r}")
+              f"{label} {value!r:.60} is not "
+              f"{'/'.join(LIGHT_KINDS)}; using {fallback!r}")
+        return fallback
+    if key == "role":
+        if value == "" or value in LIGHT_ROLES:
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not "
+              f"{'/'.join(LIGHT_ROLES)}; using {fallback!r}")
+        return fallback
+    if key == "gobo_pattern":
+        if value in GOBO_PATTERNS:
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not "
+              f"{'/'.join(GOBO_PATTERNS)}; using {fallback!r}")
+        return fallback
+    if key == "gobo_image":
+        if isinstance(value, str):
+            return value
+        _note(adjustments,
+              f"{label} {value!r:.60} is not a path; ignored")
         return fallback
     if key == "link":
         if value in LIGHT_LINKS:
@@ -522,10 +571,13 @@ def _clean_light(item, adjustments=None):
         if k not in Light.__dataclass_fields__:
             _note(adjustments,
                   f"unknown light setting {name}.{k} ignored")
-    return Light(**{k: _clean_light_field(
+    light = Light(**{k: _clean_light_field(
         k, item.get(k, getattr(base, k)), getattr(base, k),
         adjustments, label=f"{name}.{k}")
         for k in Light.__dataclass_fields__})
+    if not light.role:
+        light.role = name if name in LIGHT_ROLES else "custom"
+    return light
 
 
 def _clean_setting(key, value, fallback, adjustments=None):
@@ -794,6 +846,29 @@ def solo_settings(settings, solo_name):
         light.enabled = light.name == name
     out.ambient_intensity = 0.0
     return out
+
+def light_role(light):
+    """Effective role: explicit role, else the canonical name,
+    else custom."""
+    role = getattr(light, "role", "") or ""
+    if role in LIGHT_ROLES:
+        return role
+    return light.name if light.name in LIGHT_ROLES else "custom"
+
+
+def key_light_of(settings):
+    """The rig's key light: first enabled role=key, else the
+    light named key, else first enabled. Drives gobos, god
+    rays and the Stage shadow."""
+    lights = [l for l in settings.lights if l.enabled]
+    for light in lights:
+        if light_role(light) == "key":
+            return light
+    for light in lights:
+        if light.name == "key":
+            return light
+    return lights[0] if lights else None
+
 
 def _preset(**kw):
     s = RelightSettings()
@@ -1134,12 +1209,16 @@ def ae_light_to_amvfx(light, comp_width, comp_height, index=0,
             "no AMVFX equivalent; skipped")
         return None, notes
     kind = "spot" if raw_type == "spot" else "point"
-    if "kind=rim" in comment.replace(" ", "").lower():
-        kind = "rim"
+    compact = comment.replace(" ", "").lower()
+    for recorded in ("rim", "sun", "area"):
+        if f"kind={recorded}" in compact:
+            kind = recorded
+    if raw_type == "parallel" and kind == "point":
+        kind = "sun"  # AE parallel == directional == sun
     if raw_type == "parallel":
         notes.append(
-            f"{name}: AE parallel light read as a point light at "
-            "its layer position (AMVFX has no parallel kind)")
+            f"{name}: AE parallel light read as a sun "
+            "(directional) light")
     half_h = height / 2.0
     pos = light.get("position")
     if not isinstance(pos, (list, tuple)) or len(pos) < 2:
@@ -1593,8 +1672,22 @@ def gobo_pattern_map(settings, light, shape, derived=None,
     against far ones, as a projected pattern does); flat 0.5
     depth is exactly the old map. Custom pattern: image
     luminance, tiled. Returns None when no gobo is active."""
-    pattern = getattr(settings, "gobo_pattern", "none")
-    strength = float(np.clip(settings.gobo_strength, 0, 1))
+    # Per-light gobo wins; the settings-level fields are the
+    # legacy key-light gobo (old presets keep working).
+    if getattr(light, "gobo_pattern", "none") not in (None, "none"):
+        pattern = light.gobo_pattern
+        strength = float(np.clip(light.gobo_strength, 0, 1))
+        gobo_angle = light.gobo_angle
+        gobo_scale = light.gobo_scale
+        gobo_softness = light.gobo_softness
+        gobo_image = light.gobo_image
+    else:
+        pattern = getattr(settings, "gobo_pattern", "none")
+        strength = float(np.clip(settings.gobo_strength, 0, 1))
+        gobo_angle = settings.gobo_angle
+        gobo_scale = settings.gobo_scale
+        gobo_softness = settings.gobo_softness
+        gobo_image = settings.gobo_image
     if pattern == "none" or strength <= 0:
         return None
     h, w = shape
@@ -1614,8 +1707,8 @@ def gobo_pattern_map(settings, light, shape, derived=None,
                     - 0.5) * 0.35
         x = x - parallax * math.sin(az)
         y = y - parallax * math.sin(el)
-    ang = math.radians(float(settings.gobo_angle))
-    scale = max(float(settings.gobo_scale), 0.05)
+    ang = math.radians(float(gobo_angle))
+    scale = max(float(gobo_scale), 0.05)
     u = (x * math.cos(ang) - y * math.sin(ang)) * scale
     v = (x * math.sin(ang) + y * math.cos(ang)) * scale
     if pattern == "blinds":
@@ -1632,8 +1725,23 @@ def gobo_pattern_map(settings, light, shape, derived=None,
              + np.sin((u + v) * 6.0))
         open_map = _smoothstep(0.4, 2.2, np.abs(c).astype(np.float32))
         open_map = 0.25 + 0.75 * open_map
+    elif pattern == "window":
+        # Window frame: bright panes, dark mullions + border.
+        pu = np.abs((u * 1.5) % 1.0 - 0.5) * 2.0
+        pv = np.abs((v * 1.5) % 1.0 - 0.5) * 2.0
+        pane = np.minimum(_smoothstep(0.98, 0.82, pu),
+                          _smoothstep(0.98, 0.82, pv))
+        frame = _smoothstep(1.6, 1.25, np.maximum(
+            np.abs(u), np.abs(v)))
+        open_map = pane * frame
+    elif pattern == "grid":
+        # Lattice / shoji grid.
+        gu = np.abs((u * 4.0) % 1.0 - 0.5) * 2.0
+        gv = np.abs((v * 4.0) % 1.0 - 0.5) * 2.0
+        open_map = np.minimum(_smoothstep(0.95, 0.75, gu),
+                              _smoothstep(0.95, 0.75, gv))
     elif pattern == "custom":
-        path = (settings.gobo_image or "").strip()
+        path = (gobo_image or "").strip()
         img = None
         if path:
             try:
@@ -1663,7 +1771,7 @@ def gobo_pattern_map(settings, light, shape, derived=None,
         open_map = gray[iv, iu].astype(np.float32)
     else:
         return None
-    soft = float(np.clip(settings.gobo_softness, 0, 1))
+    soft = float(np.clip(gobo_softness, 0, 1))
     if soft > 0.02:
         open_map = _blur2d(open_map, int(round(soft * 6)))
     return np.clip(open_map, 0, 1).astype(np.float32)
@@ -2557,8 +2665,130 @@ def apply_post_chain(out, settings, depth=None, alpha=None,
     return np.clip(out, 0, 1).astype(np.float32)
 
 
+def _relight_frame_fast(source, passes, settings):
+    """Drag-preview relight (v0.316.1): diffuse + ambient + rim
+    only, no post chain / god rays / cones / GGX specular, at
+    whatever (downscaled) size the caller passes. Full frame at
+    640px measured ~730ms synthetic on the build VM -- far past
+    a drag; this path targets <100ms at 480px so light handles
+    track the pointer, and the full render replaces it on
+    release. Components name the simplification honestly."""
+    src = _as_rgb(source, None)
+    h, w = src.shape[:2]
+    passes = dict(passes or {})
+    used, derived = ["source"], [
+        "fast drag preview (diffuse only; full render on release)"]
+    depth = (_as_gray(passes["depth"], (h, w), "depth")
+             if "depth" in passes
+             else np.full((h, w), 0.5, np.float32))
+    if "depth" in passes:
+        used.append("depth")
+    if "normal" in passes:
+        n = _as_rgb(passes["normal"], (h, w), "normal") * 2.0 - 1.0
+        used.append("normal")
+    else:
+        n = geometry.depth_to_normal(depth, strength=8.0) * 2.0 - 1.0
+    n = n / (np.sqrt((n * n).sum(axis=2, keepdims=True)) + 1e-8)
+    albedo = _srgb_to_linear(
+        _as_rgb(passes["basecolor"], (h, w), "basecolor")
+        if "basecolor" in passes else src)
+    alpha = (_as_gray(passes["alpha"], (h, w), "alpha")
+             if "alpha" in passes else None)
+    if alpha is not None:
+        used.append("alpha")
+    aspect = w / max(h, 1)
+    xs = np.linspace(-aspect, aspect, w, dtype=np.float32)[None, :]
+    ys = np.linspace(1.0, -1.0, h, dtype=np.float32)[:, None]
+    pos = np.stack([np.repeat(xs, h, axis=0),
+                    np.repeat(ys, w, axis=1),
+                    (depth - 0.5) * float(settings.depth_strength)],
+                   axis=2).astype(np.float32)
+    ambient = (_srgb_to_linear(np.array(
+        hex_to_rgb(settings.ambient_color), np.float32))
+        * float(settings.ambient_intensity))
+    diffuse_light = np.broadcast_to(ambient, (h, w, 3)).copy()
+    key_light = key_light_of(settings)
+    for light in settings.lights:
+        if not light.enabled or light.intensity <= 0:
+            continue
+        wrap_boost = 0.0
+        if light.kind == "sun":
+            az_r = math.radians(light.azimuth)
+            el_r = math.radians(light.elevation)
+            direction = np.array(
+                [math.sin(az_r) * math.cos(el_r), math.sin(el_r),
+                 math.cos(az_r) * math.cos(el_r)], np.float32)
+            ndl = np.sum(n * direction, axis=2)
+            atten = 1.0
+            wrap_boost = min(0.5, float(light.sun_angle) / 90.0)
+        else:
+            lpos = light.position()
+            to_light = lpos - pos
+            dist = np.sqrt((to_light * to_light).sum(axis=2))
+            ldir = to_light / (dist[..., None] + 1e-8)
+            ndl = np.sum(n * ldir, axis=2)
+            reach = max(float(light.radius)
+                        + (float(light.area_size)
+                           if light.kind == "area" else 0.0), 0.05)
+            atten = 1.0 / (1.0 + (dist / reach) ** 2)
+            if light.kind == "area":
+                wrap_boost = min(0.45,
+                                 float(light.area_size) * 0.09)
+            elif light.kind == "spot":
+                axis = -lpos / (np.linalg.norm(lpos) + 1e-8)
+                cosang = np.sum(-ldir * axis, axis=2)
+                cos_inner = math.cos(math.radians(max(
+                    light.cone_angle
+                    * (1 - light.cone_softness), 1)))
+                cos_outer = math.cos(
+                    math.radians(light.cone_angle))
+                atten = atten * _smoothstep(
+                    cos_outer, cos_inner, cosang)
+            elif light.kind == "rim":
+                ndv = np.clip(n[..., 2], 0.0, 1.0)
+                atten = atten * (1.0 - ndv) ** 1.5
+        wrap = float(np.clip(light.wrap + wrap_boost, 0.0, 1.0))
+        wrapped = np.clip((ndl + wrap) / (1.0 + wrap), 0.0, 1.0)
+        gobo = None
+        gobo_strength = 0.0
+        if getattr(light, "gobo_pattern", "none") not in (None,
+                                                          "none"):
+            gobo = gobo_pattern_map(settings, light, (h, w),
+                                    depth=depth)
+            gobo_strength = float(np.clip(light.gobo_strength,
+                                          0, 1))
+        elif light is key_light and settings.gobo_pattern != "none":
+            gobo = gobo_pattern_map(settings, light, (h, w),
+                                    depth=depth)
+            gobo_strength = float(np.clip(settings.gobo_strength,
+                                          0, 1))
+        if gobo is not None and gobo_strength > 0:
+            wrapped = wrapped * (1.0 - gobo_strength
+                                 * (1.0 - gobo))
+        mask, _note_text = light_link_mask(light, alpha)
+        energy = wrapped * atten
+        if mask is not None:
+            energy = energy * mask
+        colour = _srgb_to_linear(np.array(
+            hex_to_rgb(light.color), np.float32))
+        diffuse_light += (colour * float(light.intensity)
+                          * energy[..., None])
+    out = _linear_to_srgb(
+        albedo * diffuse_light * float(settings.exposure))
+    if settings.contrast != 1.0:
+        out = np.clip((out - 0.5) * float(settings.contrast)
+                      + 0.5, 0, 1)
+    if alpha is not None and settings.composite_alpha:
+        out = out * alpha[..., None] + src * (1.0 - alpha[..., None])
+    out = np.clip(out, 0, 1).astype(np.float32)
+    components = {"used_passes": used, "derived": derived,
+                  "fast_preview": True}
+    return out, components
+
+
 def relight_frame(source, passes=None, settings=None,
-                  return_components=False, frame_index=0):
+                  return_components=False, frame_index=0,
+                  fast_preview=False):
     """Relight one frame.
 
     source: (H,W,3) float [0,1] plate. passes: dict of pass arrays
@@ -2569,6 +2799,10 @@ def relight_frame(source, passes=None, settings=None,
     if isinstance(settings, dict):
         settings = RelightSettings.from_dict(settings)
     settings = settings or RelightSettings()
+    if fast_preview and isinstance(settings, RelightSettings):
+        img, components = _relight_frame_fast(
+            source, passes, settings)
+        return (img, components) if return_components else img
     if not isinstance(settings, RelightSettings):
         raise ValueError(
             f"settings must be RelightSettings or a dict, "
@@ -2618,7 +2852,12 @@ def relight_frame(source, passes=None, settings=None,
                 return True
             if not isinstance(light.enabled, bool):
                 return True
-            if light.kind not in ("point", "spot", "rim"):
+            if light.kind not in LIGHT_KINDS:
+                return True
+            if getattr(light, "role", "") not in ("",) + LIGHT_ROLES:
+                return True
+            if getattr(light, "gobo_pattern", "none") \
+                    not in GOBO_PATTERNS:
                 return True
             if getattr(light, "link", "both") not in LIGHT_LINKS:
                 return True
@@ -2761,9 +3000,7 @@ def relight_frame(source, passes=None, settings=None,
     shadow_maps = {}
     gobo_map = None
     shadow_amount = np.zeros((h, w), np.float32)
-    key_light = next((l for l in settings.lights
-                      if l.name == "key" and l.enabled), None) or next(
-        (l for l in settings.lights if l.enabled), None)
+    key_light = key_light_of(settings)
     if key_light is not None:
         gobo_map = gobo_pattern_map(settings, key_light, (h, w),
                                     derived, depth=depth)
@@ -2776,7 +3013,27 @@ def relight_frame(source, passes=None, settings=None,
         dist = np.sqrt((to_light * to_light).sum(axis=2))
         ldir = to_light / (dist[..., None] + 1e-8)
         atten = 1.0 / (1.0 + (dist / max(float(light.radius), 0.05)) ** 2)
-        if light.kind == "spot":
+        wrap_boost = 0.0
+        if light.kind == "sun":
+            # Directional: parallel rays from azimuth/elevation,
+            # no distance falloff (Blender sun). Angular size
+            # softens the terminator like a bigger sun disc.
+            az_r = math.radians(light.azimuth)
+            el_r = math.radians(light.elevation)
+            direction = np.array(
+                [math.sin(az_r) * math.cos(el_r),
+                 math.sin(el_r),
+                 math.cos(az_r) * math.cos(el_r)], np.float32)
+            ldir = np.broadcast_to(direction, (h, w, 3)).copy()
+            atten = np.ones((h, w), np.float32)
+            wrap_boost = min(0.5, float(light.sun_angle) / 90.0)
+        elif light.kind == "area":
+            # Softbox: extent widens falloff + terminator.
+            reach = max(float(light.radius)
+                        + float(light.area_size), 0.05)
+            atten = 1.0 / (1.0 + (dist / reach) ** 2)
+            wrap_boost = min(0.45, float(light.area_size) * 0.09)
+        elif light.kind == "spot":
             # cone aimed at plate centre: fade outside cone_angle
             axis = -lpos / (np.linalg.norm(lpos) + 1e-8)
             cosang = np.sum(-ldir * axis, axis=2)
@@ -2788,15 +3045,29 @@ def relight_frame(source, passes=None, settings=None,
             # rim lights bite mainly at grazing view angles (edges)
             atten = atten * (1.0 - ndv) ** 1.5
         shadow = _cast_shadow(depth, light, settings.shadow_strength)
-        if light is key_light and gobo_map is not None:
-            gobo_block = float(np.clip(settings.gobo_strength, 0, 1)) \
-                * (1.0 - gobo_map)
+        light_gobo = None
+        light_gobo_strength = 0.0
+        if getattr(light, "gobo_pattern", "none") not in (None, "none"):
+            light_gobo = gobo_pattern_map(
+                settings, light, (h, w), derived, depth=depth)
+            light_gobo_strength = float(np.clip(
+                light.gobo_strength, 0, 1))
+        elif light is key_light and gobo_map is not None:
+            light_gobo = gobo_map
+            light_gobo_strength = float(np.clip(
+                settings.gobo_strength, 0, 1))
+        if light_gobo is not None and light_gobo_strength > 0:
+            gobo_block = light_gobo_strength * (1.0 - light_gobo)
             shadow = shadow * (1.0 - gobo_block)
-            shadow_maps["gobo"] = (1.0 - gobo_block).astype(np.float32)
+            shadow_maps[f"gobo:{light.name}"] = \
+                (1.0 - gobo_block).astype(np.float32)
+            if light is key_light:
+                shadow_maps["gobo"] = \
+                    (1.0 - gobo_block).astype(np.float32)
         shadow_maps[light.name] = shadow
         shadow_amount = np.maximum(shadow_amount, 1.0 - shadow)
         ndl_raw = np.sum(n * ldir, axis=2)
-        wrap = float(np.clip(light.wrap, 0.0, 1.0))
+        wrap = float(np.clip(light.wrap + wrap_boost, 0.0, 1.0))
         wrapped = np.clip((ndl_raw + wrap) / (1.0 + wrap), 0.0, 1.0)
         cel_steps = int(settings.cel_steps)
         if settings.style == "realistic":
@@ -2853,7 +3124,10 @@ def relight_frame(source, passes=None, settings=None,
                            * float(settings.specular_strength))
 
     # fresnel rim, tinted by the rim light (or white), gated by alpha
-    rim_light = next((l for l in settings.lights if l.name == "rim"), None)
+    rim_light = next(
+        (l for l in settings.lights
+         if light_role(l) == "rim" and l.enabled), None) or next(
+        (l for l in settings.lights if l.name == "rim"), None)
     rim_colour = _srgb_to_linear(np.array(
         hex_to_rgb(rim_light.color if rim_light else "#ffffff"), np.float32))
     rim = ((1.0 - ndv) ** float(settings.rim_power)
