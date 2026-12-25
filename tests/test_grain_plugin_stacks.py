@@ -115,13 +115,3 @@ def test_stack_companion_only_when_detected_and_fitting():
         "light-flare", det)["steps"]) == 1
 
 
-def test_cep_applies_whole_stack_and_look_list_current():
-    client = (ROOT / "AE/cep-extension/client/main.js").read_text()
-    host = (ROOT / "AE/cep-extension/host/AMVFX_Host.jsx").read_text()
-    assert "pr.steps" in client and "arg.steps" in host
-    assert "Nothing was applied" in host  # verify-all before adding
-    html = (ROOT / "AE/cep-extension/client/index.html").read_text()
-    for name in looks.look_names():
-        assert f"<option>{name}</option>" in html, name
-    app = (ROOT / "desktop/renderer/app.js").read_text()
-    assert '["grain", 0, 1, 0]' in app

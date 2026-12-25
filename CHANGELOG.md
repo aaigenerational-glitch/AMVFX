@@ -1,5 +1,194 @@
 # AMVFX Changelog
 
+## v0.313.1 — UI redo Step 3: verify + geometry fixes
+
+- **Independent verification** of the Step 2 shell against the
+  real engine sidecar (jsdom human-sim, every tab clicked,
+  synthetic ProRes .mov / H.264 .mp4 / PNG / fabricated job):
+  preview truth, starter chain order, looks/tools counts,
+  search-miss Clear, chain add/remove/bypass, relight presets +
+  handles, stage composite, timeline lanes/scrub/split/
+  duplicate/delete, export/library/system — all passing, zero
+  window errors. Headless Chromium screenshots were not
+  possible in the build VM (browser policy block), so visual
+  proof remains John's retest.
+- **Geometry defect fixed:** at 1280px wide the default rails
+  (280 + 320) left the centre preview at 53.1%, below the 55%
+  design floor. `applyLayout()` now caps effective rail widths
+  (inspector first, then rail, never below 300/260) so centre
+  is 704px = 55.0% at 1280, 57.5% at 1440, 68.8% at 1920.
+- **Rail drag defect fixed:** Split.js set percentage widths
+  that the fixed flex-basis overrode — dragging did nothing,
+  persisted widths were ignored, and a fresh Split instance
+  leaked listeners on every render. Replaced with native
+  grid-variable gutters (pointer drag + arrow keys, clamped
+  260–300 / 300–340, persisted). Split.js stays vendored but
+  is no longer loaded.
+- **Resize defect fixed:** shrinking the window below 1100px
+  after launch now auto-collapses the inspector (centre 67.6%
+  at 900px) and restores it on growing back, unless the user
+  collapsed it themselves.
+
+## v0.313.0 — UI redo Step 2: new shell + API gaps
+
+- **New desktop shell from scratch** (design:
+  `docs/UI_REDO_MBL_2026-12-25.md`). Eight sections —
+  Generate | Relight | Stage | Color | Timeline | Export |
+  Library | System — MBL anatomy (left browser rail 280px,
+  dominant centre preview, right inspector 320px collapsible,
+  ~110px chain strip in Color/Relight only, 44px info bar, one
+  primary action per studio) with AMVFX identity tokens (gel pink
+  `#FF2E63` on `#16171B`, flat dark neutral, 14px base). No
+  timeline strip inside studios; no vertical text; rails never
+  squeeze below 260px.
+- **Preview truth.** Picking/dropping any clip (including .mov
+  files Chromium cannot decode) shows an engine-extracted frame
+  immediately via new `POST /api/clip-frame`; the source frame
+  carries into Relight/Stage/Color before any job exists;
+  generating keeps the source frame + progress visible and
+  auto-selects the finished job. Relight lights sit on the actual
+  image (never faked on a raw clip — labelled as needing passes);
+  Stage shows character-on-checkerboard / plate / live composite.
+- **Color populated by default:** 72 looks + starter stack looks,
+  62 tools by category, search-miss names the query + Clear; the
+  Balance → Exposure → Bloom → Vignette → Grain starter builds the
+  chain with no job loaded. Chain add/remove/drag-reorder/bypass/
+  amount, Input/Output colour blocks, grouped inspector, scopes.
+- **Timeline is its own AE-like section:** composite preview at
+  the playhead (new `POST /api/timeline/frame`), all layer lanes
+  plus the Audio reference lane labelled "renders silent",
+  split/duplicate/delete, add layer, library save/load, render.
+- **API gaps closed:** G1 clip-frame, G2 `GET /api/job-info`,
+  G3 pass catalogue in `/api/status`, G4 timeline/frame,
+  G5 format-aware `saveFile(name, filters)`, G6 `last_section`
+  export/library/system + studio_layout rail bounds tightened
+  (260–300 / 300–340). Existing endpoints unchanged for CEP/hosts.
+- **Vendored licence-clean libraries** under
+  `desktop/renderer/vendor/` (no CDN, offline): anime.js 4.2.2
+  MIT, three.js 0.180.0 MIT (lazy, Relight 3D rig only, 2D
+  fallback), Lucide 0.545.0 ISC (54 used icons), SortableJS
+  1.15.7 MIT, Floating UI 1.7.4 MIT, Split.js 1.6.5 MIT,
+  vanilla-colorful 0.7.2 MIT — licences + hashes in
+  `vendor/README.md`.
+- Old-shell string-pin tests removed (329 functions + 5 files,
+  each named in `docs/UI_REDO_OLD_PINS.md`); new contract pinned
+  in `tests/test_v0313_ui_redo_shell.py`.
+- Local only, no push. Step 3 = proof on John's machine
+  (acceptance checklist §7 of the design doc). WIP — experimental,
+  may not work yet.
+
+## v0.312.0 — Host-defaults + CLI-parity audit fixes
+
+- **Blender compositor timing actually applies.** Frame
+  duration/start/offset/auto-refresh were written to
+  `node.image_user` (the shader-node API); compositor image/
+  movie nodes carry timing on the node, so trimmed/offset
+  layers played from host defaults. Now written to both.
+- **Base-layer opacity/blend honoured** in the Blender
+  compositor and Resolve Fusion chains (composited over
+  transparent instead of dropped to opaque normal).
+- **Resolve timeline resolution is set** from the plan
+  (vertical jobs no longer land in a landscape timeline);
+  solid/gradient overlays are named as not placed instead of
+  vanishing silently.
+- **Default Cube and light-arrow gizmos no longer render**
+  (`hide_render`, not just viewport hiding). VSE sequence
+  strips that cannot be extended and video-only movie strips
+  are named in warnings instead of silently holding frame 1 /
+  dropping audio.
+- **CLI relight `--settings` recovers the record's output**
+  (mode/formats/codec/CRF/also-EXR/output options; explicit
+  flags win) instead of silently re-rendering a video render
+  as a PNG sequence; new `--also-exr` flag. CLI generate
+  auto-switches lite -> gpu for GPU-only passes with a note,
+  matching desktop/AE.
+- Research verdicts in `docs/RESEARCH_2026-12-24-workspace.md`
+  (2026-12-25 anchor): Blender VSE default blend is
+  ALPHA_OVER (official API docs); Fusion Loader Global vs
+  Trim are separate decisions and extending Global auto-holds.
+  CEP/ScriptUI defaults read clean this cycle (gpu default
+  deliberate, remembered settings restore). Real
+  AE/Blender/Resolve retest remains John's gate;
+  WIP - experimental, may not work yet for host builders.
+
+## v0.311.0 — Input/Output colour blocks (MBL anatomy)
+
+- **Fixed Input and Output blocks at both ends of the Color
+  Correction chain** (card chain and node terminals), declaring
+  the frame-value transfer: sRGB, Linear or Rec.709. The chain
+  grades in sRGB working values between them; the default
+  sRGB → sRGB is byte-identical to before. Transfer only —
+  Rec.709 shares sRGB primaries, so no gamut mapping or ACES
+  is claimed.
+- The declaration travels everywhere the chain does: preview
+  (and its cache key), full-job render, saved job stack, stack
+  presets, projects, autosave drafts, snapshots, grade A/B,
+  undo history and .cube LUT export. A conversion-only chain
+  (no layers, non-default blocks) can render and bake.
+  Unknown spaces are refused by name, never silently sRGB.
+- Research verdicts in `docs/RESEARCH_2026-12-24-workspace.md`
+  (2026-12-25 morning): DA3 licence split re-verified
+  (DA3-LARGE-1.1 conflict stays excluded), Comfy Tatami
+  normal-convention conflict flagged before any wiring, BRIA
+  VRMBG-3.0 rejected non-commercial. Updater/installer
+  preservation slice read with no defect reproduced;
+  CEP/ScriptUI, Blender/Resolve and CLI-parity slices remain
+  uncovered, named not clean. John's visual/AE/Blender/Resolve
+  retest remains the gate.
+
+## v0.310.0 — Preview-cache truth (production-ready audit)
+
+- **Relight preview follows a depth-polarity-only change.** The
+  live-preview pass cache keyed on pass-file mtime/size only, but
+  the cached depth is flipped per the manifest's
+  `depth_polarity` — so flipping polarity in the manifest (depth
+  file untouched) previewed the wrongly-oriented depth forever.
+  The cache key now carries the manifest polarity and each pass
+  file's path. This closes the suspected item queued by the
+  v0.309.0 audit; it was real.
+- **Stage alpha-1024 cache is content-keyed.** It keyed on job
+  folder + frame + shape only, so regenerating a job in the same
+  folder with a different character of the same dimensions staged
+  the previous clip's upgraded alpha. The cache now digests the
+  character pixels themselves; identical characters still hit.
+- Research verdicts in `docs/RESEARCH_2026-12-24-workspace.md`
+  (2026-12-25 early section): near-white depth is the relight
+  convention (Maxon Scene Light official docs), Magic Bullet
+  Looks Input/Output colour blocks stay queued. CEP/ScriptUI,
+  Blender/Resolve, updater/installer and CLI-parity audit slices
+  remain uncovered and named, not claimed clean. Real
+  AE/Blender/Resolve on John's machine remains the gate.
+
+## v0.309.0 — Export-pieces staged publish (production-ready audit)
+
+- **Cancelled/failed re-export no longer corrupts the previous
+  export.** Pieces rendered in place into the reused destination
+  and `manifest.json` was replaced only at the end, so a cancel
+  left the old manifest describing a half-overwritten mix that
+  host import would silently composite. Pieces now render into
+  a hidden staging folder inside the destination and swap in
+  only when every piece, the manifest and the host layouts are
+  complete; cancel/failure leaves the previous export
+  byte-for-byte intact, and a successful re-export removes the
+  previous export's managed pieces the new mode/group selection
+  no longer produces (sequence↔video and deselected groups no
+  longer leak stale outputs). User files in the destination
+  are never touched.
+- **Workspace/Timeline restore on restart.** The settings
+  `last_section` enum predated both sections, so leaving the
+  app in the Unified Workspace always reopened on Home.
+- **EXR companion labels name their own folders** — Generate
+  said `relit_exr/` (Relight's folder; Generate writes `exr/`),
+  Relight named none.
+- **Legacy `export_png`/`export_mp4` reject string flags**
+  (`"false"` counted as true, opposite of the caller), matching
+  the existing `exr_companion`/`export_exr` strict-bool guard.
+- Research verdicts in `docs/RESEARCH_2026-12-24-workspace.md`
+  (2026-12-25 section); CEP/ScriptUI, Blender/Resolve,
+  updater/installer and CLI-parity audit slices remain
+  uncovered and are named there, not claimed clean. Real
+  AE/Blender/Resolve on John's machine remains the gate.
+
 ## v0.308.0 — AE precomp render fix + Blender visibility
 
 - **AE selected-precomp render fixed (CEP + ScriptUI).** Root

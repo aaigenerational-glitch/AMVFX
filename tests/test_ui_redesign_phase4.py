@@ -1,4 +1,4 @@
-"""UI redesign Phase 4 (v0.308.0): extension parity.
+"""UI redesign Phase 4 (v0.313.0): extension parity.
 
 CEP tabs mirror the desktop WORK order/names at host scale,
 match-AE-colour defaults ON with explicit opt-out preserved,

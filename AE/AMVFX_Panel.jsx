@@ -338,7 +338,7 @@
         return failures;
     }
     /* AMVFX-RENDER-CORE-BEGIN */
-    /* Precomp temp-render core (v0.308.0), shared verbatim (modulo
+    /* Precomp temp-render core (v0.312.0), shared verbatim (modulo
      * indentation) by the CEP host and the ScriptUI panel -- parity
      * is test-asserted, edit both or neither.
      *

@@ -46,44 +46,6 @@ THEMES = {
 }
 
 
-def test_on_accent_pick_readable_on_every_theme():
-    app = read("desktop", "renderer", "app.js")
-    start = app.index("function _relLuminance")
-    end = app.index("\nconst THEME_ACCENTS")
-    pairs = list(THEMES.values()) + [("#000000", "#111111"),
-                                     ("#ffffff", "#eeeeee"),
-                                     ("not-a-color", "")]
-    script = app[start:end] + "\nconsole.log(JSON.stringify(%s.map(" \
-        "p => onAccentColor(p[0], p[1]))));" % json.dumps(pairs)
-    out = subprocess.run(["node", "-e", script], capture_output=True,
-                         text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    picks = json.loads(out.stdout)
-    for (a, a2), fg in zip(pairs, picks):
-        assert fg in ("#0b0b12", "#ffffff")
-        for stop in (a, a2):
-            if re.fullmatch(r"#[0-9a-f]{6}", stop):
-                # Worst stop still clears WCAG AA for large/bold text
-                # on every shipped theme (was 1.11:1 on mono).
-                assert _contrast(fg, stop) >= 3.0, (a, a2, fg, stop)
-    assert picks[-1] == "#ffffff"  # garbage input: safe default
-
-
-def test_on_accent_wired_desktop_installer_css():
-    app = read("desktop", "renderer", "app.js")
-    assert 'setProperty("--on-accent"' in app
-    assert 'setProperty("--on-accent2"' in app
-    css = read("desktop", "renderer", "styles.css")
-    assert "#nav-items button.active{color:var(--on-accent,#fff)" in css
-    assert "color:var(--on-accent,#fff);font-weight:700" in css
-    assert ".pill.on{background:var(--accent2);" \
-           "color:var(--on-accent2,#04222a)" in css
-    assert "color:#fff" not in css.split("button.primary")[1][:200]
-    installer = read("desktop", "renderer", "installer.html")
-    assert 'setProperty("--on-accent"' in installer
-    assert "onAccent(s.accent" in installer
-
-
 def test_cep_focus_visible_beyond_swatches():
     css = read("AE", "cep-extension", "client", "styles.css")
     for sel in ("button:focus-visible", "input:focus-visible",
@@ -98,26 +60,3 @@ def test_resolve_script_version_matches_repo():
     assert "AMVFX Resolve v{__version__}" in src
 
 
-def test_apple_touch_icon_180_generated_and_linked(tmp_path,
-                                                   monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "make_icons_evening3",
-        os.path.join(ROOT, "desktop", "make_icons.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "ASSETS", str(tmp_path / "assets"))
-    monkeypatch.setattr(module, "RENDERER", str(tmp_path / "renderer"))
-    paths = module.make_icons()
-    from PIL import Image
-    with Image.open(paths["apple-touch-icon.png"]) as img:
-        assert img.size == (180, 180)
-    assert module._icons_complete()
-    os.remove(paths["apple-touch-icon.png"])
-    assert not module._icons_complete()  # missing -> regenerate
-    for page in (("desktop", "renderer", "index.html"),
-                 ("desktop", "renderer", "installer.html")):
-        html = read(*page)
-        assert 'rel="apple-touch-icon" sizes="180x180" ' \
-               'href="apple-touch-icon.png"' in html
-        assert 'name="theme-color"' in html
-    assert 'name="theme-color"' in read("docs", "index.html")

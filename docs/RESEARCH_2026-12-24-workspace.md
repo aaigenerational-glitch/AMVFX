@@ -265,3 +265,167 @@ and unverified.
   (`timeline import-pieces` convert, then Timeline Stacks);
   Phase 6 removes it. WIP - experimental, may not work yet
   until John imports in real Blender.
+
+## Production-ready audit — research verdicts (2026-12-25 overnight)
+
+Clean-room; vendor/creator claims unverified, official docs only.
+
+- **Adopt: one render, multiple named outputs with status**
+  (Adobe render basics: one comp, one or more output modules,
+  Queued/Needs Output/Failed —
+  https://helpx.adobe.com/pl/after-effects/using/basics-rendering-exporting.html).
+  Applied this cycle as staged export-pieces publish: a cancel
+  or failure must never leave a manifest describing a
+  half-overwritten mix; mode/group switches remove stale
+  managed pieces, user files untouched.
+- **Adopt (plan): CEP→UXP migration seam.** Adobe UXP OutputModule
+  API is AE 27.0+ (https://developer.adobe.com/after-effects/uxp/after-effects-api/outputmodule);
+  CEP disabled-by-default Dec 2028, removal Dec 2029, ScriptUI
+  expected to keep working
+  (https://blog.developer.adobe.com/en/publish/2026/11/uxp-plugin-support-comes-to-after-effects-public-beta-now-open).
+  Keep CEP working, no new CEP-only features without a seam.
+- **Adopt: modifier-vs-strip timeline semantics** (Blender 5.2
+  compositor strips vs modifiers,
+  https://docs.blender.org/manual/en/5.2/compositing/usage.html;
+  selection-driven strip creation, 0–1 Effect Fader,
+  https://docs.blender.org/manual/en/5.2/video_editing/edit/montage/strips/compositor.html).
+  Reject free-form node graph in AMVFX.
+- **Adopt: Looks anatomy already the CC bar** — preset drawer,
+  hover preview on the user's clip, tool chain, Strength
+  (https://help.maxon.net/rg/en-us/Content/html/03-MBL-overview-of-looks-interface.html,
+  https://help.maxon.net/rg/en-us/Content/html/05-MBL-looks-drawer.html);
+  explicit Input/Output colour blocks
+  (https://help.maxon.net/rg/en-us/Content/html/07-MBL-color-management.html)
+  queued. "300+ presets work perfectly on any footage" is
+  marketing, unverified.
+- **Verified already matching: Beeble pass/EXR naming**
+  (Source/Alpha/Normal/Basecolor/Roughness/Specular/Metallic/
+  Depth, 16-bit float linear —
+  https://docs.beeble.ai/beeble-studio/vfx-pass-generator,
+  updated 2026-12-08). "Pixel-perfect / artifact-free" claims
+  unverified, no benchmark on John's clip. Reject cloud/credit
+  model; AMVFX stays local/free.
+- **Reject for core: Laminar optical-flow retiming**
+  (https://laminarfx.com/free-after-effects-plugins); depth+
+  normals host effect only confirms pre-wired host import is
+  the acceptance test. Speed multipliers unverified.
+- Audit gaps named, not hidden: CEP/ScriptUI parity, Blender/
+  Resolve defaults, updater/installer preservation and
+  CLI-vs-desktop parity slices were not completed this cycle;
+  suspected stale relight preview on depth-polarity-only change
+  queued. John's AE/Blender/Resolve retest remains the gate.
+
+## Production-ready audit — research verdicts (2026-12-25 early)
+
+Clean-room; vendor/creator claims unverified, official docs only.
+
+- **Verified: near-white is the relight depth convention.**
+  Maxon Scene Light (official): custom Depth Pass "Near areas
+  should be white and far areas black. If your pass is the other
+  way round, apply an Invert effect"; Normal pass camera-space,
+  x=red/y=green/z=blue, z inverted toward camera
+  (https://help.maxon.net/rg/en-us/Content/html/02-Scene-Light_passes.html).
+  AMVFX internal depth (1=near) and near-white default already
+  match; near-black export stays the opt-in for hosts expecting
+  0=near (e.g. Blender Z/Defocus treat larger as farther).
+  Applied this cycle: the live-preview cache now keys on the
+  manifest polarity, so the preview can never silently show the
+  opposite convention after a polarity-only change.
+- **Queued, not adopted yet: explicit Input/Output colour
+  blocks in CC.** Magic Bullet Looks Custom colour management
+  adds Input/Output blocks at both ends of the Tool Chain with
+  input/output/display transforms; inside another colour-managed
+  host, input and output should match ("Same as Input")
+  (https://help.maxon.net/rg/en-us/Content/html/07-MBL-color-management.html,
+  https://help.maxon.net/rg/en-us/Content/html/15-MBL-framework-and-tutorial.html).
+  AMVFX CC is sRGB in/out today; an honest Input/Output block
+  pair naming that (no fake ACES) is the adoptable slice.
+  "300+ presets work perfectly on any footage" remains
+  marketing, unverified.
+- Audit finding driving this cycle: two preview caches keyed on
+  less than what decides their output (preview passes without
+  manifest polarity; stage alpha-1024 without character
+  content). Both fixed + regression-tested. CEP/ScriptUI,
+  Blender/Resolve defaults, updater/installer preservation and
+  CLI-vs-desktop parity slices remain uncovered, named not
+  clean. John's AE/Blender/Resolve retest remains the gate.
+
+## Morning cycle — model discovery + Input/Output blocks (2026-12-25)
+
+Clean-room; vendor/creator claims unverified, licence pages and
+official docs only.
+
+- **Adopted (queued slice, now built): MBL Input/Output colour
+  blocks.** Maxon Custom colour management adds Input/Output
+  blocks at both ends of the Tool Chain; inside a colour-managed
+  host input and output should match
+  (https://help.maxon.net/rg/en-us/Content/html/07-MBL-color-management.html).
+  AMVFX v0.311.0 ships fixed Input/Output blocks declaring the
+  frame-value transfer (sRGB / Linear / Rec.709); the chain
+  grades in sRGB working values, default sRGB->sRGB identity.
+  Transfer only — Rec.709 shares sRGB primaries, so no gamut
+  mapping or ACES is claimed. "300+ presets work perfectly on
+  any footage" remains marketing, unverified.
+- **Depth: no change.** Depth Anything 3 Small/Base/Mono-Large/
+  Metric-Large Apache-2.0 vs Large/Giant/Nested CC-BY-NC-4.0
+  re-verified across the official repo table summaries and HF
+  cards; DA3-LARGE-1.1 labels still conflict (repo CC-BY-NC,
+  HF card Apache-2.0) so it stays excluded
+  (https://huggingface.co/fastforks/depth-anything-3,
+  https://www.ultralytics.com/blog/best-depth-estimation-models).
+  Already catalogued; wiring still needs a user-clip benchmark
+  vs DA2-Small, not a licence re-check.
+- **PBR: Comfy Tatami already catalogued; normal-convention
+  conflict flagged.** Apache-2.0 five texture LoRAs (no
+  metallic) re-verified in secondary coverage
+  (https://framesfield.com/wire/2026-12-20-comfy-tatami-apache-2-pbr-materials);
+  one hands-on test reports the normal map is OpenGL green-up
+  despite DirectX wording in the announcement
+  (https://ai-game.dev/blog/comfy-tatami-pbr-material-maps) —
+  unverified conflict, must be settled on a known-slope texture
+  before any wiring, or AMVFX normals would light inverted.
+- **Alpha: reject new BRIA video matting.** VRMBG-3.0
+  (autoregressive BiRefNet-based video alpha) and RMBG-3.0 are
+  non-commercial/gated; MatAnyone 2 remains S-Lab
+  non-commercial (https://www.raydance.ai/blog/background-removal-models-compared).
+  BiRefNet MIT remains the commercial-safe incumbent; no new
+  permissive video-matting model found this scan.
+- Audit slice touched: updater/installer preservation read
+  (user data in ~/.amvfx outside payload, node_modules/icons
+  restored, zip-slip/core-item guards present) — no defect
+  reproduced, so no change claimed. CEP/ScriptUI, Blender/
+  Resolve defaults and CLI-parity slices remain uncovered,
+  named not clean. John's AE/Blender/Resolve retest and CC
+  visual check remain the gate.
+
+## Anchor cycle — host defaults + CLI parity (2026-12-25)
+
+Clean-room; vendor/creator claims unverified, official docs
+only.
+
+- **Blender VSE defaults verified:** strip `blend_type`
+  default is `ALPHA_OVER`, `blend_alpha` 1.0 (official API
+  docs, https://docs.blender.org/api/4.5/bpy.types.Strip.html).
+  AMVFX VSE builder already sets both explicitly — clean.
+  The audit instead found compositor timing written to the
+  wrong API surface (`image_user`), base-layer fac/blend
+  dropped, viewport-only hiding of the default Cube/gizmos,
+  and silent VSE sequence/audio fallbacks — all fixed
+  v0.312.0, mock/static verified only.
+- **Fusion Loader timing:** Global In/Out (placement) and
+  Trim (source portion) are separate decisions; extending
+  Global past available frames auto-holds first/last frame
+  (https://jayaretv.com/fusion/loader-node/,
+  https://tryuncle.com/learn/davinci-resolve/davinci-resolve-fusion-mediain-vs-loader).
+  AMVFX already sets both explicitly — clean. Audit found
+  Resolve timeline resolution never applied, colour overlays
+  vanishing silently, Fusion base blend dropped — fixed
+  v0.312.0.
+- **CLI parity:** relight record output settings and
+  lite/GPU-pass coherence fixed v0.312.0. Remaining named
+  gaps (not clean): pass-tool params unreachable from CLI,
+  no CLI colour-stack render, CLI ignores saved app settings
+  and custom relight presets, stage alpha-quality 512 no-op.
+- **CEP/ScriptUI defaults read:** gpu profile default is
+  deliberate (all passes on) with remembered-settings
+  restore — no defect reproduced this cycle.

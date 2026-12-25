@@ -6,7 +6,10 @@ contextBridge.exposeInMainWorld("amvfx", {
   apiToken: () => ipcRenderer.invoke("api-token"),
   pickFile: (kind) => ipcRenderer.invoke("pick-file", kind),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
-  saveFile: (defaultName) => ipcRenderer.invoke("save-file", defaultName),
+  // saveFile(name) = PNG dialog (old call); saveFile(name, filters)
+  // = format-aware dialog, filters = [{name, extensions:[...]}].
+  saveFile: (defaultName, filters) =>
+    ipcRenderer.invoke("save-file", defaultName, filters),
   openPath: (p) => ipcRenderer.invoke("open-path", p),
   openInstaller: () => ipcRenderer.invoke("open-installer"),
   rescheduleAutoUpdate: () =>

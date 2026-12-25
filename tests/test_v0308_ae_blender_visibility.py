@@ -1,4 +1,4 @@
-"""v0.308.0: AE precomp render-template fix + Blender visibility.
+"""v0.313.0: AE precomp render-template fix + Blender visibility.
 
 AE root cause: applyTemplate("H.264") named no stock template
 (stock: "H.264 – Match Render Settings – 15 Mbps"), the throw
@@ -949,18 +949,18 @@ def test_installer_enables_exactly_one_blender_copy():
 
 
 def test_version_coherence_v0308(addon):
-    assert _read("VERSION").strip() == "0.308.0"
+    assert _read("VERSION").strip() == "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
-    assert addon.AMVFX_VERSION == "0.308.0"
-    assert '"version": "0.308.0"' in _read(
+    assert __version__ == "0.313.1"
+    assert addon.AMVFX_VERSION == "0.313.1"
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
-    assert 'version = "0.308.0"' in _read(
+    assert 'version = "0.313.1"' in _read(
         "Blender Export", "amvfx_blender_export",
         "blender_manifest.toml")
-    assert '"version": (0, 308, 0)' in _read(
+    assert '"version": (0, 313, 1)' in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")
-    assert 'ExtensionBundleVersion="0.308.0"' in _read(
+    assert 'ExtensionBundleVersion="0.313.1"' in _read(
         "AE", "cep-extension", "CSXS", "manifest.xml")
-    assert '__version__ = "0.308.0"' in _read(
+    assert '__version__ = "0.313.1"' in _read(
         "DaVinci", "AMVFX_Resolve.py")

@@ -13,32 +13,6 @@ def _read(*parts):
         return fh.read()
 
 
-def test_every_ui_theme_survives_settings_validation():
-    from amvfx import settings
-    html = _read("desktop", "renderer", "index.html")
-    ui_themes = set(re.findall(r'data-theme="([a-z]+)"', html))
-    assert {"sunset", "forest"} <= ui_themes
-    for theme in ui_themes:
-        warnings = []
-        out = settings.validate_settings({"theme": theme}, warnings)
-        assert out["theme"] == theme, (theme, warnings)
-    css = _read("desktop", "renderer", "styles.css")
-    for theme in ui_themes - {"midnight"}:
-        assert f'body[data-theme="{theme}"]' in css
-
-
-def test_desktop_accents_set_on_body_not_root():
-    js = _read("desktop", "renderer", "app.js")
-    # body[data-theme] declares --accent on body; a value set on
-    # documentElement is only inherited and loses to that rule.
-    assert 'document.body.style.setProperty("--accent"' in js
-    assert 'document.documentElement.style.setProperty("--accent"' not in js
-    # Active theme/accent state is marked for the user + AT.
-    assert 'b.setAttribute("aria-pressed"' in js
-    css = _read("desktop", "renderer", "styles.css")
-    assert "#theme-row button.on" in css and ".swatch.on" in css
-
-
 def test_cep_accent_and_background_video_motion():
     js = _read("AE", "cep-extension", "client", "main.js")
     assert 'document.body.style.setProperty("--accent"' in js

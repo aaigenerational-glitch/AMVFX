@@ -47,15 +47,6 @@ def test_prism_edge_builtin_and_lut_strips_aberration():
     assert np.allclose(lut, plain)  # spatial fields never enter a LUT
 
 
-def test_desktop_and_cep_surfaces_carry_aberration():
-    app = open("desktop/renderer/app.js", encoding="utf-8").read()
-    assert '"aberration"' in app  # desktop custom-look slider
-    cep = open("AE/cep-extension/client/index.html",
-               encoding="utf-8").read()
-    assert "Prism Edge" in cep     # CEP finishing-look picker
-    assert "Twixtor" in cep and "RSMB" in cep
-
-
 def _fx(display, match):
     return {"displayName": display, "matchName": match,
             "category": "", "version": ""}

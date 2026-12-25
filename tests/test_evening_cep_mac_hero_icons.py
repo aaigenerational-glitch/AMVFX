@@ -101,17 +101,8 @@ def test_mac_icon_inset_and_wired(tmp_path, monkeypatch):
     assert not module._icons_complete()
 
 
-def test_hero_particles_respawn_in_css_pixels_and_survive_resize():
-    js = read("desktop", "renderer", "app.js")
-    assert "p.x = Math.random() * cssW" in js
-    assert "Math.random() * canvas.width" not in js
-    # Resize scales existing particles instead of reseeding.
-    assert "p.x *= cssW / prevW" in js
-    assert "prevW = cssW; prevH = cssH;" in js
-
-
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in read("desktop", "package.json")
+    assert read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in read("desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")

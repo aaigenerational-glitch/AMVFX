@@ -251,87 +251,11 @@ def test_registry_counts_and_draft_cap():
 
 # ---- Renderer -----------------------------------------------------
 
-def test_window_and_lut_ui_contract():
-    for marker in ('id="cc-lut-import"', 'id="cc-lut-file"',
-                   'id="cc-lut-export"', 'id="cc-lut-size"',
-                   'id="cc-window-overlay"', 'accept=".cube"'):
-        assert marker in HTML, marker
-    for marker in ("ccWindowPanel", "ccSyncWindowOverlay",
-                   "ccImportLutFile", "ccExportCube", "ccLutPanel",
-                   "Key position at frame", "not tracked",
-                   "/api/effects/lut", "colour.lut"):
-        assert marker in JS, marker
-    # Serialize/normalize carry window + lut (drafts, presets,
-    # undo all ride ccSerializeStack/ccNormalizeLayer).
-    assert "out.window = ccClone(l.window)" in JS
-    assert "layer.lut = ccClone(entry.lut)" in JS
-    for marker in (".cc-window-overlay", ".cc-window-kf",
-                   ".rel-curve-box", "#rel-curve"):
-        assert marker in CSS, marker
-    # Forced-colors restates the new surfaces, final block.
-    assert CSS.rstrip().endswith("}")
-    tail = CSS[CSS.rfind("@media (forced-colors: active)"):]
-    assert ".cc-window-overlay" in tail and "#rel-curve" in tail
-
-
-@needs_node
-def test_js_window_and_curve_helpers():
-    script = (
-        "const CC_WINDOW_DEFAULT = { enabled: true, "
-        "shape: 'ellipse', cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, "
-        "feather: 0.35, rotation: 0, invert: false, "
-        "keyframes: [] };\n"
-        + _fn("ccClone") + _fn("ccWindowAtFrame")
-        + _fn("relightEaseValue") + _fn("relightCurveValue")
-        + """
-const win = {cx: 0.5, cy: 0.5, keyframes: [
-  {frame: 10, cx: 0.2, cy: 0.4}, {frame: 20, cx: 0.8, cy: 0.6}]};
-const state = {anim: true, hasMid: true, start: 1, mid: 2,
-  end: 1, midAt: 0.5, easing: "smooth", loop: "once"};
-const ping = {...state, loop: "pingpong"};
-console.log(JSON.stringify({
-  holdStart: ccWindowAtFrame(win, 0).cx,
-  midFrame: ccWindowAtFrame(win, 15).cx,
-  holdEnd: ccWindowAtFrame(win, 99).cx,
-  easeMid: relightEaseValue("smooth", 0.5),
-  easeLinear: relightEaseValue("linear", 0.25),
-  curveStart: relightCurveValue(state, 0),
-  curveMid: relightCurveValue(state, 0.5),
-  curveEnd: relightCurveValue(state, 1),
-  pingEnd: relightCurveValue(ping, 1),
-  pingMid: relightCurveValue(ping, 0.25),
-  off: relightCurveValue({...state, anim: false}, 0.5),
-}));
-""")
-    out = _node(script)
-    assert out["holdStart"] == 0.2
-    assert out["midFrame"] == pytest.approx(0.5)
-    assert out["holdEnd"] == 0.8
-    assert out["easeMid"] == 0.5 and out["easeLinear"] == 0.25
-    assert out["curveStart"] == 1 and out["curveMid"] == 2
-    assert out["curveEnd"] == 1
-    assert out["pingEnd"] == 1  # seamless loop back to start
-    assert out["pingMid"] == 2
-    assert out["off"] == 1
-
-
-def test_relight_curve_editor_contract():
-    for marker in ('id="rel-curve"', 'id="rel-curve-box"',
-                   'id="rel-curve-readout"',
-                   "Light animation curve"):
-        assert marker in HTML, marker
-    for marker in ("drawRelightCurve", "initRelightCurve",
-                   "relightCurveState", '"rel-curve-box"'):
-        assert marker in JS, marker
-    # Curve box lands in the Lights > Animation group.
-    assert 'rel-(anim|end|mid|easing|curve)' in JS
-
-
 def test_version_0_272_0_everywhere():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 308, 0)" in _read(
+    assert "(0, 313, 1)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

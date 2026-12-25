@@ -1,4 +1,4 @@
-"""Unified Workspace Phase 4 (v0.308.0): export all pieces.
+"""Unified Workspace Phase 4 (v0.313.0): export all pieces.
 
 Composite + per-layer solo (alpha) + overlays + passes + clean
 plate/bg depth + relit + graded + stage character/shadow, one
@@ -184,25 +184,7 @@ def test_cli_and_api_parity(tl, tmp_path, capsys):
     assert status == 400
 
 
-def test_workspace_export_panel():
-    assert 'data-ws-mode="export"' in HTML
-    assert 'data-ws-panel="export"' in HTML
-    assert 'data-ws-left="export"' in HTML
-    for group in export_pieces.PIECE_GROUPS:
-        assert f'data-ws-piece="{group}"' in HTML
-    assert 'id="ws-export-mode"' in HTML
-    assert 'id="ws-export-dest"' in HTML
-    assert 'id="ws-export-status"' in HTML
-    assert "function initWorkspacePhase4" in JS
-    assert "/api/timeline/export-pieces" in JS
-    assert 'setWorkspaceMode("export")' in JS
-    # Centre invariant untouched by the new mode
-    centre = HTML[HTML.index('id="ws-centre"'):]
-    centre = centre[:centre.index('id="ws-right"')]
-    assert "export" not in centre.lower()
-
-
 def test_version():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read(
         "amvfx", "__init__.py")

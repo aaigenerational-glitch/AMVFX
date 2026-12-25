@@ -394,22 +394,6 @@ def test_main_single_flight_and_stale_settings():
     assert "updateScheduleSeq++" in js
 
 
-def test_renderer_progress_and_honesty_pins():
-    js = _src("desktop/renderer/app.js")
-    assert "shownPercent = Math.max(shownPercent" in js
-    assert 'bar.setAttribute("aria-valuenow"' in js
-    assert "staleCancel.onclick = null" in js
-    assert "el._thumbSeq" in js
-    assert "syncBad" in js
-    assert "Number.isFinite(Number(seconds))" in js
-    # Stage/Looks busy flags survive invalidation until settle.
-    assert "Do NOT clear stageBusy" in js
-    assert "Busy flags stay set" in js
-    html = _src("desktop/renderer/index.html")
-    # generate/relight/models/updates + FFmpeg install (v0.239.0)
-    assert html.count('role="progressbar"') == 7  # + cc-progress, + batch queue overall (v0.278.0)
-
-
 def test_installer_html_init_and_sync_honesty_pins():
     html = _src("desktop/renderer/installer.html")
     assert "installerReady" in html

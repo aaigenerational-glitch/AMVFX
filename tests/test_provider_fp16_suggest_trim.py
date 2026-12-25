@@ -398,17 +398,6 @@ def test_desktop_api_strict_provider_fp16():
         desktop_api._onnx_fp16({"onnx_fp16": "false"})
 
 
-def test_renderer_controls_wired():
-    html = _read("desktop/renderer/index.html")
-    js = _read("desktop/renderer/app.js")
-    for token in ("gen-onnx-provider", "gen-onnx-fp16",
-                  'value="directml"', 'value="coreml"'):
-        assert token in html, token
-    for token in ("onnx_provider", "onnx_fp16",
-                  "gen-onnx-provider", "gen-onnx-fp16"):
-        assert js.count(token) >= 3, token
-
-
 # ------------------------------------------------------------- Suggest
 
 def test_sample_windows_never_overlap():
@@ -587,15 +576,15 @@ def test_preflight_suggest_uses_trim(tmp_path):
 
 
 def test_version_0_239_0_everywhere():
-    assert _read("VERSION").strip() == "0.308.0"
+    assert _read("VERSION").strip() == "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in _read(rel), rel
-    assert "(0, 308, 0)" in _read(
+        assert "0.313.1" in _read(rel), rel
+    assert "(0, 313, 1)" in _read(
         "Blender Export/amvfx_blender_export/__init__.py")
     assert "## v0.238.0" in _read("CHANGELOG.md")

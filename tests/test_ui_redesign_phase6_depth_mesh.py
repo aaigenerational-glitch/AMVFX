@@ -202,26 +202,3 @@ def test_cli_and_api(tmp_path, capsys):
     assert code == 200 and body["wip"] == WIP
 
 
-def test_ae_and_ui_doorways():
-    host = open(os.path.join(
-        ROOT, "AE/cep-extension/host/AMVFX_Host.jsx")).read()
-    assert "amvfxBuildZStackV2Json" in host
-    assert "not a true mesh" in host and WIP in host
-    cep = open(os.path.join(
-        ROOT, "AE/cep-extension/client/main.js")).read()
-    assert "zstackV2" in cep and "depth-mesh" in cep
-    panel = open(os.path.join(ROOT, "AE/AMVFX_Panel.jsx")).read()
-    assert "btnZStackV2" in panel and WIP in panel
-    # ScriptUI previously called an undefined builder.
-    assert "amvfxBuildZStackJson(" not in panel
-    html = open(os.path.join(
-        ROOT, "desktop/renderer/index.html")).read()
-    assert "rel-depth-mesh-group" in html and WIP in html
-    assert "stage-depth-mesh" in html
-    app = open(os.path.join(ROOT, "desktop/renderer/app.js")).read()
-    assert "/api/depth-mesh" in app
-    blender = open(os.path.join(
-        ROOT, "Blender Export/amvfx_blender_export/__init__.py")
-    ).read()
-    assert "amvfx.build_depth_mesh_scene" in blender
-    assert WIP in blender

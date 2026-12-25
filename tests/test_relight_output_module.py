@@ -109,17 +109,3 @@ def test_prores_mov_video_replaces_mp4_and_sequence(tmp_path):
     assert any("ProRes" in w for w in record["warnings"])
 
 
-def test_desktop_and_ae_surfaces_carry_output_module():
-    import pathlib
-    root = pathlib.Path(__file__).resolve().parent.parent
-    html = (root / "desktop/renderer/index.html").read_text()
-    app = (root / "desktop/renderer/app.js").read_text()
-    for ident in ("rel-imgfmt", "rel-container", "rel-codec", "rel-crf"):
-        assert ident in html and ident in app
-    assert "renderRelightOutputModule" in app
-    host = (root / "AE/cep-extension/host/AMVFX_Host.jsx").read_text()
-    panel = (root / "AE/AMVFX_Panel.jsx").read_text()
-    for text in (host, panel):
-        for ext in ("/relit.mp4", "/relit.mov", "/relit.mkv",
-                    "/relit.webm"):
-            assert ext in text

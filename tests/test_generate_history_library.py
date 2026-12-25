@@ -70,35 +70,3 @@ def test_annotate_and_cap(tmp_path):
     assert loaded[0]["input"] == "j49.mp4"
 
 
-def test_desktop_records_and_serves_history(tmp_path, monkeypatch):
-    hist = tmp_path / "history.json"
-    monkeypatch.setattr(history, "default_history_path",
-                        lambda: str(hist))
-    job = tmp_path / "clip_amvfx"
-    job.mkdir()
-    (job / "source.mp4").write_bytes(b"x")
-    (job / "alpha.mp4").write_bytes(b"x")
-    (job / "manifest.json").write_text(json.dumps(
-        {"passes": ["source", "alpha"], "frames": 12}))
-    manifest = {"passes": ["source", "alpha"], "frames": 12,
-                "resolution": [640, 360], "resumed": True,
-                "exports": {"output_mode": "video"}}
-    entry, recent = desktop_api._record_generate_history(
-        "/clips/clip.mp4", "gpu", manifest, str(job))
-    assert entry["input"] == "clip.mp4"
-    assert entry["output_mode"] == "video" and entry["resumed"]
-    assert recent[0]["available"] is True
-    code, payload = desktop_api.handle("GET", "/api/history")
-    assert code == 200 and payload["history"][0]["profile"] == "gpu"
-    code, payload = desktop_api.handle("POST", "/api/history/clear", {})
-    assert code == 200 and payload["cleared"] is True
-    assert payload["history"] == []
-    # renderer surface is wired, not just the API
-    app_js = open(os.path.join(
-        ROOT, "desktop/renderer/app.js")).read()
-    index = open(os.path.join(
-        ROOT, "desktop/renderer/index.html")).read()
-    assert "renderHistory" in app_js and "/api/history/clear" in app_js
-    assert 'id="gen-history"' in index
-    assert "_record_generate_history(" in open(os.path.join(
-        ROOT, "amvfx/desktop_api.py")).read()

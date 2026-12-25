@@ -115,17 +115,3 @@ def test_persist_generate_settings_roundtrip(user_dir):
     assert reloaded["image_format"] == "tiff"
 
 
-def test_renderer_restores_and_saves_generate_settings():
-    js = open(os.path.join(ROOT, "desktop/renderer/app.js")).read()
-    for needle in ('restoreSelect("gen-output-mode"',
-                   'restoreSelect("gen-container"',
-                   'restoreSelect("gen-codec"',
-                   '$("gen-crf").value = s.video_crf',
-                   "generateSettingsPatch",
-                   "renderSettingsNote",
-                   "settings_warnings",
-                   'isWholeCrf(crfRaw)'):  # empty/fractional CRF != lossless
-        assert needle in js, needle
-    html = open(os.path.join(
-        ROOT, "desktop/renderer/index.html")).read()
-    assert 'id="gen-settings-note"' in html

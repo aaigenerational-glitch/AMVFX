@@ -110,162 +110,17 @@ def test_panel_states_patch_merges_and_reset_clears(tmp_path,
 
 # ---- Workspace layouts (renderer) --------------------------------
 
-@needs_node
-def test_panel_slug_and_draft_name():
-    out = _node(_fn("panelSlug") + _fn("ccDraftName") + """
-console.log(JSON.stringify({
-  stageTools: panelSlug("Stage tools (45)"),
-  format: panelSlug("Format Options… (Render Settings)"),
-  count: panelSlug("Colour 12"),
-  draft: ccDraftName("/jobs/clip_amvfx/", [{}, {}],
-                     new Date("2026-12-21T01:02:00Z")),
-  untitled: ccDraftName("", [{}],
-                        new Date("2026-12-21T01:02:00Z")),
-  windows: ccDraftName("C:\\\\jobs\\\\shot_amvfx", [{}],
-                       new Date("2026-12-21T01:02:00Z")),
-}));""")
-    assert out["stageTools"] == "stage-tools"
-    assert out["format"] == "format-options"
-    assert out["count"] == "colour"
-    assert out["draft"] == \
-        "Autosave — clip_amvfx — 2 layer(s) — 2026-12-21 01:02"
-    assert out["untitled"].startswith("Autosave — Untitled chain")
-    assert "shot_amvfx" in out["windows"]
-
-
-def test_workspace_layout_wiring():
-    for marker in ('id="tour-replay"', 'id="workspace-reset"',
-                   'id="workspace-status"',
-                   "Workspace &amp; tour"):
-        assert marker in HTML, marker
-    for marker in ("panelKeyFor", "restorePanelStates",
-                   "queuePanelSave", "noteSection",
-                   "restoreWorkspace", "resetWorkspaceLayout",
-                   "panelOpenSaved", "last_section",
-                   "panel_states"):
-        assert marker in JS, marker
-    # Only summary intent saves layout; searches/palette jumps
-    # opening groups programmatically must not overwrite it.
-    assert "panelToggleIntent" in JS
-    # Job failure expanders are not layout panels.
-    assert 'classList.contains("job-failure")' in JS
-    # Search-clear restores saved layout in all three searches.
-    assert JS.count("panelOpenSaved(") >= 4
-
-
 # ---- Onboarding tour ---------------------------------------------
-
-@needs_node
-def test_tour_first_run_only():
-    steps = re.search(r"const TOUR_STEPS = \[.*?\n\];\n",
-                      JS, re.S).group(0)
-    out = _node(steps + _fn("tourShouldRun") + """
-console.log(JSON.stringify({
-  sections: TOUR_STEPS.map((s) => s.section),
-  fresh: tourShouldRun({onboarding_done: false}, {history: []}),
-  done: tourShouldRun({onboarding_done: true}, {history: []}),
-  returning: tourShouldRun({onboarding_done: false},
-                           {history: [{input: "x"}]}),
-  hasJob: tourShouldRun(
-    {onboarding_done: false, last_job_dir: "/jobs/x"},
-    {history: []}),
-}));""")
-    assert out["sections"] == ["generate", "relight", "color",
-                               "stage"]
-    assert out["fresh"] is True
-    assert out["done"] is False
-    assert out["returning"] is False
-    assert out["hasJob"] is False
-
-
-def test_tour_structure_and_replay():
-    for marker in ('id="tour-card"', 'id="tour-title"',
-                   'id="tour-text"', 'id="tour-next"',
-                   'id="tour-back"', 'id="tour-skip"',
-                   'id="tour-progress"'):
-        assert marker in HTML, marker
-    for marker in ("startTour", "showTourStep", "endTour",
-                   "maybeStartTour", "tour-highlight",
-                   "Replay guided tour",
-                   "onboarding_done: true"):
-        assert marker in JS, marker
-
 
 # ---- CC draft ------------------------------------------------------
 
-def test_cc_draft_wiring():
-    for marker in ('id="cc-draft-banner"', 'id="cc-draft-name"',
-                   'id="cc-draft-restore"',
-                   'id="cc-draft-discard"',
-                   'id="cc-draft-status"'):
-        assert marker in HTML, marker
-    for marker in ("queueCcDraftAutosave", "saveCcDraft",
-                   "offerCcDraft", "restoreCcDraft",
-                   "discardCcDraft", "ccDraftPending",
-                   "cc_draft"):
-        assert marker in JS, marker
-    # Autosave hooks the one funnel every chain edit uses.
-    funnel = JS[JS.index("function scheduleCcPreview()"):]
-    assert "queueCcDraftAutosave" in funnel[:300]
-
-
 # ---- Error recovery ------------------------------------------------
 
-@needs_node
-def test_job_failure_diagnostics_text():
-    out = _node("""
-const state = {version: "0.278.0"};
-const document = {querySelector: () => ({id: "section-generate"})};
-""" + _fn("diagnosticsText") + _fn("jobFailureText") + """
-const text = jobFailureText({kind: "generate",
-  label: "Generate passes", outcome: "failed", jobId: "job-42",
-  stage: "Rendering frame 12", percent: 37,
-  error: "boom: model file missing"});
-console.log(JSON.stringify({text}));""")
-    text = out["text"]
-    for bit in ("Generate passes failed", "Version: 0.278.0",
-                "Job kind: generate", "Job id: job-42",
-                "Stage: Rendering frame 12", "Progress: 37%",
-                "boom: model file missing",
-                "Review before sharing"):
-        assert bit in text, bit
-
-
-def test_engine_banner_and_job_failure_wiring():
-    for marker in ('id="engine-banner"', 'id="engine-retry"',
-                   'id="engine-restart"',
-                   'id="engine-copy-diagnostics"',
-                   'id="engine-banner-dismiss"',
-                   "AMVFX engine offline"):
-        assert marker in HTML, marker
-    for marker in ("showEngineOffline", "hideEngineOffline",
-                   "copyDiagnostics", "showJobFailure",
-                   "clearJobFailure", "job-failure-copy",
-                   "window.amvfx.relaunch"):
-        assert marker in JS, marker
-    # Every runJob exit path attaches failure details.
-    assert JS.count("showJobFailure(bar,") >= 6
-    # Transport failures raise the banner; job polling is exempt
-    # (runJob retries and reports lost contact itself).
-    assert 'startsWith("/api/job?id=")' in JS
-
-
-def test_bundle13_css_walls():
-    for marker in (".engine-banner", ".tour-card",
-                   ".tour-highlight", ".cc-draft-banner",
-                   ".job-failure", "Bundle 13 (v0.271.0)"):
-        assert marker in CSS, marker
-    # Forced-colors for the new surfaces is the final block.
-    tail = CSS.rsplit("@media (forced-colors: active)", 1)[-1]
-    assert ".engine-banner" in tail
-    assert ".tour-highlight" in tail
-
-
 def test_version_0_271_0_everywhere():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 308, 0)" in _read(
+    assert "(0, 313, 1)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

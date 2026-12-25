@@ -31,22 +31,6 @@ def forced_block(css):
     return m.group(1)
 
 
-def test_desktop_forced_colors_restates_gradient_state():
-    block = forced_block(read("desktop", "renderer", "styles.css"))
-    for sel in ("#nav-items button.active", ".pill.on",
-                "button.primary", ".progress-fill", ".bar>div"):
-        assert sel in block, sel
-    assert "background:Highlight" in block
-    assert "color:HighlightText" in block
-    # Swatches must stay pickable: real colours + Highlight ring.
-    assert ".swatch{forced-color-adjust:none" in block
-    assert ".swatch.on" in block and "outline:3px solid Highlight" \
-        in block
-    # Decorative hero motion/art hides under the user's palette.
-    assert "#hero-canvas,.hero-art{display:none}" in block
-    assert "color:GrayText" in block
-
-
 def test_cep_forced_colors_parity():
     block = forced_block(
         read("AE", "cep-extension", "client", "styles.css"))
@@ -56,14 +40,6 @@ def test_cep_forced_colors_parity():
     assert "background:Highlight" in block
     assert ".swatch{forced-color-adjust:none" in block
     assert "#bgMedia{display:none}" in block
-
-
-def test_desktop_reduced_motion_change_reapplies_saved_state():
-    js = read("desktop", "renderer", "app.js")
-    assert 'reducedMotionQuery.addEventListener("change"' in js
-    # Empty force set: unsaved Customize edits are not clobbered.
-    assert "applySettings(state.settings, new Set())" in js
-    assert "syncHeroVideo();" in js
 
 
 def test_cep_reduced_motion_change_reapplies_customize():
@@ -89,6 +65,6 @@ def test_updater_restores_every_generated_icon():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in read("desktop", "package.json")
+    assert read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in read("desktop", "package.json")

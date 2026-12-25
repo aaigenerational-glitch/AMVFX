@@ -245,75 +245,10 @@ def test_render_queue_summary_keeps_frame_range():
 
 # ---- Renderer contract -----------------------------------------
 
-def test_proxy_quality_ui():
-    for element_id in ("rel-preview-quality",
-                       "cc-preview-quality"):
-        assert HTML.count(f'id="{element_id}"') == 1
-    for token in ("PREVIEW_QUALITY_WIDTHS", "previewQuality",
-                  "previewWidthFor", "setPreviewQuality",
-                  "cyclePreviewQuality",
-                  "applyBundle24Settings",
-                  "preview_width: previewWidthFor(false)",
-                  "preview_width: previewWidthFor(relLightDragging)"):
-        assert token in JS, token
-    # Cache key includes quality: a proxy paint must never
-    # answer a Full request.
-    assert "quality: quality || \"\"" in JS
-    assert ".proxy-quality" in CSS
-
-
-def test_work_area_ui():
-    for element_id in ("rel-work-area", "cc-work-area",
-                       "rel-wa-use", "cc-wa-use", "rel-wa-in",
-                       "rel-wa-out", "cc-wa-in", "cc-wa-out",
-                       "rel-wa-set-in", "cc-wa-set-out",
-                       "rel-wa-clear", "cc-wa-clear"):
-        assert HTML.count(f'id="{element_id}"') == 1, element_id
-    for token in ("workAreaPayload", "setWorkAreaPoint",
-                  "setWorkAreaAtPlayhead", "clearWorkArea",
-                  "syncWorkAreaUi",
-                  "frame_range: workAreaPayload(job)",
-                  "belong to", "Whole job renders",
-                  '"rel-wa-use", "rel-wa-in", "rel-wa-out"'):
-        assert token in JS, token
-    # Direct + queued, both studios + timeline direct/queued
-    # (v0.290.0): 6 payload sites.
-    assert JS.count("frame_range: workAreaPayload(job)") == 6
-    assert ".work-area" in CSS
-
-
-def test_split_two_grades_ui():
-    assert 'value="grades"' in HTML
-    for element_id in ("cc-grade-b", "cc-grade-a-label",
-                       "cc-grade-b-label", "cc-grade-swap",
-                       "cc-grade-clear"):
-        assert HTML.count(f'id="{element_id}"') == 1, element_id
-    for token in ("ccSetGradeB", "ccRenderGradeB",
-                  "ccSwapGrades", "ccClearGradeB",
-                  "Split two grades", "Previous chain"):
-        assert token in JS, token
-    # Grade B rides preview zoom with grade A.
-    assert '"cc-grade-b",' in JS
-    assert "#cc-grade-b{z-index:3}" in CSS
-    assert ".cc-grade-label" in CSS
-
-
-def test_light_gizmo_ui():
-    for token in ("rel-light-gizmo", "lightGizmoProject",
-                  "drawLightGizmo", "gizmoMoveSelected",
-                  "initLightGizmo", "behind the character",
-                  "front 0° (camera)"):
-        assert token in JS, token
-    # Gizmo drives the same editor path as sliders/handles.
-    move = JS.index("function gizmoMoveSelected")
-    assert "lightEditorChanged" in JS[move:move + 900]
-    assert "#rel-light-gizmo" in CSS
-
-
 def test_bundle24_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.308.0"
-    assert __version__ == "0.308.0"
-    assert '"version": "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert __version__ == "0.313.1"
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

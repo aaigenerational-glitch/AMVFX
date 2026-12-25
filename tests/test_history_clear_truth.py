@@ -70,16 +70,3 @@ def test_api_clear_reports_count_and_failure_keeps_rows(tmp_path,
     assert len(payload["history"]) == 1  # surviving rows handed back
 
 
-def test_desktop_clear_confirm_busy_and_stage_open():
-    app_js = open(os.path.join(ROOT, "desktop", "renderer",
-                               "app.js")).read()
-    assert "historyClearBusy" in app_js
-    assert "Clear the ${jobCount} job(s) from history?" in app_js
-    assert "History was already empty." in app_js
-    assert "cleared_count" in app_js
-    # failed delete keeps surviving rows instead of emptying the list
-    assert "state.history = r.history; renderHistory(r.history);" in app_js
-    # feature: history rows can open in Stage & Looks, not only Relight
-    assert "data-history-stage" in app_js
-    assert '$("stage-char").value = e.output;' in app_js
-    assert 'goto("stage")' in app_js

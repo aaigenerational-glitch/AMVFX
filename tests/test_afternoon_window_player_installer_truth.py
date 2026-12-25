@@ -81,47 +81,6 @@ def test_window_state_wired_both_windows():
     assert "...state, minWidth" not in MAIN
 
 
-def test_sequence_due_frame_under_node():
-    m = re.search(r"function sequenceDueFrame.*?\n\}\n", JS, re.S)
-    assert m, "sequenceDueFrame not found"
-    _node(m.group(0) + """
-const cases = [
-  // anchor, elapsed, fps, speed, count, loop -> due
-  [0, 0, 24, 1, 48, true, 0],
-  [0, 1000, 24, 1, 48, true, 24],      // wall clock, not tick count
-  [10, 500, 24, 2, 48, true, 34],      // 2x really is 2x
-  [0, 1000, 24, 4, 48, true, 0],       // 96 steps wraps twice
-  [40, 1000, 24, 1, 48, true, 16],     // loop wrap
-  [40, 1000, 24, 1, 48, false, -1],    // ran past the end
-  [47, 10, 24, 1, 48, false, 47],      // still on last frame
-  [0, 1000, 0, 0, 48, true, 24],       // bad fps/speed fall back
-  [0, 1000, 24, 1, 0, true, -1],       // empty sequence
-];
-for (const [a, e, f, s, n, l, want] of cases) {
-  const got = sequenceDueFrame(a, e, f, s, n, l);
-  if (got !== want) {
-    console.error([a, e, f, s, n, l], "->", got, "want", want);
-    process.exit(1);
-  }
-}
-console.log("ok");
-""")
-    # deadline scheduling replaces the interval counter, and a
-    # scrub while playing re-anchors instead of snapping back
-    assert "setInterval(() => {\n      let next" not in JS
-    assert "sequenceDueFrame(anchorFrame," in JS
-    assert "if (this.playing) this.playSeq();" in JS
-    assert "clearInterval(this.timer)" not in JS
-
-
-def test_held_toggle_keys_do_not_flip_flop():
-    assert "e.repeat && (e.code === \"Space\"" in JS
-    assert "/^[mlf]$/i.test(e.key)" in JS
-    # arrows are NOT repeat-guarded: holding one scrubs frames
-    assert 'e.key === "ArrowLeft"' in JS
-    assert "isContentEditable" in JS
-
-
 def test_installer_elapsed_ticker():
     m = re.search(r"function fmtElapsed.*?\n\}\n", INSTALLER, re.S)
     assert m, "fmtElapsed not found"

@@ -471,9 +471,9 @@ def test_cep_relit_workarea_offset():
 
 
 def test_version_0_284_0():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert __version__ == "0.308.0"
-    assert '"version": "0.308.0"' in _read("desktop", "package.json")
+    assert _read("VERSION").strip() == "0.313.1"
+    assert __version__ == "0.313.1"
+    assert '"version": "0.313.1"' in _read("desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert addon.bl_info["version"] == (0, 308, 0)
-    assert resolve_mod.__version__ == "0.308.0"
+    assert addon.bl_info["version"] == (0, 313, 1)
+    assert resolve_mod.__version__ == "0.313.1"

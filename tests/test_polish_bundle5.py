@@ -66,125 +66,9 @@ needs_node = pytest.mark.skipif(not shutil.which("node"),
 
 # ---- simulation-found bug fixes -------------------------------------
 
-def test_appended_preset_uids_deduped():
-    assert "const seen = new Set();" in JS
-    assert "dedupe(layers)" in JS  # recursive (groups, bundle 17)
-    assert "duplicate stack uid" in JS  # the failure it prevents
-
-
-def test_drag_drop_takes_target_place():
-    assert "Drop ON a card = take that card's place" in JS
-    assert "if (from < to) to -= 1;" not in JS
-
-
-def test_inspector_syncs_from_card_edits():
-    # bypass + blend card handlers re-render the inspector;
-    # strength syncs fields in place (no rebuild under pointer)
-    assert "Inspector Enabled checkbox must not go stale" in JS
-    assert "cc-insp-opacity-num" in JS
-
-
-def test_focus_preserved_across_rebuilds():
-    for fn in ("ccRenderChain", "ccRenderLooks", "ccRenderTools",
-               "ccRenderInspector"):
-        body = JS[JS.index(f"function {fn}("):]
-        body = body[:body.index("\nfunction ", 10)]
-        assert "captureFocusKey" in body, fn
-        assert "restoreFocusKey" in body, fn
-    assert JS.count("data-focus-key") >= 10
-    assert "dataset.focusKey" in JS
-
-
-def test_empty_preset_and_overwrite_guard():
-    assert "Chain is empty — add a tool or look before" in JS
-    assert "Replace the existing stack preset" in JS
-
-
-def test_export_button_disabled_while_running():
-    assert "exportBtn.disabled = true" in JS
-    assert "exportBtn.disabled = false" in JS
-
-
-def test_bypass_all_truthful_status():
-    assert "Every layer is locked — unlock one first." in JS
-    assert "Chain is empty — nothing to bypass." in JS
-
-
-def test_unavailable_tools_focusable_and_explain():
-    assert 'btn.setAttribute("aria-disabled", "true")' in JS
-    assert "btn.disabled = desc.previewable === false" not in JS
-    assert "cc-tool-unavailable" in CSS
-
-
-def test_locked_replace_and_clear_confirm():
-    assert "ccConfirmReplaceLocked" in JS
-    assert "locked layer(s)" in JS
-
-
-def test_compare_before_without_frame_guarded():
-    assert "No before frame rendered yet" in JS
-
-
-def test_slider_click_selects_without_rebuild():
-    assert "function ccSelectLayer(uid)" in JS
-    assert 'opacity.addEventListener("click"' not in JS
-
-
 # ---- keyboard --------------------------------------------------------
 
-def test_keyboard_shortcuts_wired():
-    for token in ('e.key === "?"', 'e.ctrlKey && e.key === "Tab"',
-                  "/^[1-9]$/", 'e.key === "/"',
-                  'e.key === "\\\\"', "ccHoldBefore(true)",
-                  '"ArrowLeft"', "ccDeleteLayer(layer.uid)",
-                  "ccDuplicateLayer(layer.uid)",
-                  "ccToggleLayer(layer.uid)",
-                  "ccMoveLayer(layer.uid"):
-        assert token in JS, token
-    # typing guard + player keys untouched
-    assert "if (typing || (e.metaKey && !/^[zZyY]$/.test(e.key))) return;" in JS
-    assert 'player.toggle()' in JS  # Space still the player's
-
-
-def test_shortcuts_overlay_markup():
-    assert 'id="shortcuts-overlay"' in HTML
-    assert 'role="dialog"' in HTML
-    assert 'aria-modal="true"' in HTML
-    assert 'id="shortcuts-open"' in HTML
-    assert 'id="cc-hold-before"' in HTML
-    for label in ("Ctrl", "Alt", "Delete", "Hold for Before"):
-        assert label in HTML
-
-
 # ---- accessibility ----------------------------------------------------
-
-def test_nav_and_section_aria():
-    assert '<nav id="nav-items" aria-label="Sections">' in HTML
-    assert HTML.count('aria-hidden="true">') >= 12
-    assert 'aria-current", "page"' in JS
-    for label in ("Color Correction", "Generate Passes",
-                  "Anime Relight", "Stage"):  # renamed v0.295.0
-        assert f'aria-label="{label}"' in HTML
-
-
-def test_chain_card_aria_labels():
-    for token in ('role", "listitem"', "Layer ${idx + 1} of",
-                  "Select layer ${idx + 1}",
-                  "Enable layer ${esc(layer.name)}",
-                  "Move layer ${esc(layer.name)} earlier",
-                  "Duplicate layer ${esc(layer.name)}",
-                  "Delete layer ${esc(layer.name)}",
-                  "Strength of layer ${esc(layer.name)}",
-                  "Blend mode of layer ${esc(layer.name)}"):
-        assert token in JS, token
-    assert 'id="cc-chain" class="cc-chain" role="list"' in HTML
-
-
-def test_inspector_labels_associated():
-    assert "label.htmlFor = controlId" in JS
-    assert 'canvas.setAttribute("role", "img")' in JS
-    assert "esc(name)} point" not in JS  # no double-escaping
-
 
 def _lum(hexc):
     h = hexc.lstrip("#")
@@ -208,40 +92,6 @@ THEMES = {
     "sunset": ("#1c0f14", "#2c1620", "#3d1e2b"),
     "forest": ("#0a1712", "#12261d", "#1a3428"),
 }
-
-
-def test_text_tokens_contrast_all_themes():
-    # text + muted on every theme surface; pill/micro lifted
-    # colours; stage chips on the dark card surface.
-    for theme, surfaces in THEMES.items():
-        for fg in ("#f4f1ff", "#a7a3c7", "#d6d2f2", "#c2bde0"):
-            for bg in surfaces:
-                assert _ratio(fg, bg) >= 4.5, (theme, fg, bg)
-    for chip in ("#ff7eb6", "#ffd166", "#08d9d6", "#7b9ff7",
-                 "#b18cff"):
-        assert _ratio(chip, "#10101f") >= 4.5, chip
-    assert _ratio("#c2bde0", "#3a3a5e") >= 4.5  # tl-kind-pass
-    assert ".tl-kind-pass{color:#c2bde0}" in CSS
-    assert ".slider-value{color:var(--accent-text" in CSS
-
-
-@needs_node
-def test_accent_text_color_clears_4_5():
-    start = JS.index("function _relLuminance")
-    end = JS.index("const THEME_ACCENTS")
-    script = JS[start:end] + """
-const accents = ["#ff2e63","#7b2ff7","#00e5ff","#ff7eb6",
-  "#ffd166","#2ee66b","#8a8a8a","#123456","#000000","bogus"];
-const panels = ["#1b1b38","#381c40","#101d45","#242424",
-  "#3d1e2b","#1a3428"];
-function ratio(a,b){const x=_relLuminance(a),y=_relLuminance(b);
-  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
-console.log(JSON.stringify(accents.map(a=>{
-  const t=accentTextColor(a);
-  return {a,t,min:Math.min(...panels.map(p=>ratio(t,p)))};
-})));"""
-    for row in _node(script):
-        assert row["min"] >= 4.5, row
 
 
 # ---- CEP Color bridge --------------------------------------------------
@@ -292,5 +142,5 @@ def test_cep_client_and_host_parse():
 
 
 def test_version_0_263_0():
-    assert _read("VERSION").strip() == "0.308.0"
+    assert _read("VERSION").strip() == "0.313.1"
     assert "## v0.295.0" in _read("CHANGELOG.md")

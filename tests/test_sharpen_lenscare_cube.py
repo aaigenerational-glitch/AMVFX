@@ -43,15 +43,6 @@ def test_crisp_lines_builtin_and_lut_strips_sharpen():
     assert np.allclose(lut, plain)  # spatial fields never enter a LUT
 
 
-def test_desktop_and_cep_surfaces_carry_sharpen():
-    app = open("desktop/renderer/app.js", encoding="utf-8").read()
-    assert '"sharpen"' in app      # desktop custom-look slider
-    cep = open("AE/cep-extension/client/index.html",
-               encoding="utf-8").read()
-    assert "Crisp Lines" in cep    # CEP finishing-look picker
-    assert "Lenscare" in cep
-
-
 def _fx(display, match):
     return {"displayName": display, "matchName": match,
             "category": "Frischluft", "version": "1"}

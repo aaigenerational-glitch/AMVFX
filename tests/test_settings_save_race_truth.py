@@ -44,13 +44,3 @@ def test_concurrent_patches_do_not_lose_each_other(tmp_path, monkeypatch):
     assert out["device"] == "cpu"
 
 
-def test_desktop_saves_are_serialised_and_stale_replies_dropped():
-    assert "let settingsSaveSeq = 0;" in JS
-    assert "let settingsSaveChain = Promise.resolve();" in JS
-    fn = JS[JS.index("function saveSettings"):]
-    fn = fn[:fn.index("\n}\n")]
-    # queued in the order the user made them, chain survives errors
-    assert "settingsSaveChain.then" in fn
-    assert "settingsSaveChain = run.catch(() => {});" in fn
-    # only the newest save paints its settings over the controls
-    assert "if (seq === settingsSaveSeq)" in fn

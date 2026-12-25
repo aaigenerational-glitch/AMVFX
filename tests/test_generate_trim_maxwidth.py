@@ -71,18 +71,3 @@ def test_preflight_probe_honours_trim_and_max_width(tmp_path):
     assert any("still" in w for w in r["warnings"]), r["warnings"]
 
 
-def test_desktop_ui_wires_trim_and_max_width():
-    for el in ("gen-start", "gen-end", "gen-max-width"):
-        assert f'id="{el}"' in HTML
-    # Sent to the engine on Generate and on the pick-probe.
-    assert JS.count("start_frame:") >= 2
-    assert JS.count("end_frame:") >= 2
-    assert JS.count("max_width:") >= 2
-    # Empty fields refuse instead of Number("") === 0 silently
-    # meaning "whole clip / source width".
-    assert "Trim start" in JS and "Max width" in JS
-    # Trim is per-clip: picking a different input resets it, so a
-    # trim dialled for one clip never silently cuts the next.
-    assert "trim reset" in JS.lower()
-    # Max width is a standing preference, restored from settings.
-    assert "s.max_width" in JS

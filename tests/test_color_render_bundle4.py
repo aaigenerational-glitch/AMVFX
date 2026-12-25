@@ -154,24 +154,3 @@ def test_timeline_validation_accepts_stack_layers(tmp_path):
     assert not timeline.validate_timeline(tl)["ok"]
 
 
-def test_export_ui_wired():
-    assert 'id="cc-export"' in HTML
-    assert 'id="cc-export-mode"' in HTML
-    assert 'id="cc-progress"' in HTML
-    assert 'runJob("color-render"' in JS
-    assert "ccSerializeStack()" in JS.split('runJob("color-render"')[1][:300]
-
-
-def test_visual_audit_css_fixes_pinned():
-    # Nav perforations must not swallow clicks.
-    assert "#nav::after{pointer-events:none}" in CSS
-    # Nested row inputs must not grow vertically.
-    assert ".row label input{flex:none}" in CSS
-    assert ".row>input{flex:1;min-width:0}" in CSS
-    # Dead-space cap/centre, studios full-bleed.
-    assert "max-width:1280px;margin-inline:auto" in CSS
-    assert "#section-relight,#section-color{max-width:none" in CSS
-    # 720p colour-studio floors + 1280-wide studio columns.
-    assert "@media (max-height:760px)" in CSS
-    assert "grid-template-columns:228px" in CSS
-    assert ".cc-studio button,.cc-studio input,.cc-studio select" in CSS

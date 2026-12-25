@@ -47,22 +47,6 @@ def test_cli_error_names_the_flag():
         validate_request("lite", ["basecolor"])
 
 
-def test_panels_default_gpu_and_cohere():
-    cep_html = open("AE/cep-extension/client/index.html").read()
-    cep_js = open("AE/cep-extension/client/main.js").read()
-    jsx = open("AE/AMVFX_Panel.jsx").read()
-    app_js = open("desktop/renderer/app.js").read()
-    index = open("desktop/renderer/index.html").read()
-    assert "<option selected>gpu</option>" in cep_html
-    assert "cohereProfile" in cep_js and "GPU_ONLY_PASSES" in cep_js
-    assert '"--speed-profile"' in cep_js
-    assert "profile.selection = 1" in jsx
-    assert "--speed-profile" in jsx
-    # Desktop profile change must not force alpha 1024 any more.
-    assert 'gen-alpha-quality").checked = $("gen-profile")' not in app_js
-    assert 'value="ultra"' in index
-
-
 def test_ultra_reuses_duplicate_frames():
     frame = np.full((16, 16, 3), 0.2, dtype=np.float32)
     frame[:, :8] = (0.1, 0.8, 0.1)  # green screen half

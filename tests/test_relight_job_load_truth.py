@@ -79,26 +79,3 @@ def test_legacy_job_without_manifest_still_loads(tmp_path):
     assert r["kind"] == "sequence" and len(r["frames"]) == 1
 
 
-def test_player_clears_stale_overlay_and_job():
-    # loadSequence must hide the previous job's relit overlay, and a
-    # clear() must exist for failed/empty loads.
-    assert "clear()" in JS
-    seq = JS.split("async loadSequence")[1].split("async showFrame")[0]
-    assert "overlay.hidden = true" in seq
-
-
-def test_relight_load_surfaces_failure_and_summary():
-    body = JS.split("async function loadRelightSequence")[1] \
-             .split("$(\"rel-job\").addEventListener")[0]
-    assert "relPlayer.clear()" in body
-    assert "rel-status" in body
-    assert "loadToken" in body or "relLoadToken" in body
-
-
-def test_live_relight_drops_stale_response():
-    body = JS.split("async function liveRelight")[1] \
-             .split("const relPlayer")[0]
-    assert "relPlayer.frame" in body
-    assert "queued" in body.lower()
-    # the response is only applied when job+frame still match
-    assert "stillCurrent" in body or "wantedJob" in body

@@ -73,12 +73,6 @@ def test_project_field_inf_dropped():
         result["project"]["workspace"]["fields"]
 
 
-def test_renderer_collects_and_restores_work_area_job():
-    app = _read("desktop", "renderer", "app.js")
-    assert "work_area_job: (bundle24.workArea &&" in app
-    assert "job: jobs.work_area_job || jobs.cc_job ||" in app
-
-
 # --- Resolve null frame_range ------------------------------------
 
 def _resolve_module():
@@ -219,15 +213,6 @@ def test_update_preserves_desktop_node_modules(tmp_path):
     assert _read_abs(os.path.join(
         app, "desktop/node_modules/electron/sentinel.txt")) \
         == "electron\n"
-
-
-def test_packaged_flag_wiring():
-    main = _read("desktop", "main.js")
-    assert 'AMVFX_PACKAGED: app.isPackaged ? "1" : "0"' in main
-    api = _read("amvfx", "desktop_api.py")
-    assert 'info.get("packaged")' in api
-    app = _read("desktop", "renderer", "app.js")
-    assert "info.apply_blocked" in app
 
 
 # --- snapshot revert ---------------------------------------------

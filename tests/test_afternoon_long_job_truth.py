@@ -46,13 +46,6 @@ def test_installer_applies_via_polled_job_not_sync_route():
     assert "Already up to date" in INSTALLER
 
 
-def test_desktop_ffmpeg_install_is_a_polled_job():
-    assert 'api("POST", "/api/ffmpeg/install"' not in JS
-    assert 'runJob("ffmpeg-install"' in JS
-    assert 'id="gen-ffmpeg-progress"' in INDEX
-    assert '"gen-ffmpeg-progress"' in JS
-
-
 def test_shell_timeout_is_route_aware():
     m = re.search(r"function apiTimeoutMs.*?\n\}\n", MAIN, re.S)
     assert m, "apiTimeoutMs not found"
@@ -143,7 +136,7 @@ def test_ffmpeg_sync_route_still_409_when_busy():
 
 def test_version_pins():
     version = open(os.path.join(ROOT, "VERSION")).read().strip()
-    assert version == "0.308.0"
+    assert version == "0.313.1"
     for rel in ("amvfx/__init__.py", "desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "Blender Export/amvfx_blender_export/"
@@ -152,7 +145,7 @@ def test_version_pins():
         assert version in open(os.path.join(ROOT, rel)).read(), rel
     blender = open(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/__init__.py")).read()
-    assert '"version": (0, 308, 0)' in blender
+    assert '"version": (0, 313, 1)' in blender
 
 
 if __name__ == "__main__":

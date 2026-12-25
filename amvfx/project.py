@@ -215,6 +215,8 @@ def validate_project(project):
                          "object")
     from . import effects
     stack = effects.validate_stack(color_in.get("stack") or [])
+    colour_mgmt = effects.validate_colour_mgmt(
+        color_in.get("colour_mgmt"))
 
     timeline = workspace.get("timeline")
     if timeline is not None:
@@ -246,6 +248,7 @@ def validate_project(project):
             },
             "color": {
                 "stack": stack,
+                "colour_mgmt": colour_mgmt,
                 "selected_preset": str(
                     color_in.get("selected_preset") or "")[:160],
             },

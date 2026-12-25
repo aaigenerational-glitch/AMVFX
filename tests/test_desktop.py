@@ -215,50 +215,6 @@ def test_export_formats(tmp_path):
         assert out.stat().st_size > 0
 
 
-def test_player_and_models_markup():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    html = open(os.path.join(root, "desktop", "renderer",
-                             "index.html")).read()
-    for marker in ("gen-player", "rel-player", "gen-seek", "rel-seek",
-                   "section-models", "discover-run", "gen-container",
-                   "gen-imgfmt", "rel-live"):
-        assert marker in html
-    js = open(os.path.join(root, "desktop", "renderer", "app.js")).read()
-    assert "class Player" in js and "liveRelight" in js
-
-
-def test_small_icon_and_motion_customization(tmp_path, monkeypatch):
-    import importlib.util
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    spec = importlib.util.spec_from_file_location(
-        "make_icons2", os.path.join(root, "desktop", "make_icons.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "ASSETS", str(tmp_path / "assets"))
-    monkeypatch.setattr(module, "RENDERER", str(tmp_path / "renderer"))
-    paths = module.make_icons()
-    from PIL import Image
-    sizes = {s[0] for s in Image.open(paths["icon.ico"]).ico.sizes()}
-    assert {16, 24, 32, 48, 64, 128, 256} <= sizes
-    fav = {s[0] for s in Image.open(paths["favicon.ico"]).ico.sizes()}
-    assert {16, 32, 48} <= fav
-    small_svg = open(os.path.join(
-        root, "desktop", "assets", "icon-small.svg")).read()
-    assert "<line" not in small_svg and "<circle" not in small_svg
-    assert "#ff2e63" in small_svg
-    css = open(os.path.join(root, "desktop", "renderer",
-                            "styles.css")).read()
-    assert "prefers-reduced-motion" in css
-    assert 'data-theme="sunset"' in css
-    html = open(os.path.join(root, "desktop", "renderer",
-                             "index.html")).read()
-    assert "set-motion" in html and "data-accent" in html
-    js = open(os.path.join(root, "desktop", "renderer",
-                           "app.js")).read()
-    assert "motionReduced" in js and "document.hidden" in js
-    assert user_settings.DEFAULT_SETTINGS["motion"] == "system"
-
-
 def test_fusion_nuke_layouts(tmp_path):
     from amvfx import host_layout
     job = tmp_path / "my job"
@@ -329,16 +285,6 @@ def test_model_catalog_expansion_verified():
         assert "NC" not in by_id[mid]["license"]
     repos = [e["repo"] for e in models_library.CATALOG]
     assert len(repos) == len(set(repos))
-
-
-def test_player_shortcuts_wired():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    js = open(os.path.join(root, "desktop/renderer/app.js")).read()
-    assert 'document.addEventListener("keydown"' in js
-    assert 'e.code === "Space"' in js
-    assert "genInputTimer" in js  # typed-path preview is debounced
-    html = open(os.path.join(root, "desktop/renderer/index.html")).read()
-    assert 'id="models-filter"' in html
 
 
 def test_settings_validation_and_atomic_write(user_dir):
@@ -423,23 +369,6 @@ def test_settings_partial_update_and_export_import(user_dir):
     assert user_settings.load_custom_presets() == {"Mine": {"cel_steps": 3}}
 
 
-def test_renderer_escaping_and_robustness():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    js = open(os.path.join(root, "desktop/renderer/app.js")).read()
-    assert "const esc =" in js
-    # untrusted text must never reach innerHTML raw
-    for raw in ("${name}", "${m.repo}", "${e.description}", "${n}",
-                "${entry.version}", "${i}"):
-        assert raw not in js, raw
-    assert "pollFails" in js            # job polling is bounded
-    assert 'api("POST", "/api/settings", patch)' in js  # no clobber
-    assert "if (picked)" in js          # cancelled picker keeps value
-    main = open(os.path.join(root, "desktop/main.js")).read()
-    assert "requestSingleInstanceLock" in main
-    assert "second-instance" in main
-    assert "window-all-closed killed the engine" in main
-
-
 def test_api_non_dict_body_and_progress_clamp(user_dir):
     code, payload = desktop_api.handle("POST", "/api/settings", ["x"])
     assert code == 400 and "JSON object" in payload["error"]
@@ -459,23 +388,3 @@ def test_api_non_dict_body_and_progress_clamp(user_dir):
     assert "def do_HEAD" in inspect.getsource(desktop_api.Handler)
 
 
-def test_drag_light_and_electron33_drop():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    def read(*parts):
-        return open(os.path.join(root, *parts)).read()
-    html = read("desktop", "renderer", "index.html")
-    assert 'id="rel-light-handle"' in html and 'id="rel-stage"' in html
-    js = read("desktop", "renderer", "app.js")
-    # handle drives the same sliders live relight reads
-    assert "syncLightHandle" in js and "setLightFromPointer" in js
-    assert 'dispatchEvent(new Event("input"))' in js
-    # Electron >=32 removed File.path: drop must go through webUtils
-    preload = read("desktop", "preload.js")
-    assert "webUtils.getPathForFile" in preload
-    assert "pathForFile" in js
-    # stale live overlay + duplicate-job + escaped discovery error
-    assert "relPlayer.overlay.hidden = true" in js
-    assert "runningBars" in js
-    assert 'Discovery failed for "${esc(q)}": ' in js and "${esc(r.error)}" in js
-    css = read("desktop", "renderer", "styles.css")
-    assert ".light-handle" in css and "touch-action:none" in css

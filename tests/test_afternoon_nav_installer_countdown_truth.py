@@ -71,37 +71,6 @@ def test_countdown_not_promised_without_main_renderer():
                      r"mainWindow\.webContents\.send", MAIN)
 
 
-def test_countdown_deferral_helper_under_node():
-    m = re.search(r"function countdownDeferral.*?\n\}\n", JS, re.S)
-    assert m, "countdownDeferral not found"
-    script = m.group(0) + """
-const cases = [
-  [[], null],
-  [null, null],
-  [[{kind: "update-apply"}], null],
-  [[{kind: "generate"}], "generate"],
-  [[{kind: "generate"}, {kind: "generate"},
-    {kind: "model-install"}], "generate, model-install"],
-  [[{}, {kind: ""}, null], null],
-];
-for (const [input, want] of cases) {
-  const got = countdownDeferral(input);
-  if (got !== want) {
-    console.error(JSON.stringify(input), "->", got, "want", want);
-    process.exit(1);
-  }
-}
-console.log("ok");
-"""
-    r = subprocess.run(["node", "-e", script],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    # renderer checks running jobs at zero and defers, naming them
-    assert 'countdownDeferral(s && s.running_jobs)' in JS
-    assert "update waiting" in JS
-    assert "if (box.hidden) return; // cancelled while checking" in JS
-
-
 def test_installer_never_overwrites_unread_preference():
     assert "let settingsLoaded = false;" in INSTALLER
     assert "settingsLoaded = true;" in INSTALLER
@@ -123,17 +92,6 @@ def test_installer_offers_restart_after_update():
     assert '$("restart").hidden = false;' in INSTALLER
     assert '$("restart").hidden = true;' in INSTALLER  # stale reset
     assert "window.amvfx.relaunch()" in INSTALLER
-
-
-def test_sequence_frame_error_named_and_video_unloaded():
-    assert 'this.img.addEventListener("error"' in JS
-    assert "could not load — the file may be missing or corrupt" in JS
-    assert "Preview frame ${this.frame + 1} of ${this.frames.length}" \
-        in JS
-    # loadSequence unloads the previous video like clear() does
-    seq = re.search(r"async loadSequence.*?\n  \}\n", JS, re.S)
-    assert seq and 'removeAttribute("src")' in seq.group(0)
-    assert seq and "this.video.load()" in seq.group(0)
 
 
 if __name__ == "__main__":

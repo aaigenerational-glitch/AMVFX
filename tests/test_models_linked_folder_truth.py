@@ -113,11 +113,3 @@ def test_install_clears_blocking_entry_then_downloads(
     assert ml.model_state("x/y")["state"] == "installed"
 
 
-def test_desktop_remove_names_link_and_reports_result():
-    js = open(os.path.join(os.path.dirname(__file__), "..", "desktop",
-                           "renderer", "app.js"),
-              encoding="utf-8").read()
-    assert "data-linked" in js
-    assert "linked_target" in js
-    # Remove completion reports freed bytes/detail like Clean up does.
-    assert "Removed ${" in js or "Removed " in js

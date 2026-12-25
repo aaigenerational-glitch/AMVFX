@@ -112,11 +112,3 @@ def test_model_install_cancel_checkpoints_no_network():
                                             cancel_event=event)
 
 
-def test_desktop_cancel_button_truth():
-    src = open(APP_JS).read()
-    assert "cancelBtn.hidden = !started.cancellable" in src
-    assert "Cancel not accepted" in src
-    assert "job.cancel_requested" in src
-    # Cancelled message comes from the engine's per-kind stage, not
-    # a hardcoded generate sentence for every kind.
-    assert "no manifest written, partial files incomplete" not in src

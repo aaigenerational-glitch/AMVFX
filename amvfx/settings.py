@@ -196,9 +196,13 @@ _ENUMS = {
     "relight_video_container": {"mp4", "mov", "mkv", "webm"},
     "relight_video_codec": {"h264", "h265", "prores", "vp9"},
     "output_mode": {"sequence", "video", "exr"},
-    "last_section": {"home", "generate", "relight", "stage",
+    "last_section": {"home", "workspace", "timeline",
+                     "generate", "relight", "stage",
                      "color", "presets", "models", "extensions",
-                     "updates", "latest", "archive", "settings"},
+                     "updates", "latest", "archive", "settings",
+                     # UI redo (v0.313.0) sections; old values kept
+                     # so a pre-redo settings file still validates.
+                     "export", "library", "system"},
     "image_format": {"png", "jpeg", "tiff"},
     "video_container": {"mp4", "mov", "mkv", "webm"},
     "video_codec": {"h264", "h265", "prores", "vp9"},
@@ -281,12 +285,24 @@ def _validate_cc_draft(value, warn):
             or not math.isfinite(frame):
         warn(f"cc_draft frame={frame!r} is not a number -- using 0")
         frame = 0
+    mgmt = value.get("colour_mgmt")
+    if mgmt is not None and not (
+            isinstance(mgmt, dict)
+            and set(mgmt) <= {"input", "output"}
+            and all(v in ("srgb", "linear", "rec709")
+                    for v in mgmt.values())):
+        warn("cc_draft colour_mgmt is invalid -- using sRGB")
+        mgmt = None
     return {
         "name": str(value.get("name") or "Autosave draft")[:120],
         "job_dir": str(value.get("job_dir") or "")[:4096],
         "frame": max(0, min(1000000, int(frame))),
         "saved_at": str(value.get("saved_at") or "")[:64],
         "stack": clean_stack,
+        "colour_mgmt": {"input": (mgmt or {}).get("input",
+                                                  "srgb"),
+                        "output": (mgmt or {}).get("output",
+                                                   "srgb")},
     }
 
 
@@ -294,9 +310,13 @@ def _validate_cc_draft(value, warn):
 # renderer mirrors these clamps; a hand-edited width outside the
 # range is clamped with a warning, never applied raw (a 4000px
 # Looks column would squeeze the preview off screen).
+# UI redo (v0.313.0, design R3/R5): rails never squeeze below
+# 260px -- the old 180px floor is how pass cards ended up as
+# vertical letters. Left rail 260-300, right inspector 300-340.
 STUDIO_LAYOUT_WIDTHS = {
-    "cc_left": (180, 460), "cc_right": (260, 560),
-    "rel_left": (180, 460), "rel_right": (260, 560),
+    "cc_left": (260, 300), "cc_right": (300, 340),
+    "rel_left": (260, 300), "rel_right": (300, 340),
+    "rail_left": (260, 300), "rail_right": (300, 340),
 }
 STUDIO_GUIDES_MODES = ("off", "safe", "thirds", "centre", "all")
 

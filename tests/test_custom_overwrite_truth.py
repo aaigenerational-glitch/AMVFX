@@ -83,23 +83,3 @@ def test_api_delete_still_reports_no_replacement(user_dir):
     assert payload["replaced"] is None
 
 
-def test_desktop_confirms_replacement_before_overwrite():
-    assert "function existingCustomName" in JS
-    assert "function confirmReplaceCustom" in JS
-    # Relight render (not just Save preset), preset import,
-    # look save and look import all confirm first.
-    assert JS.count("confirmReplaceCustom(") >= 5
-    assert "existingCustomName(state.custom_presets" in JS
-    assert "existingCustomName(customLookNames" in JS
-    assert "customLookNames = r.looks.filter" in JS
-
-
-def test_desktop_status_names_replacement():
-    assert "replaced_custom_preset" in JS
-    assert "saved_custom_preset" in JS
-    assert "Replaced custom preset" in JS
-    assert "Replaced custom look" in JS
-    # Import status uses the stored name the engine reports,
-    # not the raw (possibly uncleaned) file name.
-    assert "r.saved || data.name" in JS
-    assert "r.saved || importName" in JS

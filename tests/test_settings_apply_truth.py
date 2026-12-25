@@ -73,23 +73,3 @@ def test_relight_output_module_persists_and_migrates():
     assert out["relight_video_crf"] == 51  # clamped
 
 
-def test_apply_settings_never_clobbers_typed_relight_job():
-    assert "appliedLastJobDir" in JS
-    assert 'if (s.last_job_dir) $("rel-job").value = s.last_job_dir;' \
-        not in JS
-
-
-def test_renderer_restores_and_saves_new_choices():
-    for marker in ('restoreSelect("gen-device"', '"gen-alpha-quality"',
-                   'restoreSelect("gen-collision"', '"gen-resume"',
-                   "alpha_quality:", "collision_policy:", "resume:",
-                   'restoreSelect("rel-output-mode"',
-                   "relight_output_mode:", "relight_video_crf:"):
-        assert marker in JS, marker
-
-
-def test_relight_empty_crf_refused_not_lossless():
-    assert "rel-crf" in JS
-    # renderRelight validates before runJob like Generate does
-    body = JS.split("async function renderRelight")[1]
-    assert 'isWholeCrf(crfRaw)' in body.split("runJob")[0]

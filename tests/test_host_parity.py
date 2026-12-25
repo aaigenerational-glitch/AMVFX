@@ -791,16 +791,6 @@ def test_desktop_layouts_and_transfer_file(tmp_path):
         payload["error"]
 
 
-def test_desktop_buttons_wip():
-    app = read("desktop", "renderer", "app.js")
-    for token in ("rel-send-blender", "rel-send-resolve",
-                  "Send to Blender (WIP)",
-                  "Send to Resolve (WIP)",
-                  "/api/transfer/file",
-                  "sendTimelineToFileHost"):
-        assert token in app, token
-
-
 # ------------------------------------------------------------------
 # syntax + version
 @pytest.mark.skipif(not shutil.which("node"),
@@ -821,15 +811,15 @@ def test_python_compile_host_scripts():
 
 
 def test_version_0_255_0_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
+    assert read("VERSION").strip() == "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in read(*rel.split("/")), rel
-    assert "(0, 308, 0)" in read(
+        assert "0.313.1" in read(*rel.split("/")), rel
+    assert "(0, 313, 1)" in read(
         "Blender Export", "amvfx_blender_export", "__init__.py")
     assert "## v0.295.0" in read("CHANGELOG.md")

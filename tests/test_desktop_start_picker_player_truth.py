@@ -39,34 +39,5 @@ def test_engine_start_failure_shows_error_with_fix():
     assert "errTail" in MAIN
 
 
-def test_picker_filter_covers_every_accepted_type():
-    m = re.search(r'\{ name: "Clips & images",\s*'
-                  r'extensions: \[([^\]]+)\]', MAIN)
-    assert m, "picker filter not found"
-    exts = set(re.findall(r'"([a-z0-9]+)"', m.group(1)))
-    # renderer preview regexes are the accepted-type source of truth
-    video = set(re.search(r"/\\\.\(([^)]+)\)\$/i\.test\(path\)",
-                          JS).group(1).split("|"))
-    still = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"}
-    assert video <= exts, video - exts
-    assert still <= exts, still - exts
-    # unsupported-type message names the same accepted types
-    assert "MP4/MOV/MKV/WebM/M4V/AVI" in JS
-    assert "PNG/JPEG/GIF/WebP/BMP/TIFF" in JS
-
-
-def test_drag_light_dispatches_elevation_too():
-    # pointer drag + keyboard both set az and el programmatically;
-    # each must dispatch both inputs so readouts/listeners sync
-    assert JS.count('$("rel-el").dispatchEvent(new Event("input"))') == 2
-    assert JS.count('$("rel-az").dispatchEvent(new Event("input"))') == 2
-
-
-def test_seek_slider_announces_time_and_frame():
-    # clear + sequence + video paths all set aria-valuetext
-    assert JS.count('this.seek.setAttribute("aria-valuetext"') == 3
-    assert "frame " in JS and "of ${this.frames.length}" in JS
-
-
 def test_installer_status_is_live_region():
     assert 'id="status" role="status" aria-live="polite"' in INSTALLER

@@ -37,19 +37,6 @@ CEP_HTML = _read("AE", "cep-extension", "client", "index.html")
 DOCS_HTML = _read("docs", "index.html")
 
 
-def test_desktop_hero_failure_named_and_not_reshown():
-    assert "heroFailedFor" in APP_JS
-    assert "could not be loaded or decoded" in APP_JS
-    # A retry stays hidden until a load actually succeeds.
-    assert "vid.hidden = retrying" in APP_JS
-    assert "img.hidden = retrying" in APP_JS
-    assert "vid.oncanplay" in APP_JS
-    # The note survives an unrelated apply while still failing,
-    # and a freeze failure explains itself too.
-    assert "else if (note && retrying) heroFailNote(path)" in APP_JS
-    assert "could not be frozen to a still" in APP_JS
-
-
 @pytest.mark.skipif(not shutil.which("node"), reason="node not available")
 def test_cep_sanitize_and_bg_kind():
     start = CEP_JS.index("function sanitizeCustomize")
@@ -80,7 +67,7 @@ console.log(JSON.stringify({
     assert out["bad"] == {} and out["badAccent"] == {}
     assert out["notObject"] == {} and out["nul"] == {}
     assert out["bgVideo"] == "video" and out["bgImg"] == "image"
-    # v0.308.0: .avi accepted (AE Lossless on Windows
+    # v0.313.0: .avi accepted (AE Lossless on Windows
     # writes AVI; preview must not reject the extension).
     assert out["bgBad"] == "" and out["bgAvi"] == "video"
     assert out["bgEmpty"] == ""

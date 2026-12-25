@@ -15,30 +15,3 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS = open(os.path.join(ROOT, "desktop/renderer/app.js")).read()
 
 
-def test_probe_validates_range_crf_fps_before_calling_api():
-    probe = JS.split("async function probeGenerateInput", 1)[1]
-    probe = probe.split("\n}\n", 1)[0]
-    # same validators Generate's Run handler uses, before the API call
-    assert "readGenerateRange()" in probe
-    assert "isWholeCrf(" in probe
-    assert probe.index("readGenerateRange()") < probe.index('"/api/preflight"')
-    # validated values go to the API, never bare Number(field)
-    assert "start_frame: range.start" in probe
-    assert "end_frame: range.end" in probe
-    assert "max_width: range.maxWidth" in probe
-    assert 'Number($("gen-start").value)' not in probe
-    assert 'Number($("gen-max-width").value)' not in probe
-
-
-def test_control_changes_reprobe_current_input():
-    assert "scheduleGenerateReprobe" in JS
-    for control in ("gen-profile", "gen-device", "gen-output-mode",
-                    "gen-exr-companion", "gen-imgfmt", "gen-container",
-                    "gen-codec", "gen-crf", "gen-fps", "gen-max-width",
-                    "gen-collision", "gen-start", "gen-end"):
-        assert f'"{control}"' in JS.split("scheduleGenerateReprobe", 1)[1]
-    # only for a previewed input, never over a running generate
-    reprobe = JS.split("function scheduleGenerateReprobe", 1)[1]
-    reprobe = reprobe.split("\n}\n", 1)[0]
-    assert "genPreviewPath" in reprobe
-    assert '$("gen-run").disabled' in reprobe

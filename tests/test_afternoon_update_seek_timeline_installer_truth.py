@@ -30,49 +30,13 @@ PRELOAD = read("desktop", "preload.js")
 INSTALLER = read("desktop", "renderer", "installer.html")
 
 
-def test_auto_update_toggle_is_live():
-    assert 'ipcMain.handle("reschedule-auto-update"' in MAIN
-    assert "scheduleAutoUpdate();" in MAIN.split(
-        '"reschedule-auto-update"')[1][:300]
-    assert "rescheduleAutoUpdate" in PRELOAD
-    assert "window.amvfx.rescheduleAutoUpdate()" in APP
-    # disabling cancels an armed countdown
-    assert "the pending countdown was cancelled" in APP
-    # deferral waiting note survives the following ticks
-    assert "waitingFor = defer;" in APP
-    assert "update waiting — a ${waitingFor}" in APP
-
-
-def test_external_seeks_reanchor_playback():
-    assert "seekFrame(i) {" in APP
-    body = APP.split("seekFrame(i) {")[1][:300]
-    assert "this.showFrame(i)" in body
-    assert "if (this.playing && this.mode === \"sequence\")" \
-        " this.playSeq();" in body
-    assert "this.seekFrame(Math.round(frac *" in APP  # waveform
-    assert "relPlayer.seekFrame(target);" in APP  # timeline ruler
-    assert "relPlayer.seekFrame(frame);" in APP  # CC frame sync
-
-
-def test_timeline_render_progress_truth():
-    seg = APP.split("async function renderTimelineJob()")[1]
-    seg = seg.split("// Send to After Effects")[0]
-    assert 'bar.classList.remove("done", "error");' in seg
-    assert "staleCancel.onclick = null;" in seg
-    assert "pollFails >= 20" in seg
-    assert "poll.error && !poll.status" in seg
-    assert "Math.min(100, Math.max(0, Math.round(n)))" in seg
-    assert 'bar.classList.add("done");' in seg
-    assert "bar.hidden = true;" in seg
-
-
 def test_installer_shows_real_stage():
     assert "progress(shown, job.stage || undefined);" in INSTALLER
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in read(
+    assert read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in read(
         "desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")

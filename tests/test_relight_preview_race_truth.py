@@ -83,8 +83,3 @@ def test_out_of_range_frame_clamp_is_named(tmp_path):
     assert ok["warnings"] == []
 
 
-def test_desktop_surfaces_preview_warnings():
-    live = JS.split("async function liveRelight()", 1)[1]
-    live = live.split("\nconst relPlayer", 1)[0]
-    assert "r.warnings" in live
-    assert "rel-status" in live

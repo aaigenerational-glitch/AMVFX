@@ -129,12 +129,3 @@ def test_gpu_deps_pip_failure_still_reports_stderr(monkeypatch):
         ml.ensure_gpu_deps()
 
 
-def test_desktop_prune_reports_result_after_refresh():
-    app = open(os.path.join(
-        os.path.dirname(__file__), "..", "desktop", "renderer",
-        "app.js")).read()
-    # runModelJob must hand the job result to onDone, after the
-    # status refresh that would otherwise overwrite the note.
-    assert "onDone(result)" in app
-    assert "failed_files" in app
-    assert "removed_files" in app

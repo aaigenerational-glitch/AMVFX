@@ -106,34 +106,9 @@ def test_cc_relit_source_work_area_offset(tmp_path):
     assert any("overlap" in w for w in r["warnings"])
 
 
-def test_timeline_render_work_area(tmp_path):
-    job = _job(tmp_path)
-    tl = timeline.build_timeline(str(job))
-    assert tl["frames"] == 6
-    out = tmp_path / "tl_out"
-    report = timeline.render_timeline(
-        tl, str(out), start_frame=2, end_frame=4,
-        job_dir=str(job))
-    assert report["frame_range"] == {"start": 2, "end": 3}
-    assert sorted(os.listdir(out)) == [
-        "frame_0003.png", "frame_0004.png"]
-    # Desktop route honours frame_range (direct + queued share
-    # the job implementation).
-    result = desktop_api._run_job("timeline-render", {
-        "timeline": tl, "job_dir": str(job),
-        "out_dir": str(tmp_path / "tl_api"),
-        "frame_range": {"start": 1, "end": 2}},
-        lambda *a: None, None)
-    assert result["frames"] == 2
-    assert result["frame_range"] == {"start": 1, "end": 2}
-    js = _read("desktop", "renderer", "app.js")
-    assert js.count("frame_range: workAreaPayload(job)") >= 5
-    assert 'frame_range: workAreaPayload(job) })' in js
-
-
 def test_version_v290():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

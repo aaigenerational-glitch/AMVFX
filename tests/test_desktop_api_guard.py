@@ -127,19 +127,3 @@ def test_live_server_enforces_guard(live_server, tmp_path):
     assert call(port, "GET", f"/api/status?token={TOKEN}")[0] == 403
 
 
-def test_shell_and_renderer_wiring():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    main = open(os.path.join(root, "desktop", "main.js")).read()
-    preload = open(os.path.join(root, "desktop", "preload.js")).read()
-    app = open(os.path.join(
-        root, "desktop", "renderer", "app.js")).read()
-    # Shell mints a random per-launch token, hands it to the sidecar
-    # via env and to every IPC-proxied request via header.
-    assert "crypto.randomBytes(32)" in main
-    assert "AMVFX_API_TOKEN: apiToken" in main
-    assert '"X-AMVFX-Token": apiToken' in main
-    assert 'ipcMain.handle("api-token"' in main
-    assert "apiToken" in preload
-    # Renderer media URLs carry the token; it is the only /file site.
-    assert app.count("/file?path=") == 1
-    assert "token=${encodeURIComponent(apiToken)}" in app

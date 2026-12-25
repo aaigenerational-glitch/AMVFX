@@ -116,15 +116,3 @@ def test_update_apply_blocks_sync_writes(job_dir):
     assert code == 400 and "update" in payload["error"]
 
 
-def test_stage_save_composite_wiring():
-    root = os.path.join(os.path.dirname(__file__), "..")
-    html = open(os.path.join(
-        root, "desktop/renderer/index.html")).read()
-    app = open(os.path.join(root, "desktop/renderer/app.js")).read()
-    main = open(os.path.join(root, "desktop/main.js")).read()
-    preload = open(os.path.join(root, "desktop/preload.js")).read()
-    assert 'id="stage-save"' in html
-    assert "Save composite" in html
-    assert "stage-save" in app and "saveFile" in app
-    assert "showSaveDialog" in main and "save-file" in main
-    assert "saveFile" in preload

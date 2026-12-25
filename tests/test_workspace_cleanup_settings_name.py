@@ -350,22 +350,3 @@ def test_pipeline_run_settings_in_output_name(tmp_path):
     assert plain["settings_suffix"] == ""
 
 
-def test_surfaces_carry_both_features():
-    root = os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))
-    with open(os.path.join(root, "desktop/renderer/app.js")) as f:
-        app_js = f.read()
-    with open(os.path.join(root,
-                           "desktop/renderer/index.html")) as f:
-        index = f.read()
-    with open(os.path.join(root, "amvfx/cli.py")) as f:
-        cli_src = f.read()
-    assert 'id="gen-settings-in-output-name"' in index
-    assert 'id="workspace-cleanup"' in index
-    assert "settings_in_output_name:" in app_js
-    assert '"/api/workspace-cleanup"' in app_js
-    assert "confirm: false" in app_js  # dry run first
-    assert "confirm: true" in app_js
-    assert "--settings-in-output-name" in cli_src
-    assert "workspace-cleanup" in cli_src
-    assert "--confirm" in cli_src

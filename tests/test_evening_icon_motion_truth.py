@@ -172,14 +172,3 @@ def test_cep_light_drag_survives_its_first_move():
     assert 'h.addEventListener("pointercancel", up);' in js
 
 
-def test_animations_off_stops_all_motion():
-    cep_css = _read("AE", "cep-extension", "client", "styles.css")
-    assert "body.no-anim *{animation:none!important;" \
-           "transition:none!important}" in cep_css
-    assert "body.no-anim .libCard:hover{transform:none}" in cep_css
-    # The old partial rule is gone.
-    assert "body.no-anim .tab,body.no-anim #tabs button" \
-        not in cep_css
-    desktop_css = _read("desktop", "renderer", "styles.css")
-    assert "body.no-anim .card:hover" in desktop_css
-    assert "body.no-anim #nav-items button:hover" in desktop_css

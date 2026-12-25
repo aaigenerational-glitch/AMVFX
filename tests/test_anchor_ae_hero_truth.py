@@ -114,35 +114,3 @@ def test_scriptui_no_stale_relight_or_previews():
     assert "previous relit output not" in PANEL
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="node not available")
-def test_hero_helpers():
-    start = APP_JS.index("function heroMediaKind")
-    end = APP_JS.index("function hexToRgbTriplet")
-    script = APP_JS[start:end] + """
-console.log(JSON.stringify({
-  bmp: heroMediaKind("/x/hero.bmp"), avif: heroMediaKind("/x/h.avif"),
-  avi: heroMediaKind("/x/h.avi"), tif: heroMediaKind("/x/h.tif"),
-  gifAnim: heroAnimatedImage("/x/h.GIF"),
-  webpAnim: heroAnimatedImage("/x/h.webp"),
-  pngAnim: heroAnimatedImage("/x/h.png"),
-}));"""
-    res = subprocess.run(["node", "-e", script], capture_output=True,
-                         text=True, timeout=30)
-    assert res.returncode == 0, res.stderr
-    import json
-    out = json.loads(res.stdout)
-    assert out == {"bmp": "image", "avif": "image", "avi": "",
-                   "tif": "", "gifAnim": True, "webpAnim": True,
-                   "pngAnim": False}
-
-
-def test_file_route_serves_bmp_avif_with_cors_for_freeze():
-    assert '".bmp", ".avif"' in API
-    assert '"Access-Control-Allow-Origin", "null"' in API
-    # Freeze machinery + unsupported-hero note + full-motion class.
-    assert "frozenFor" in APP_JS and "toDataURL" in APP_JS
-    assert "Hero media not shown" in APP_JS
-    assert 'classList.toggle("motion-full"' in APP_JS
-    assert "body:not(.motion-full)" in CSS
-    # CEP animated background hides under motion-off too.
-    assert "bgAnimated" in CEP_JS

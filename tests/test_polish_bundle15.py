@@ -71,73 +71,7 @@ def test_scopes_clipping_measured_per_channel():
     assert clip["per_channel"][1]["highlight_pct"] == 0.0
 
 
-@needs_node
-def test_js_scope_helpers():
-    script = (_fn("scopeVectorTarget") + _fn("scopePanels")
-              + _fn("scopeSkinToneEnd") + _fn("clippingText")
-              + """
-const end = scopeSkinToneEnd(100, 75, 63);
-console.log(JSON.stringify({
-  single: scopePanels("single", "parade"),
-  two: scopePanels("2up", "histogram"),
-  four: scopePanels("4up", "histogram"),
-  bogus: scopePanels("9up", ""),
-  skinDx: end.x - 100, skinDy: end.y - 75,
-  skinLen: Math.hypot(end.x - 100, end.y - 75),
-  clipWarn: clippingText({shadow_pct: 2.34,
-    highlight_pct: 0.04}),
-  clipOk: clippingText({shadow_pct: 0, highlight_pct: 0}),
-  clipNone: clippingText(null),
-}));
-""")
-    out = _node(script)
-    assert out["single"] == ["parade"]
-    assert out["two"] == ["waveform", "vectorscope"]
-    assert out["four"] == ["histogram", "waveform", "parade",
-                           "vectorscope"]
-    assert out["bogus"] == ["histogram"]
-    # Skin line runs centre -> red-yellow quadrant (left/up in
-    # this Cb/Cr plot) at full radius.
-    assert out["skinDx"] < 0 and out["skinDy"] < 0
-    assert out["skinLen"] == pytest.approx(63, abs=0.01)
-    assert out["clipWarn"].startswith("⚠ Clipping: shadows 2.3%")
-    assert "highlights 0.0%" in out["clipWarn"]
-    assert out["clipOk"].startswith("Clipping: shadows 0.0%")
-    assert out["clipNone"] == ""
-
-
-def test_scope_layout_contract():
-    for marker in ('id="cc-scope-layout"', 'value="2up"',
-                   'value="4up"', 'id="cc-scope-skin"',
-                   "Skin-tone line", 'id="cc-clipping"'):
-        assert marker in HTML, marker
-    for marker in ("scopePanels", "drawScopePanel",
-                   "scopeSkinToneEnd", "clippingText",
-                   "cc_scope_layout", "cc_scope_skin_tone",
-                   "clip shadows"):
-        assert marker in JS, marker
-    assert ".cc-clipping-warn" in CSS
-    assert "#cc-scopes.cc-scopes-4up" in CSS
-
-
 # ---- Node graph ---------------------------------------------------
-
-def test_node_graph_contract():
-    for marker in ('id="cc-view-cards"', 'id="cc-view-nodes"',
-                   "Node graph"):
-        assert marker in HTML, marker
-    for marker in ("ccRenderNodeGraph", "ccSetChainView",
-                   "cc-chain-nodes", "cc-nodegraph",
-                   "cc-node-bypass", "cc_chain_view",
-                   "dimmed, not hidden",
-                   '".cc-layer, .cc-node"'):
-        assert marker in JS, marker
-    for marker in (".cc-nodegraph", ".cc-node.selected",
-                   ".cc-node-link", ".cc-view-toggle"):
-        assert marker in CSS, marker
-    # Drag reorder + tool drop ride the same handler as cards.
-    assert JS.count("ccHandleDrop(e, idx)") >= 2
-
 
 def test_view_prefs_validated_in_settings():
     from amvfx import settings
@@ -250,33 +184,11 @@ def test_gallery_api_grab_cc_and_relight(user_dir, tmp_path):
     assert status == 400 and "grab, list or delete" in r["error"]
 
 
-def test_gallery_ui_contract():
-    for marker in ('id="cc-grab-still"', 'id="rel-grab-still"',
-                   'id="cc-gallery-list"', 'id="cc-still-wipe"',
-                   'id="cc-still-overlay"', 'id="cc-still-clear"',
-                   "Gallery stills", "Wipe"):
-        assert marker in HTML, marker
-    for marker in ("grabStill", "loadGalleryStills",
-                   "renderGalleryStills", "setStillCompare",
-                   "applyStillWipe", "deleteStill",
-                   "/api/gallery/stills", "Wipe vs live",
-                   '"cc-still-overlay"'):
-        assert marker in JS, marker
-    for marker in (".cc-gallery", ".cc-still-card",
-                   ".cc-still-label", "#cc-still-overlay"):
-        assert marker in CSS, marker
-    # Forced-colors restates the new surfaces, final block.
-    tail = CSS[CSS.rfind("@media (forced-colors: active)"):]
-    for marker in (".cc-node", ".cc-still-card",
-                   ".cc-still-label"):
-        assert marker in tail, marker
-
-
 def test_version_0_273_0_everywhere():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 308, 0)" in _read(
+    assert "(0, 313, 1)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")

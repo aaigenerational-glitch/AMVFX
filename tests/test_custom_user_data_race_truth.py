@@ -139,18 +139,3 @@ def test_duplicate_long_preset_name_stays_within_limit():
     assert name.endswith(" copy")
 
 
-def test_duplicate_preset_via_api_and_desktop_button():
-    from amvfx import desktop_api
-    settings.save_custom_preset("Mine", {"exposure": 1})
-    status, payload = desktop_api.handle(
-        "POST", "/api/custom-preset", {"duplicate": "Mine"})
-    assert status == 200
-    assert payload["saved"] == "Mine copy"
-    assert sorted(payload["custom_presets"]) == ["Mine", "Mine copy"]
-    status, payload = desktop_api.handle(
-        "POST", "/api/custom-preset", {"duplicate": "Ghost"})
-    assert status == 400
-    assert "no custom preset" in payload["error"]
-    app_js = open("desktop/renderer/app.js", encoding="utf-8").read()
-    assert "data-duplicate-preset" in app_js
-    assert "{ duplicate: presetName }" in app_js

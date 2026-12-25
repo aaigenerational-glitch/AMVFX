@@ -125,12 +125,14 @@ def resolve(input_path, output_mode=None, exr_companion=None,
     # string used to silently enable the EXR companion (and its
     # extra export) when the user had said the opposite.
     for _name, _value in (("exr_companion", exr_companion),
-                          ("export_exr", export_exr)):
+                          ("export_exr", export_exr),
+                          ("export_png", export_png),
+                          ("export_mp4", export_mp4)):
         if _value is not None and not isinstance(_value, bool):
             raise ValueError(
                 f"{_name} must be true or false, got {_value!r} "
                 "(a string like 'false' used to count as true and "
-                "silently enable the EXR companion)")
+                "silently enable the opposite output)")
     if exr_companion is None:
         exr_companion = bool(export_exr)
     elif export_exr is not None and export_exr != exr_companion:

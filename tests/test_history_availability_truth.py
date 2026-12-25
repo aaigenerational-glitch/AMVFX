@@ -103,8 +103,3 @@ def test_folder_and_manifest_missing_statuses(tmp_path):
     assert bare["available"] is False
 
 
-def test_desktop_pill_names_the_state():
-    app_js = open(os.path.join(ROOT, "desktop/renderer/app.js")).read()
-    for text in ("manifest corrupt", "pass files missing",
-                 "missing: ", "e.missing_passes", "e.status"):
-        assert text in app_js, text

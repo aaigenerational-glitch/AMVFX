@@ -45,16 +45,3 @@ def test_fractional_crf_repair_is_warned_not_silent():
         assert any(key in w and "whole" in w for w in warnings), key
 
 
-def test_desktop_refuses_fractional_crf_before_save_and_run():
-    # One shared whole-number CRF check used by Generate save/run
-    # and Relight save/render, not bare 0-51 range checks that let
-    # 18.5 through to an API rejection.
-    assert "Number.isInteger(Number(raw))" in APP_JS
-    assert APP_JS.count("isWholeCrf(") >= 5  # def + 4 call sites
-
-
-def test_crf_inputs_step_whole_and_fps_allows_fractional():
-    assert 'id="gen-crf" min="0" max="51" step="1"' in INDEX
-    assert 'id="rel-crf" min="0" max="51" step="1"' in INDEX
-    assert 'id="gen-fps" min="0" max="240" step="any"' in INDEX
-    assert "23.976" in INDEX  # the fractional rate is discoverable

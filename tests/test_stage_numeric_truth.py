@@ -66,25 +66,3 @@ def test_looks_frame_out_of_range_is_named_not_silently_clamped(
                for w in payload["warnings"]), payload.get("warnings")
 
 
-def test_desktop_stage_numbers_refuse_empty_instead_of_zero():
-    # No bare Number() reads of the stage fields remain.
-    for el in ("stage-cx", "stage-by", "stage-shadow-opacity",
-               "stage-shadow-softness", "stage-rim", "stage-frame",
-               "looks-frame"):
-        assert f'Number($("{el}").value)' not in JS, el
-    assert "readStageNumbers" in JS
-    assert "badInput" in JS  # typed-but-invalid is not "empty = auto"
-    # The refusal names the field and its default, before any request.
-    assert "must be a number" in JS
-
-
-def test_desktop_stage_reset_placement_button():
-    assert 'id="stage-reset"' in HTML
-    assert '$("stage-reset").addEventListener' in JS
-    # Reset restores every placement default and drops the stale
-    # composite rather than leaving it under reset inputs.
-    for frag in ('$("stage-cx").value = "0.5"',
-                 '$("stage-by").value = "1"',
-                 '$("stage-shadow-opacity").value = "0.55"',
-                 '$("stage-rim").value = "0.8"'):
-        assert frag in JS, frag

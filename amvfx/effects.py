@@ -49,6 +49,98 @@ CATEGORIES = ["Colour", "Blur/Sharpen", "Glow/Bloom", "Shadow",
 # MBL-style chain stages each effect belongs to.
 STAGES = ["Subject", "Matte", "Lens", "Camera", "Post"]
 TARGETS = ("frame", "subject", "background")
+# Colour management (MBL Input/Output blocks, v0.311.0): the
+# chain grades in sRGB-encoded values (as it always has); the
+# fixed Input block declares what the incoming frame values
+# are and the fixed Output block what the rendered values
+# should be. Only transfer functions differ -- Rec.709 shares
+# sRGB primaries, so no gamut mapping is claimed or faked.
+COLOUR_SPACES = ("srgb", "linear", "rec709")
+DEFAULT_COLOUR_MGMT = {"input": "srgb", "output": "srgb"}
+
+
+def validate_colour_mgmt(mgmt):
+    """Cleaned {input, output} colour management or ValueError.
+
+    None / missing keys default to sRGB (the historical,
+    identity behaviour). Unknown spaces or keys are refused
+    by name -- a typo must never silently grade as sRGB."""
+    if mgmt is None:
+        return dict(DEFAULT_COLOUR_MGMT)
+    if not isinstance(mgmt, dict):
+        raise ValueError(
+            "colour_mgmt must be an object {input, output}, "
+            f"got {mgmt!r}")
+    unknown = sorted(set(mgmt) - {"input", "output"})
+    if unknown:
+        raise ValueError(
+            "colour_mgmt unknown key(s) "
+            + ", ".join(unknown) + " (input/output only)")
+    out = {}
+    for key in ("input", "output"):
+        value = mgmt.get(key, "srgb")
+        if not isinstance(value, str) or \
+                value.lower() not in COLOUR_SPACES:
+            raise ValueError(
+                f"colour_mgmt {key} must be one of "
+                f"{', '.join(COLOUR_SPACES)}, got {value!r}")
+        out[key] = value.lower()
+    return out
+
+
+def stack_colour_mgmt(stack, colour_mgmt=None):
+    """Effective colour management: explicit argument wins,
+    else a stack document's colour_mgmt, else sRGB identity."""
+    if colour_mgmt is not None:
+        return validate_colour_mgmt(colour_mgmt)
+    if isinstance(stack, dict) and "colour_mgmt" in stack:
+        return validate_colour_mgmt(stack.get("colour_mgmt"))
+    return dict(DEFAULT_COLOUR_MGMT)
+
+
+def _srgb_encode(linear):
+    linear = np.clip(linear, 0.0, 1.0)
+    return np.where(linear <= 0.0031308, linear * 12.92,
+                    1.055 * linear ** (1.0 / 2.4) - 0.055)
+
+
+def _srgb_decode(encoded):
+    encoded = np.clip(encoded, 0.0, 1.0)
+    return np.where(encoded <= 0.04045, encoded / 12.92,
+                    ((encoded + 0.055) / 1.055) ** 2.4)
+
+
+def _rec709_encode(linear):
+    linear = np.clip(linear, 0.0, 1.0)
+    return np.where(linear < 0.018, linear * 4.5,
+                    1.099 * linear ** 0.45 - 0.099)
+
+
+def _rec709_decode(encoded):
+    encoded = np.clip(encoded, 0.0, 1.0)
+    return np.where(encoded < 0.081, encoded / 4.5,
+                    ((encoded + 0.099) / 1.099) ** (1.0 / 0.45))
+
+
+def colour_mgmt_input(img, mgmt):
+    """Declared-input frame values -> sRGB working values."""
+    space = validate_colour_mgmt(mgmt)["input"]
+    a = np.clip(np.asarray(img, np.float32), 0.0, 1.0)
+    if space == "srgb":
+        return a
+    linear = a if space == "linear" else _rec709_decode(a)
+    return _srgb_encode(linear).astype(np.float32)
+
+
+def colour_mgmt_output(img, mgmt):
+    """sRGB working values -> declared-output frame values."""
+    space = validate_colour_mgmt(mgmt)["output"]
+    a = np.clip(np.asarray(img, np.float32), 0.0, 1.0)
+    if space == "srgb":
+        return a
+    linear = _srgb_decode(a)
+    out = linear if space == "linear" else _rec709_encode(linear)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
 
 _HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
@@ -3174,15 +3266,17 @@ def stack_colour_only_problems(stack):
     return problems
 
 
-def stack_to_cube(stack, size=33, title=None):
+def stack_to_cube(stack, size=33, title=None, colour_mgmt=None):
     """Bake a colour-only stack into .cube text by rendering the
     identity lattice through apply_stack (the same engine the
     preview uses, so the export matches what was graded)."""
     if isinstance(size, bool) or not isinstance(size, int) \
             or not 2 <= size <= 64:
         raise ValueError("LUT size must be an integer in [2, 64]")
+    mgmt = stack_colour_mgmt(stack, colour_mgmt)
     stack = validate_stack(stack)
-    if not flatten_stack(stack, enabled_only=True):
+    if not flatten_stack(stack, enabled_only=True) and \
+            mgmt == DEFAULT_COLOUR_MGMT:
         raise ValueError(
             "the chain has no enabled layer -- nothing to bake")
     problems = stack_colour_only_problems(stack)
@@ -3194,12 +3288,13 @@ def stack_to_cube(stack, size=33, title=None):
     blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij")
     lattice = np.stack([red, green, blue], axis=-1).reshape(
         size * size, size, 3)
-    baked, _notes = apply_stack(lattice, stack)
+    baked, _notes = apply_stack(lattice, stack, colour_mgmt=mgmt)
     lut = {"name": (title or "AMVFX grade")[:120], "size": size,
            "data": [float(v) for v in baked.reshape(-1)]}
     return {"cube": format_cube(lut, title=title), "size": size,
             "title": lut["name"],
-            "layers": len(flatten_stack(stack,
+            "colour_mgmt": mgmt,
+           "layers": len(flatten_stack(stack,
                                         enabled_only=True))}
 
 
@@ -3318,7 +3413,8 @@ def _render_layer(base, entry, passes, frame_index, notes):
     return np.clip(np.nan_to_num(out), 0, 1).astype(np.float32)
 
 
-def apply_stack(img, stack, passes=None, frame_index=0):
+def apply_stack(img, stack, passes=None, frame_index=0,
+                colour_mgmt=None):
     """Apply an effects stack to an RGB frame in stack order.
 
     Each enabled layer renders to its own buffer from the
@@ -3330,11 +3426,19 @@ def apply_stack(img, stack, passes=None, frame_index=0):
     independently. Shape-changing geometry and alpha-producing
     layers are refused with the descriptor's reason. Returns
     (image, notes)."""
+    mgmt = stack_colour_mgmt(stack, colour_mgmt)
     stack = validate_stack(stack)
     passes = dict(passes or {})
     notes = []
-    out = _apply_entries(_rgb(img), stack, passes,
-                         frame_index, notes)
+    if mgmt != DEFAULT_COLOUR_MGMT:
+        notes.append(
+            f"colour management: input {mgmt['input']} -> "
+            f"sRGB working -> output {mgmt['output']} "
+            "(transfer only; Rec.709/sRGB share primaries)")
+    out = _apply_entries(
+        colour_mgmt_input(_rgb(img), mgmt), stack, passes,
+        frame_index, notes)
+    out = colour_mgmt_output(out, mgmt)
     # De-duplicate repeated approximation notes, keep order.
     seen = set()
     unique_notes = []
@@ -3655,14 +3759,35 @@ def load_stack_presets(user_dir):
     return presets
 
 
-def save_stack_preset(user_dir, name, stack):
+def load_stack_preset_colour_mgmt(user_dir):
+    """{preset name: colour_mgmt} for saved presets that carry
+    a non-default Input/Output declaration (built-ins and
+    legacy list presets are sRGB identity)."""
+    out = {}
+    for name, stack in _read_preset_file(user_dir)[
+            "presets"].items():
+        try:
+            mgmt = stack_colour_mgmt(stack)
+        except ValueError:
+            continue
+        if mgmt != DEFAULT_COLOUR_MGMT:
+            out[name] = mgmt
+    return out
+
+
+def save_stack_preset(user_dir, name, stack, colour_mgmt=None):
     if not name or not isinstance(name, str):
         raise ValueError("stack preset needs a name")
+    mgmt = stack_colour_mgmt(stack, colour_mgmt)
     stack = validate_stack(stack)
     data = _read_preset_file(user_dir)
-    data["presets"][name] = stack
+    # Document form only when colour management is non-default,
+    # so existing preset files/tools see the same list shape.
+    data["presets"][name] = (
+        stack if mgmt == DEFAULT_COLOUR_MGMT else
+        {"layers": stack, "colour_mgmt": mgmt})
     _write_preset_file(user_dir, data)
-    return {"name": name, "stack": stack}
+    return {"name": name, "stack": stack, "colour_mgmt": mgmt}
 
 
 def delete_stack_preset(user_dir, name):
@@ -3678,25 +3803,30 @@ def delete_stack_preset(user_dir, name):
     return {"name": name, "deleted": True}
 
 
-def stack_document(stack, name=None):
+def stack_document(stack, name=None, colour_mgmt=None):
     """Serialisable schema-2 stack document."""
     return {"kind": "amvfx-effects-stack", "schema": SCHEMA,
-            "name": name, "layers": validate_stack(stack)}
+            "name": name, "layers": validate_stack(stack),
+            "colour_mgmt": stack_colour_mgmt(stack,
+                                             colour_mgmt)}
 
 
-def save_stack_to_job(job_dir, stack, name=None):
+def save_stack_to_job(job_dir, stack, name=None,
+                      colour_mgmt=None):
     """Persist the stack as effects_stack.json in the job folder
     (atomic write; the job folder must already exist)."""
     if not isinstance(job_dir, (str, os.PathLike)) \
             or not os.path.isdir(job_dir):
         raise ValueError(f"job folder does not exist: {job_dir!r}")
-    document = stack_document(stack, name=name)
+    document = stack_document(stack, name=name,
+                              colour_mgmt=colour_mgmt)
     path = os.path.join(os.fspath(job_dir), "effects_stack.json")
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(document, fh, indent=1)
     os.replace(tmp, path)
     return {"path": path, "stack": document["layers"],
+            "colour_mgmt": document["colour_mgmt"],
             "name": name}
 
 
@@ -3716,6 +3846,7 @@ def load_stack_from_job(job_dir):
             f"{path} is not an effects stack document")
     return {"path": path, "name": document.get("name")
             if isinstance(document, dict) else None,
+            "colour_mgmt": stack_colour_mgmt(document),
             "stack": validate_stack(document)}
 
 
@@ -3745,7 +3876,7 @@ def render_stack_job(job_dir, stack, out_dir=None,
                      video_container="mp4", video_codec="h264",
                      video_crf=18, export_fps=0, source_pass="source",
                      progress=None, cancel_event=None,
-                     frame_range=None):
+                     frame_range=None, colour_mgmt=None):
     """Render a colour stack over every frame of a job folder.
 
     Writes <out>/color/frame_%04d.<ext> (sequence) or
@@ -3760,9 +3891,11 @@ def render_stack_job(job_dir, stack, out_dir=None,
             not os.path.isdir(job_dir):
         raise ValueError(f"job folder does not exist: {job_dir!r}")
     job_dir = os.fspath(job_dir)
+    mgmt = stack_colour_mgmt(stack, colour_mgmt)
     stack = validate_stack(stack)
-    if not any(layer["enabled"] and layer["opacity"] > 0
-               for layer in stack):
+    if mgmt == DEFAULT_COLOUR_MGMT and not any(
+            layer["enabled"] and layer["opacity"] > 0
+            for layer in stack):
         raise ValueError(
             "the layer chain has no enabled layer -- add a tool "
             "or look (or un-bypass a layer) before rendering")
@@ -3940,6 +4073,7 @@ def render_stack_job(job_dir, stack, out_dir=None,
                     arr.ndim == 3 and name not in
                     ("normal", "basecolor")) else arr
             out, notes = apply_stack(src, stack, passes=passes,
+                                     colour_mgmt=mgmt,
                                      frame_index=i)
             for note in notes:
                 if note not in notes_all:
@@ -4035,7 +4169,7 @@ def render_stack_job(job_dir, stack, out_dir=None,
                                 "carry the source audio"}
     if mode == "video":
         warnings.append("audio: " + audio_record["note"])
-    saved = save_stack_to_job(job_dir, stack)
+    saved = save_stack_to_job(job_dir, stack, colour_mgmt=mgmt)
     record = {"frames": done, "fps": fps, "output_mode": mode,
               "frame_range": (
                   {"start": range_start, "end": last_index}
@@ -4047,6 +4181,7 @@ def render_stack_job(job_dir, stack, out_dir=None,
               "source_pass": source_pass,
               "source_offset": source_offset,
               "layers": len(stack),
+              "colour_mgmt": mgmt,
               "stack": stack, "notes": notes_all,
               "warnings": warnings,
               "color_dir": color_dir if mode == "sequence" else None,

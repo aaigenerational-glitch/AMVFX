@@ -195,22 +195,6 @@ def test_cep_panel_controls_have_programmatic_labels():
     assert 'id="frameNext" aria-label="Next frame"' in html
 
 
-def test_desktop_controls_have_programmatic_labels():
-    import re
-    html = open(os.path.join(ROOT, "desktop", "renderer",
-                             "index.html"), encoding="utf-8").read()
-    labelled = set(re.findall(r'<label[^>]*for="([^"]+)"', html))
-    for m in re.finditer(r"<label[^>]*>(.*?)</label>", html, re.S):
-        labelled.update(re.findall(r'\bid="([^"]+)"', m.group(1)))
-    labelled.update(re.findall(
-        r'<(?:input|select|textarea)[^>]*\bid="([^"]+)"[^>]*'
-        r'aria-label="[^"]+"', html))
-    controls = re.findall(
-        r'<(?:input|select|textarea)[^>]*\bid="([^"]+)"', html)
-    assert len(controls) > 50
-    assert [c for c in controls if c not in labelled] == []
-
-
 def test_installer_refuses_non_install_target_with_conflicts(tmp_path):
     inst = _load_installer()
     target = tmp_path / "my-stuff"

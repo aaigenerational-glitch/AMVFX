@@ -216,27 +216,6 @@ def test_cli_system_check_app_dir_and_exit_code(monkeypatch, capsys):
     assert "Verdict lite/speed" in out
 
 
-def test_cep_and_desktop_honour_status():
-    cep = open(os.path.join(
-        ROOT, "AE/cep-extension/client/main.js")).read()
-    cep_index = open(os.path.join(
-        ROOT, "AE/cep-extension/client/index.html")).read()
-    assert 'id="systemCheck"' in cep_index
-    assert 'id="systemCheckResults"' in cep_index
-    # Generate tab hosts the button (before the Timeline tab).
-    assert cep_index.index('id="systemCheck"') < \
-        cep_index.index('id="tab-timeline"')
-    assert '"system-check", "--json"' in cep
-    assert '"--app-dir", dir' in cep
-    assert "acceptCodes: [1]" in cep  # warnings still parse
-    assert "renderSystemCheck" in cep
-    assert "report.status" in cep and "report.verdicts" in cep
-    app_js = open(os.path.join(
-        ROOT, "desktop/renderer/app.js")).read()
-    assert "System Check: WARNINGS" in app_js
-    assert "r.verdicts" in app_js and "r.status" in app_js
-
-
 # ---- Persist only after validation + preflight ----
 
 @pytest.fixture()
@@ -358,16 +337,16 @@ def test_persist_helper_validates_new_fields(user_dir):
 
 def test_version_0_239_0_everywhere():
     assert open(os.path.join(ROOT, "VERSION")).read().strip() == \
-        "0.308.0"
+        "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in open(os.path.join(ROOT, rel)).read(), rel
-    assert "(0, 308, 0)" in open(os.path.join(
+        assert "0.313.1" in open(os.path.join(ROOT, rel)).read(), rel
+    assert "(0, 313, 1)" in open(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/"
               "__init__.py")).read()
     assert "## v0.238.0" in open(

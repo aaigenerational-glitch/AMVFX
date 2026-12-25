@@ -69,16 +69,6 @@ console.log("ok");
     assert "if (booting) return;" in MAIN
 
 
-def test_update_notification_click_lands_on_updates():
-    assert 'note.on("click"' in MAIN
-    assert 'mainWindow.webContents.send("show-section", "updates")' in MAIN
-    assert "focusWindow(mainWindow)" in MAIN
-    # bridge + renderer: only known sections navigate
-    assert 'ipcRenderer.on("show-section"' in PRELOAD
-    assert "window.amvfx.onShowSection" in JS
-    assert 'document.getElementById("section-" + section)' in JS
-
-
 def test_oversized_saved_window_clamped_to_display_union():
     m = re.search(r"function sanitizeWindowState.*?\n\}\n", MAIN, re.S)
     assert m, "sanitizeWindowState not found"
@@ -102,26 +92,6 @@ eq(sanitizeWindowState({x:0,y:0,width:4000,height:2000},
    {x:0,y:0,width:1920,height:1040,maximized:false}, "single");
 console.log("ok");
 """)
-
-
-def test_player_state_comes_from_media_element():
-    # external play/pause flips sync the button (video mode only,
-    # so sequence playback state is never stomped by the unload)
-    assert 'this.video.addEventListener("play"' in JS
-    assert 'this.video.addEventListener("pause"' in JS
-    assert 'this.video.addEventListener("volumechange"' in JS
-    # play button exposes state + next action, not just a glyph
-    assert 'btn.setAttribute("aria-pressed", on ? "true" : "false")' in JS
-    assert 'btn.setAttribute("aria-label", on ? "Pause" : "Play")' in JS
-    # mute outside video mode explains instead of arming a silent
-    # next clip; inside video mode it flips + syncs
-    assert 'if (this.mode !== "video")' in JS
-    assert "Frame sequences have no audio to mute" in JS
-    assert "this.video.muted = !this.video.muted;\n    this.syncMute();" \
-        in JS
-    # failed relight overlay hides + names the fix
-    assert 'this.overlay.addEventListener("error"' in JS
-    assert "Live relight preview image could not load" in JS
 
 
 def test_installer_restart_disabled_while_busy():

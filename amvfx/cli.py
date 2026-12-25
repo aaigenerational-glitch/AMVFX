@@ -393,26 +393,31 @@ def relight_main(argv):
     ap.add_argument("--settings", default="",
                     help="relight_settings.json (or bare settings dict) "
                          "exported by the app / AE panel")
-    ap.add_argument("--output-mode", default="sequence",
+    ap.add_argument("--output-mode", default=None,
                     choices=["sequence", "video"],
                     help="exclusive primary output: image sequence "
                          "(default) OR relit.<container>, never "
                          "both; a single-frame job forces sequence")
     ap.add_argument("--image-format", choices=["png", "jpeg", "tiff"],
-                    default="png",
+                    default=None,
                     help="sequence format (tiff = 16-bit; jpeg is "
                          "lossy, preview-grade)")
     ap.add_argument("--video-container",
                     choices=["mp4", "mov", "mkv", "webm"],
-                    default="mp4")
+                    default=None)
     ap.add_argument("--video-codec",
                     choices=["h264", "h265", "prores", "vp9"],
-                    default="h264",
+                    default=None,
                     help="must fit the container (prores=mov, "
                          "vp9=webm/mkv, h264/h265=mp4/mov/mkv)")
-    ap.add_argument("--video-crf", type=int, default=18,
+    ap.add_argument("--video-crf", type=int, default=None,
                     help="quality for crf codecs (0-51, lower = "
                          "better; ignored by ProRes profile)")
+    ap.add_argument("--also-exr", action="store_true",
+                    default=None,
+                    help="also write the relit EXR companion "
+                         "(relit_exr/); default: the value "
+                         "recorded in --settings, else off")
     ap.add_argument("--frame-range", default="", metavar="START-END",
                     help="render work area, 1-based inclusive "
                          "frame numbers as shown in the app "
@@ -494,6 +499,7 @@ def relight_main(argv):
     settings = (relight.preset_settings(args.preset) if args.preset
                 else relight.RelightSettings())
     recorded_range = None
+    recorded_output = {}
     if args.settings:
         try:
             with open(args.settings) as f:
@@ -511,6 +517,17 @@ def relight_main(argv):
         # re-rendered (and overwrote) the whole job.
         if isinstance(data.get("frame_range"), dict):
             recorded_range = data["frame_range"]
+        # Same silent-drop class for output settings: the
+        # record carries output_mode/formats/codec/crf/
+        # also_exr/output_options, and re-running an exported
+        # video render used to produce a PNG sequence.
+        # Explicit flags win; record fills the rest.
+        for key in ("output_mode", "image_format",
+                    "video_container", "video_codec",
+                    "video_crf", "also_exr", "output_options",
+                    "export_fps", "encode_preset"):
+            if key in data:
+                recorded_output[key] = data[key]
     try:
         relight.apply_overrides(settings, args.overrides)
     except ValueError as exc:
@@ -581,13 +598,27 @@ def relight_main(argv):
               f"({'--frame-range' if args.frame_range else 'recorded in --settings'})",
               file=sys.stderr, flush=True)
     try:
+        def _out(flag, key, default):
+            return flag if flag is not None else \
+                recorded_output.get(key, default)
         record = relight.relight_job(
             args.job_dir, out_dir=args.out or None, settings=settings,
-            preset=args.preset or None, output_mode=args.output_mode,
+            preset=args.preset or None,
+            output_mode=_out(args.output_mode, "output_mode",
+                             "sequence"),
             frame_range=frame_range,
-            image_format=args.image_format,
-            video_container=args.video_container,
-            video_codec=args.video_codec, video_crf=args.video_crf,
+            image_format=_out(args.image_format, "image_format",
+                              "png"),
+            video_container=_out(args.video_container,
+                                 "video_container", "mp4"),
+            video_codec=_out(args.video_codec, "video_codec",
+                             "h264"),
+            video_crf=_out(args.video_crf, "video_crf", 18),
+            also_exr=bool(_out(args.also_exr, "also_exr", False)),
+            output_options=recorded_output.get("output_options"),
+            export_fps=recorded_output.get("export_fps", 0) or 0,
+            encode_preset=recorded_output.get(
+                "encode_preset") or "medium",
             # Progress to stderr: stdout is the JSON record alone,
             # so `amvfx relight JOB | jq` parses (generate parity).
             progress=lambda m, *_: print(
@@ -1961,8 +1992,19 @@ def main(argv=None):
                  f"with --alpha-backend {args.alpha_backend} -- "
                  "drop one of the two flags")
     passes = [p.strip() for p in args.passes.split(",") if p.strip()] or None
+    profile = args.profile
+    if profile == "lite" and passes:
+        gpu_only = [p for p in passes if p in (
+            "basecolor", "roughness", "metallic", "specular")]
+        if gpu_only:
+            # Desktop/AE parity: auto-switch with a note
+            # instead of a hard pipeline error.
+            print(f"[amvfx] profile switched lite -> gpu: "
+                  f"{', '.join(gpu_only)} need the gpu "
+                  "profile", file=sys.stderr, flush=True)
+            profile = "gpu"
     try:
-        manifest = run(args.input, args.out, profile=args.profile, passes=passes,
+        manifest = run(args.input, args.out, profile=profile, passes=passes,
                        alpha_quality=args.alpha_quality or None,
                        device=args.device,
                        speed_profile=args.speed_profile,

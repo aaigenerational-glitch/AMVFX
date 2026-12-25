@@ -43,45 +43,6 @@ JS = _read("desktop", "renderer", "app.js")
 HTML = _read("desktop", "renderer", "index.html")
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="node not available")
-def test_hero_canvas_size_dpr():
-    start = JS.index("function heroCanvasSize")
-    end = JS.index("const reducedMotionQuery")
-    script = JS[start:end] + """
-const out = {
-  retina: heroCanvasSize(800, 360, 2),
-  scaled: heroCanvasSize(800, 360, 1.5),
-  plain: heroCanvasSize(800, 360, 1),
-  capped: heroCanvasSize(800, 360, 3),
-  junk: heroCanvasSize(800, 360, undefined),
-  tiny: heroCanvasSize(801, 361, 1.25),
-};
-console.log(JSON.stringify(out));
-"""
-    r = subprocess.run(["node", "-e", script], capture_output=True,
-                       text=True, timeout=30)
-    assert r.returncode == 0, r.stderr
-    out = json.loads(r.stdout)
-    assert out["retina"] == {"width": 1600, "height": 720, "scale": 2}
-    assert out["scaled"] == {"width": 1200, "height": 540, "scale": 1.5}
-    assert out["plain"] == {"width": 800, "height": 360, "scale": 1}
-    assert out["capped"]["scale"] == 2
-    assert out["junk"]["scale"] == 1
-    assert out["tiny"]["width"] == 1001  # rounded, not truncated
-
-
-def test_hero_loop_draws_in_css_pixels_and_caches_accents():
-    assert "ctx.setTransform(size.scale" in JS
-    assert "particleAdvance(p, dt, cssW, cssH)" in JS
-    assert "accentKey" in JS
-    # DPR change (drag to a differently-scaled monitor) re-sizes.
-    assert "dppx" in JS
-
-
-def test_accent_swatches_have_accessible_names():
-    assert HTML.count('aria-label="Accent ') == 4
-
-
 @pytest.mark.parametrize("relpath", ["amvfx/host_extensions.py",
                                      "installer/install.py"])
 def test_blender_version_parse_anchored(relpath):

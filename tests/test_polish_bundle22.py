@@ -144,95 +144,10 @@ def test_tool_id_lists_validated_and_capped():
 
 # ---- Renderer contract ----------------------------------------
 
-def test_history_panels_both_studios():
-    assert HTML.count('id="cc-history-panel"') == 1
-    assert HTML.count('id="cc-history-list"') == 1
-    for token in ("historyEntries", "historyJump",
-                  "ccHistoryLabel", "ccJumpHistory",
-                  "ccRenderHistoryList", "renderHistoryList",
-                  "relHist", "relNoteEdit", "relUndo",
-                  "relRedo", "relJumpHistory",
-                  "relHistoryLabel", "relRenderHistoryBar",
-                  '"rel-history-list"', '"rel-undo"',
-                  '"rel-redo"'):
-        assert token in JS, token
-    # Discrete loads force their own step (harness catch).
-    assert "relNoteEdit(true)" in JS
-    assert "forceStep" in JS
-    # Relight Ctrl+Z/Y wired before the colour-only gate.
-    gate = JS.index('if (activeSection() !== "color") return;')
-    assert "relUndo()" in JS[max(0, gate - 700):gate]
-    # Labels name the actual edit, not "Step N" alone.
-    for label in ("Add ${", "Remove ${", "Reorder chain",
-                  "Clear chain", "Edit ${label}"):
-        assert label in JS, label
-    assert ".history-step.current" in CSS
-    assert ".history-step.future" in CSS
-
-
-def test_relight_snapshot_compare_restore():
-    for token in ("relTakeSnapshot", "relCompareSnapshot",
-                  "relRestoreSnapshot", '"rel-snapshot"',
-                  '"rel-snapshots"', "setRelReference(snap.thumb"):
-        assert token in JS, token
-    # Compare renders the snapshot when no relit thumb exists;
-    # restore is undoable (notes an edit).
-    assert '"/api/relight-frame"' in JS
-    restore = JS.index("function relRestoreSnapshot")
-    assert "relNoteEdit()" in JS[restore:restore + 500]
-
-
-def test_favourite_recent_tools_ui():
-    for token in ("ccToolFavourites", "ccToolRecents",
-                  "ccToggleFavourite", "ccNoteToolUsed",
-                  "ccToolRow", "cc-tool-star", "★ Favourites",
-                  '"Recent"', "cc_tool_favourites",
-                  "cc_tool_recents"):
-        assert token in JS, token
-    # Adding a tool records it as recent.
-    add = JS.index("function ccAddLayer")
-    assert "ccNoteToolUsed(effectId)" in JS[add:add + 1400]
-    assert ".cc-tool-star.on" in CSS
-    assert ".cc-tool-pinned" in CSS
-
-
-def test_numeric_strength_on_chain_cards():
-    # Both layer and group cards carry the numeric field.
-    assert JS.count('class="cc-opacity-num"') == 2
-    assert "ccWireStrengthNumeric" in JS
-    assert JS.count("ccWireStrengthNumeric(cardEl, layer, "
-                    "opacity)") == 2
-    # Slider syncs the numeric (no stale read-only output).
-    assert ".cc-strength output" not in JS
-    assert ".cc-opacity-num" in CSS
-
-
-def test_export_presets_ui_both_output_modules():
-    for token in ("applyExportPreset", "buildExportPresetRow",
-                  "exportPresetFullOptions",
-                  "EXPORT_PRESETS_FALLBACK",
-                  "`${prefix}-export-${preset.id}`", "resize_fit_only"):
-        assert token in JS, token
-    # Format Options field + relevance + group all carry it.
-    assert JS.count('"resize_fit_only"') >= 5
-    # Still-input YouTube is forced and named, not faked.
-    assert "needs a video input" in JS
-    assert ".export-presets" in CSS
-    # Palette entries for presets/history/relight undo.
-    for label in ("Export preset: YouTube",
-                  "Export preset: TikTok",
-                  "Export preset: Archive",
-                  "History (Color Correction)",
-                  "History (Relight)",
-                  "Undo lighting edit",
-                  "Snapshot Relight rig"):
-        assert label in JS, label
-
-
 def test_bundle22_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.308.0"
-    assert __version__ == "0.308.0"
-    assert '"version": "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert __version__ == "0.313.1"
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

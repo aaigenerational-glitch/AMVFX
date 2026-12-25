@@ -144,24 +144,6 @@ def test_installer_reads_its_checkboxes():
     print("PASS test_installer_reads_its_checkboxes")
 
 
-def test_desktop_update_and_player_guards():
-    app = _read("desktop/renderer/app.js")
-    assert "updateCheckSeq" in app
-    assert "if (updateApplying) return;" in app
-    # Manual apply cancels a pending auto-update countdown.
-    apply_at = app.index('$("update-apply").addEventListener')
-    assert "clearInterval(countdownTimer)" in app[apply_at:apply_at + 600]
-    # Player: replay from last frame, scrub guard, empty sequence.
-    assert "this.frame >= this.frames.length - 1" in app
-    assert "this.scrubbing" in app
-    assert "if (!frames || !frames.length) { this.clear(); return; }" in app
-    main = _read("desktop/main.js")
-    # 0s countdown honoured; settings patched, not stale-copied.
-    assert "update_countdown_seconds || 60" not in main
-    assert "{ last_update_check:" in main
-    print("PASS test_desktop_update_and_player_guards")
-
-
 if __name__ == "__main__":
     test_skip_extensions_leaves_host_payload()
     test_default_update_still_replaces_extensions()

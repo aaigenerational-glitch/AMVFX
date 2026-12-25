@@ -70,15 +70,3 @@ def test_unknown_preset_still_errors_by_name(user_dir, tmp_path):
     assert "No Such Preset" in str(payload)
 
 
-def test_save_preset_button_saves_directly_without_rendering():
-    handler = JS.split('$("rel-save-custom")')[1].split("// ---- updates")[0]
-    assert '"/api/custom-preset"' in handler
-    assert "sliderSettings()" in handler
-    assert "renderRelight" not in handler
-    # Replacement is confirmed before the direct save, like render.
-    assert "confirmReplaceCustom" in handler
-
-
-def test_custom_preset_card_can_apply_in_relight():
-    assert "data-use-custom" in JS
-    assert "Use in Relight" in JS

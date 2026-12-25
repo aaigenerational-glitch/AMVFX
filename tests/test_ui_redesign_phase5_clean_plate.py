@@ -170,16 +170,3 @@ def test_cli_and_api_and_presets(tmp_path):
         assert settings.lights  # builds a real rig
 
 
-def test_ui_doorway_controls_present():
-    root = os.path.join(os.path.dirname(__file__), "..")
-    html = open(os.path.join(
-        root, "desktop/renderer/index.html")).read()
-    js = open(os.path.join(root, "desktop/renderer/app.js")).read()
-    for token in ("rel-clean-plate-group", "rel-clean-mode",
-                  "rel-clean-hero", "rel-clean-dilate",
-                  "rel-clean-bglight", "rel-clean-plate-btn",
-                  "rel-clean-before", "rel-clean-after",
-                  "stage-clean-plate"):
-        assert token in html, token
-    assert "/api/clean-plate" in js
-    assert "clean_plate_export/clean_plate" in js

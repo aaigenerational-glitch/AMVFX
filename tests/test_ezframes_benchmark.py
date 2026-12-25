@@ -73,10 +73,3 @@ def test_system_check_rows_and_fixes():
             assert r["fix"] or r["name"] == "Disk free"
 
 
-def test_desktop_wires_suggestion_and_system_check():
-    app_js = open("desktop/renderer/app.js").read()
-    index = open("desktop/renderer/index.html").read()
-    api = open("amvfx/desktop_api.py").read()
-    assert "Suggested: " in app_js
-    assert 'id="system-check"' in index
-    assert "/api/system-check" in api and "/api/system-check" in app_js

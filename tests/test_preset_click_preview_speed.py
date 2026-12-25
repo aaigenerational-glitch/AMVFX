@@ -43,12 +43,6 @@ def test_sequential_presets_render_different_images(tmp_path):
     assert not np.allclose(seen[1], seen[2])
 
 
-def test_result_image_url_is_cache_busted():
-    src = open(APP_JS).read()
-    assert 'fileUrl(r.first_frame)) + "&t=" + Date.now()' in src
-    assert "applyPresetToSliders(preset)" in src
-
-
 def test_preview_downscales_and_caches(tmp_path):
     job = _job(tmp_path, h=540, w=960)
     r1 = relight_frame_preview({"job_dir": job, "frame": 0,
@@ -63,12 +57,3 @@ def test_preview_downscales_and_caches(tmp_path):
     assert r2["preview_width"] == 480
 
 
-def test_drag_uses_smaller_preview_and_release_full():
-    src = open(APP_JS).read()
-    # Bundle 24: width comes from the proxy-quality setting;
-    # dragging still caps smaller than the chosen width and
-    # release re-renders at that width (liveRelight on
-    # pointerup). Balanced drags at 480, Full drags at 720.
-    assert "preview_width: previewWidthFor(relLightDragging)" in src
-    assert 'return q === "full" ? 720 : 480' in src
-    assert "setTimeout(liveRelight, 20)" in src

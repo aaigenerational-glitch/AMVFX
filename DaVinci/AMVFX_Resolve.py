@@ -60,7 +60,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.308.0"
+__version__ = "0.313.1"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
@@ -1078,8 +1078,33 @@ def build_fusion_comp(comp, plan):
             if source is None:
                 continue
             if current is None:
-                current = source
-                continue
+                if merge.get("merge") == "base" and (
+                        merge["blend"] < 0.999
+                        or merge["blend_mode"] != "normal"):
+                    # Base opacity/blend recorded then
+                    # dropped; composite over transparent.
+                    try:
+                        bg = comp.AddTool("Background")
+                    except Exception:
+                        bg = None
+                    if bg is not None:
+                        for attr in ("TopLeftAlpha",):
+                            try:
+                                setattr(bg, attr, 0.0)
+                            except Exception:
+                                pass
+                        current = bg
+                    else:
+                        result["notes"].append(
+                            f"{merge['name']}: base "
+                            "opacity/blend could not be "
+                            "applied (no Background tool) -- "
+                            "bottom layer is opaque normal")
+                        current = source
+                        continue
+                else:
+                    current = source
+                    continue
             try:
                 node = comp.AddTool("Merge")
             except Exception as exc:
@@ -1175,6 +1200,23 @@ def build_resolve_timeline(project, pool, plan, clips_by_path):
     except Exception:
         result["notes"].append("could not make the new "
                                "timeline current")
+    # Resolution: parsed into the plan but never applied, so
+    # a vertical job landed in the project-default timeline
+    # with fit-scaling/bars (Blender already sets it).
+    if plan.get("width") and plan.get("height"):
+        for key, value in (
+                ("timelineResolutionWidth", plan["width"]),
+                ("timelineResolutionHeight", plan["height"])):
+            try:
+                ok = timeline.SetSetting(key, str(int(value)))
+            except Exception:
+                ok = False
+            if not ok:
+                result["notes"].append(
+                    f"could not set {key} to {value} -- set "
+                    f"the timeline resolution to "
+                    f"{plan['width']}x{plan['height']} in "
+                    "Timeline Settings")
     if plan.get("fps"):
         try:
             ok = timeline.SetSetting(
@@ -1226,7 +1268,20 @@ def build_resolve_timeline(project, pool, plan, clips_by_path):
         clip = clips_by_path.get(row["path"]) if row["path"] \
             else None
         if clip is None:
-            if row["media_kind"] not in ("none", "color"):
+            if row["media_kind"] == "color":
+                # Solid/gradient overlays have no timeline
+                # clip; they used to vanish silently. Name
+                # them: Fusion (--fusion) builds a
+                # Background, the timeline cannot.
+                result["notes"].append(
+                    f"{row['name']}: solid/gradient overlay "
+                    "not placed on the timeline (Resolve "
+                    "timeline import has no solid clip) -- "
+                    "use --fusion for the Background node, "
+                    "or add a Solid Color generator on "
+                    f"track {row['track']} by hand")
+                result["missing"].append(row["name"])
+            elif row["media_kind"] != "none":
                 result["missing"].append(row["name"])
             continue
         clip_infos.append({

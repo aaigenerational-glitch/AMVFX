@@ -272,40 +272,18 @@ def test_history_records_and_backfills_cuts_and_sheet(tmp_path):
     assert rows[0]["contact_sheet"] == ""
 
 
-def test_desktop_and_cep_display_sheet_and_cut_count():
-    app_js = open(os.path.join(
-        ROOT, "desktop/renderer/app.js")).read()
-    index = open(os.path.join(
-        ROOT, "desktop/renderer/index.html")).read()
-    assert 'id="gen-contact-sheet"' in index
-    assert "renderContactSheet(r)" in app_js
-    assert "scene cut(s) at frame(s)" in app_js
-    assert "data-contact-sheet" in app_js  # history cards
-    api = open(os.path.join(ROOT, "amvfx/desktop_api.py")).read()
-    assert '"contact_sheet": manifest.get("contact_sheet")' in api
-    assert '"scene_cut_count"' in api
-    cep = open(os.path.join(
-        ROOT, "AE/cep-extension/client/main.js")).read()
-    cep_index = open(os.path.join(
-        ROOT, "AE/cep-extension/client/index.html")).read()
-    assert 'id="jobMonitor"' in cep_index
-    assert "jobMonitorInfo" in cep
-    assert "scene cut(s)" in cep       # Import/Library/generate
-    assert "contact sheet" in cep      # Library card note
-
-
 def test_version_0_239_0_everywhere():
     assert open(os.path.join(ROOT, "VERSION")).read().strip() == \
-        "0.308.0"
+        "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in open(os.path.join(ROOT, rel)).read(), rel
-    assert "(0, 308, 0)" in open(os.path.join(
+        assert "0.313.1" in open(os.path.join(ROOT, rel)).read(), rel
+    assert "(0, 313, 1)" in open(os.path.join(
         ROOT, "Blender Export/amvfx_blender_export/"
               "__init__.py")).read()
     assert "## v0.238.0" in open(

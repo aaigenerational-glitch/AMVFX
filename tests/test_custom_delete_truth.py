@@ -70,19 +70,3 @@ def test_api_look_delete_reports_deleted_and_missing_is_400(user_dir):
     assert "no custom look" in payload["error"]
 
 
-def test_desktop_preset_delete_confirms_and_guards_errors():
-    assert 'confirm(`Delete custom preset' in JS
-    assert "Array.isArray(r.custom_presets)" in JS
-    assert '"Delete failed: "' in JS
-
-
-def test_desktop_look_delete_button_wired():
-    assert '<button id="look-delete">Delete custom look</button>' in HTML
-    assert '$("look-delete").addEventListener("click"' in JS
-    assert '{ name: lookName, delete: true }' in JS
-    assert 'confirm(`Delete custom look' in JS
-
-
-def test_desktop_extension_toggle_guards_errors():
-    assert "Array.isArray(r.extensions)" in JS
-    assert '"Extension toggle failed: "' in JS

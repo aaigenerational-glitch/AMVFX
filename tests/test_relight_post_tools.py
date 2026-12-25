@@ -28,7 +28,3 @@ def test_post_chain_changes_and_neutral():
                "hue_shift": 90}.get(name, 0.8)
         out = relight.relight_frame(src, passes, {name: val})
         assert not np.allclose(base, out), name
-def test_extra_tools_ui_registry():
-    js = open("desktop/renderer/app.js").read()
-    assert "RELIGHT_EXTRA_TOOLS" in js
-    assert js.count('"key":') >= 63

@@ -83,16 +83,6 @@ def test_sentence_case_buttons_and_status_wording():
     assert ready in CEP_HTML and ready in CEP_JS
 
 
-def test_desktop_headings_match_nav():
-    assert "<h2>Stage " in DESK_HTML  # renamed v0.295.0
-    assert "<h2>Models</h2>" in DESK_HTML
-    assert "Character Stage &amp; AMV Looks" not in DESK_HTML
-    assert "<h2>Model Library</h2>" not in DESK_HTML
-    # Relight empty state asks for a job folder, not a clip.
-    assert 'id="rel-empty">Pick a job folder' in DESK_HTML
-    assert 'id="gen-empty">Pick a clip' in DESK_HTML
-
-
 def test_no_stale_153_tools_user_facing():
     for surface in (CEP_HTML, DESK_HTML, APP,
                     _read("README.md"), _read("docs", "index.html"),
@@ -129,13 +119,13 @@ def test_ui_redo_summary_doc():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.308.0"
+    assert _read("VERSION").strip() == "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in _read(*rel.split("/")), rel
+        assert "0.313.1" in _read(*rel.split("/")), rel
     assert "## v0.295.0" in _read("CHANGELOG.md")

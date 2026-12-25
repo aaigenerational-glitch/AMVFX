@@ -61,7 +61,7 @@ def test_render_queue_isolated_in_both_hosts():
         assert "disabled[i].render = true" in src
         assert "could not be re-queued" in src
         # Unique temp stem, sibling pre-delete, freshness gate on
-        # the ACTUAL om.file path + DONE + non-empty (v0.308.0:
+        # the ACTUAL om.file path + DONE + non-empty (v0.313.0:
         # the guessed-.mov gate rejected Lossless .avi output):
         # a stale/partial movie is discarded, never returned.
         assert '"/AMVFX_selected_" + safe + ".mp4"' not in src

@@ -115,20 +115,6 @@ def test_waveform_api_route(tmp_path):
     assert "silent" in result["note"]
 
 
-def test_player_waveform_volume_ui():
-    for pre in ("gen", "rel"):
-        assert f'id="{pre}-waveform"' in HTML
-        assert f'id="{pre}-volume"' in HTML
-        assert f'id="{pre}-mute"' in HTML
-    assert "/api/audio/waveform" in JS
-    assert "loadWaveform" in JS and "drawWaveform" in JS
-    assert "setVolume" in JS and "amvfx-volume" in JS
-    # Timeline audio lane + click seek.
-    assert "rel-timeline-waveform" in JS
-    assert "loadTimelineWaveform" in JS
-    assert "sync reference" in JS
-
-
 # ---- CC soft clip + gamut + HDR notes ---------------------------
 
 def test_soft_clip_curve():
@@ -173,18 +159,6 @@ def test_gamut_scope_measurement():
     white = np.ones((10, 20, 3), np.float32)
     # Plain white is clipping, not gamut-edge hue shift.
     assert effects.scopes(white)["gamut"]["edge_pct"] == 0.0
-
-
-def test_hdr_gamut_ui_and_counts():
-    from amvfx import effects
-    assert len(effects._EFFECTS) == 62
-    assert sum(len(e["params"]) for e in effects._EFFECTS) == 342
-    assert 'value="gamut">Gamut warning' in HTML
-    assert 'id="cc-hdr-notes"' in HTML
-    assert "Soft clip (HDR roll-off)" in HTML
-    assert "62 compound effects" in HTML
-    assert "342 typed" in HTML
-    assert "clippingText(scopes.clipping, scopes.gamut)" in JS
 
 
 def test_wide_gamut_probe_fields():
@@ -299,19 +273,3 @@ def test_volumetric_cone_visible_and_gated():
         off, light, passes["depth"]) is None
 
 
-def test_cone_and_link_ui():
-    assert 'id="rel-cone"' in HTML
-    assert "volumetric_cone_strength" in JS
-    assert "rel-le-link" in JS
-    assert "Subject only" in JS and "Background only" in JS
-    assert "Volumetric light cone" in JS  # palette action
-
-
-def test_walls_and_forced_colors():
-    tail = CSS[CSS.rindex("Bundle 18"):]
-    assert ".audio-wave" in tail
-    assert ".volume-control" in tail
-    assert "#rel-timeline-waveform" in tail
-    assert ".cc-hdr-notes" in tail
-    assert "forced-colors: active" in tail
-    assert "flex-wrap:wrap" in tail

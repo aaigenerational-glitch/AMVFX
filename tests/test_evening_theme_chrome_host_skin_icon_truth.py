@@ -46,31 +46,6 @@ def _js_theme_bgs(src):
     return dict(re.findall(r'(\w+):\s*"(#[0-9a-f]{6})"', block))
 
 
-def test_theme_bg_maps_match_css():
-    css = _css_theme_bgs()
-    assert len(css) == 6
-    assert _js_theme_bgs(APP) == css
-    assert _js_theme_bgs(MAIN) == css
-
-
-def test_chrome_follows_theme():
-    # Renderer re-tints the UA chrome on every settings apply.
-    assert "themeMeta.setAttribute(\"content\", themeBgColor(s.theme))" \
-        in APP
-    # Electron first paint reads the saved theme, both windows.
-    assert MAIN.count("backgroundColor: savedThemeBg()") == 2
-    assert '".amvfx", "settings.json"' in MAIN
-    assert 'backgroundColor: "#0b0b14"' not in MAIN
-
-
-def test_color_scheme_dark_declared():
-    assert "color-scheme:dark" in CSS
-    assert "color-scheme:dark" in CEP_CSS
-    for page in ("index.html", "installer.html"):
-        html = read("desktop", "renderer", page)
-        assert '<meta name="color-scheme" content="dark">' in html
-
-
 def _node(script):
     r = subprocess.run(["node", "-e", script],
                        capture_output=True, text=True)
@@ -142,8 +117,8 @@ def test_icon_svgs_named():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in read(
+    assert read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in read(
         "desktop", "package.json")
     assert "## v0.295.0" in read("CHANGELOG.md")

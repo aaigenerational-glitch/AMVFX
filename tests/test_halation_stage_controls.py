@@ -47,20 +47,3 @@ def test_retro_halation_builtin_and_lut_strips_halation():
     assert np.allclose(lut, plain)  # spatial fields never enter a LUT
 
 
-def test_stage_shadow_rim_controls_wired():
-    html = (ROOT / "desktop/renderer/index.html").read_text()
-    app = (ROOT / "desktop/renderer/app.js").read_text()
-    for field in ("stage-shadow-opacity", "stage-shadow-softness",
-                  "stage-rim"):
-        assert field in html and field in app
-    for key in ("shadow_opacity", "shadow_softness", "rim_strength"):
-        assert key in app
-    cep_html = (ROOT / "AE/cep-extension/client/index.html").read_text()
-    cep_js = (ROOT / "AE/cep-extension/client/main.js").read_text()
-    for field in ("stageShadow", "stageSoft", "stageRim"):
-        assert field in cep_html and field in cep_js
-    for flag in ("--shadow-opacity", "--shadow-softness",
-                 "--rim-strength"):
-        assert flag in cep_js
-    assert "Retro Halation" in cep_html
-    assert '"halation"' in app  # desktop custom-look slider

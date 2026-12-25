@@ -168,16 +168,3 @@ def test_suggest_measures_and_recommends_keep_blinks():
         240, 1920, 1080, keep_blinks="false")["keep_blinks"] is True
 
 
-def test_desktop_and_cli_surfaces_carry_keep_blinks():
-    import pathlib
-    root = pathlib.Path(__file__).resolve().parent.parent
-    app_js = (root / "desktop/renderer/app.js").read_text()
-    index = (root / "desktop/renderer/index.html").read_text()
-    assert 'id="gen-keep-blinks" checked' in index
-    assert "gen-keep-blinks" in app_js
-    assert "keep_blinks: $(\"gen-keep-blinks\").checked" in app_js
-    api = (root / "amvfx/desktop_api.py").read_text()
-    assert "_keep_blinks(body)" in api
-    cli = (root / "amvfx/cli.py").read_text()
-    assert "--no-keep-blinks" in cli
-    assert "keep_blinks=args.keep_blinks" in cli

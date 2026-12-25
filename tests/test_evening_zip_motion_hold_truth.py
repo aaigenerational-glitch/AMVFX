@@ -98,18 +98,6 @@ def test_manual_zips_rebuilt_from_payload(tmp_path):
         in read("amvfx", "host_extensions.py")
 
 
-def test_single_guarded_reduced_motion_listener():
-    app_js = read("desktop", "renderer", "app.js")
-    assert app_js.count(
-        'reducedMotionQuery.addEventListener("change"') == 1
-    # The surviving listener is the guarded one.
-    idx = app_js.index('reducedMotionQuery.addEventListener("change"')
-    window = app_js[idx:idx + 400]
-    assert "Object.keys(state.settings).length" in window
-    assert "new Set()" in window
-    assert "syncHeroVideo()" in window
-
-
 def test_ae_hold_key_governs_only_its_own_segment():
     for parts in (("AE", "AMVFX_Panel.jsx"),
                   ("AE", "cep-extension", "host",
@@ -129,10 +117,10 @@ def test_ae_hold_key_governs_only_its_own_segment():
 
 
 def test_version_bumped_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in read("amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in read("desktop", "package.json")
-    assert 'ExtensionBundleVersion="0.308.0"' in read(
+    assert read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in read("amvfx", "__init__.py")
+    assert '"version": "0.313.1"' in read("desktop", "package.json")
+    assert 'ExtensionBundleVersion="0.313.1"' in read(
         "AE", "cep-extension", "CSXS", "manifest.xml")
-    assert '__version__ = "0.308.0"' in read(
+    assert '__version__ = "0.313.1"' in read(
         "DaVinci", "AMVFX_Resolve.py")

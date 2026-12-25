@@ -127,18 +127,6 @@ def test_shot_match_endpoint(tmp_path, monkeypatch):
     assert status == 400 and "not in the library" in result["error"]
 
 
-def test_shot_match_ui_contract():
-    for marker in ('id="cc-match-strength"', "Match strength",
-                   "Match to still", "estimate"):
-        assert marker in HTML, marker
-    for marker in ("matchToStill", "ccIsShotMatchLayer",
-                   "/api/gallery/shot-match",
-                   "queueShotMatchStrength",
-                   "shotMatchSummary"):
-        assert marker in JS, marker
-    assert ".cc-match-strength-label" in CSS
-
-
 # ---- Multi-light animation + solo -------------------------------
 
 def test_animation_every_light_keyframes():
@@ -185,74 +173,12 @@ def test_light_solo_preview_only():
     assert relight.solo_settings(s, "") is s
 
 
-def test_relight_ui_contract():
-    for marker in ('id="rel-anim-light"',
-                   'id="rel-anim-light-on"',
-                   'id="rel-anim-summary"',
-                   'id="rel-solo-clear"',
-                   "Animate lights over the clip"):
-        assert marker in HTML, marker
-    for marker in ("relAnimEntry", "relightAnimationSettings",
-                   "seedRelAnimFromSettings", "setRelightSolo",
-                   "solo_light", "light-solo:"):
-        assert marker in JS, marker
-    assert ".solo-btn" in CSS and ".light-row.soloed" in CSS
-
-
 # ---- Generate batch queue ---------------------------------------
 
-@needs_node
-def test_js_queue_summary_helper():
-    m = re.search(r"function queueClipSummary\(.*?^\}\n", JS,
-                  re.S | re.M)
-    assert m
-    script = m.group(0) + """
-console.log(JSON.stringify({
-  a: queueClipSummary({input: "/x/clipA.mp4", profile: "lite",
-    speed_profile: "ultra", output_mode: "sequence",
-    passes: ["alpha", "depth"], start_frame: 10,
-    end_frame: 90, max_width: 1280}),
-  b: queueClipSummary({input: "C:\\\\clips\\\\b.mov",
-    profile: "gpu", speed_profile: "quality",
-    output_mode: "video", video_container: "mov",
-    video_codec: "prores", passes: null}),
-}));"""
-    r = subprocess.run(["node", "-e", script],
-                       capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0, r.stderr
-    out = json.loads(r.stdout)
-    assert out["a"]["name"] == "clipA.mp4"
-    assert "alpha+depth" in out["a"]["summary"]
-    assert "frames 10–90" in out["a"]["summary"]
-    assert out["b"]["name"] == "b.mov"
-    assert "mov/prores" in out["b"]["summary"]
-    assert "profile passes" in out["b"]["summary"]
-
-
-def test_queue_ui_contract():
-    for marker in ('id="gen-queue-add"', 'id="gen-queue-run"',
-                   'id="gen-queue-list"',
-                   'id="gen-queue-progress"', "Batch queue"):
-        assert marker in HTML, marker
-    for marker in ("generatePayload", "addQueuedClip",
-                   "editQueuedClip", "runGenQueue",
-                   "applyPayloadToGenerateForm",
-                   "Already queued with identical settings"):
-        assert marker in JS, marker
-    assert ".gen-queue-row" in CSS
-    # Walls: queue rows wrap, forced-colors restates them in the
-    # final stylesheet block.
-    assert "flex-wrap:wrap" in CSS
-    tail = CSS[CSS.rindex("@media (forced-colors: active)"):]
-    for marker in (".gen-queue-row", ".gen-queue-fill",
-                   ".solo-btn", ".light-row.soloed"):
-        assert marker in tail, marker
-
-
 def test_version_bundle16():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read(
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
     assert "v0.295.0" in _read("CHANGELOG.md")

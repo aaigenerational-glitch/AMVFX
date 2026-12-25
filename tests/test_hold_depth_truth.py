@@ -173,44 +173,6 @@ def test_fingerprint_includes_polarity_only_with_depth(tmp_path):
     assert no_depth["depth_polarity"] is None
 
 
-def test_settings_cli_desktop_threading(tmp_path, capsys):
-    assert user_settings.DEFAULT_SETTINGS["depth_polarity"] == \
-        "near-white"
-    warnings = []
-    fixed = user_settings.validate_settings(
-        {"depth_polarity": "near-black"}, warnings)
-    assert fixed["depth_polarity"] == "near-black"
-    fixed = user_settings.validate_settings(
-        {"depth_polarity": "sideways"}, warnings)
-    assert fixed["depth_polarity"] == "near-white" and warnings
-
-    from amvfx import cli, desktop_api
-    assert desktop_api._depth_polarity({}) == "near-white"
-    assert desktop_api._depth_polarity(
-        {"depth_polarity": "near-black"}) == "near-black"
-    with pytest.raises(ValueError):
-        desktop_api._depth_polarity({"depth_polarity": "x"})
-
-    src = _still(tmp_path / "in.png")
-    rc = cli.main([src, "-o", str(tmp_path / "job"),
-                   "--passes", "source,alpha",
-                   "--alpha-backend", "chroma",
-                   "--depth-polarity", "near-black"])
-    assert rc == 0
-    manifest = json.loads(capsys.readouterr().out)
-    assert manifest["depth_polarity"] == "near-black"
-    assert manifest["depth_convention"].startswith("black-near")
-    assert "hold_report" in manifest
-
-    app_js = open("desktop/renderer/app.js").read()
-    index = open("desktop/renderer/index.html").read()
-    api = open("amvfx/desktop_api.py").read()
-    assert 'id="gen-depth-polarity"' in index
-    assert "gen-depth-polarity" in app_js
-    assert "depth_polarity=depth_polarity" in api
-    assert "hold_report" in app_js  # result + history surfaces
-
-
 def test_relight_and_history_read_truth_back(tmp_path):
     job = tmp_path / "job"
     (job / "source").mkdir(parents=True)

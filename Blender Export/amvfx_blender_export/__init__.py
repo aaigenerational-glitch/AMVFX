@@ -103,7 +103,7 @@ scenes/strips are never clobbered. Panel sections follow the
 desktop mode order at host scale (Generate / Relight / Stage /
 Color / Timeline / Export).
 
-Visibility/feedback (v0.308.0): the panel is a parent
+Visibility/feedback (v0.311.0): the panel is a parent
 (AMVFX_PT_workspace -- a new bl_idname, resetting any persisted
 collapsed state from the old monolith) with Generate/Relight/
 Stage/Color/Timeline/Export subpanels (Generate and Export
@@ -158,7 +158,7 @@ _persistent = bpy.app.handlers.persistent if bpy is not None \
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 308, 0),
+    "version": (0, 313, 1),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -2114,7 +2114,7 @@ class AMVFXProps(PropertyGroup):
 
 
 # --------------------------------------------------------------------------
-# visibility / feedback helpers (v0.308.0)
+# visibility / feedback helpers (v0.311.0)
 # --------------------------------------------------------------------------
 # Audit root causes: builders succeeded invisibly (VSE/compositor
 # stacks built in a scene/editor the user was not looking at, the
@@ -2580,6 +2580,12 @@ def _reveal_plate(context, obj):
             pass
         try:
             other.hide_set(True)
+        except Exception:
+            pass
+        try:
+            # hide_viewport/hide_set leave the render
+            # untouched; F12 still showed the cube.
+            other.hide_render = True
         except Exception:
             pass
         notes.append(
@@ -3299,6 +3305,11 @@ def build_key_light(context):
         arrow = context.active_object
         arrow.name = ARROW_NAME
     arrow.location = pos * 2.2
+    # Planning gizmo: never in the final render.
+    try:
+        arrow.hide_render = True
+    except Exception:
+        pass
     arrow.rotation_mode = "QUATERNION"
     # cone apex is +Z: aim +Z along the travel direction
     arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
@@ -3421,6 +3432,11 @@ def build_fill_light(context):
         arrow = context.active_object
         arrow.name = FILL_ARROW_NAME
     arrow.location = pos * 2.2
+    # Planning gizmo: never in the final render.
+    try:
+        arrow.hide_render = True
+    except Exception:
+        pass
     arrow.rotation_mode = "QUATERNION"
     # cone apex is +Z: aim +Z along the travel direction
     arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
@@ -3547,6 +3563,11 @@ def build_rim_light(context):
         arrow = context.active_object
         arrow.name = RIM_ARROW_NAME
     arrow.location = pos * 2.2
+    # Planning gizmo: never in the final render.
+    try:
+        arrow.hide_render = True
+    except Exception:
+        pass
     arrow.rotation_mode = "QUATERNION"
     # cone apex is +Z: aim +Z along the travel direction
     arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
@@ -3678,6 +3699,11 @@ def build_background_light(context):
         arrow = context.active_object
         arrow.name = BG_ARROW_NAME
     arrow.location = pos * 2.2
+    # Planning gizmo: never in the final render.
+    try:
+        arrow.hide_render = True
+    except Exception:
+        pass
     arrow.rotation_mode = "QUATERNION"
     # cone apex is +Z: aim +Z along the travel direction
     arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
@@ -3816,6 +3842,11 @@ def build_second_background_light(context):
         arrow = context.active_object
         arrow.name = BG2_ARROW_NAME
     arrow.location = pos * 2.2
+    # Planning gizmo: never in the final render.
+    try:
+        arrow.hide_render = True
+    except Exception:
+        pass
     arrow.rotation_mode = "QUATERNION"
     # cone apex is +Z: aim +Z along the travel direction
     arrow.rotation_quaternion = direction.to_track_quat("Z", "Y")
@@ -6689,7 +6720,7 @@ def _draw_wrapped(layout, text, width=54):
 
 
 class AMVFX_PT_panel(Panel):
-    """Parent panel. bl_idname is NEW in v0.308.0
+    """Parent panel. bl_idname is NEW in v0.311.0
     (AMVFX_PT_workspace, was AMVFX_PT_panel): Blender persists
     collapsed state by bl_idname, so the old monolith could stay
     collapsed/invisible forever; a new id resets that state.
@@ -7599,6 +7630,7 @@ def _build_vse_from_timeline(context, tl, headline,
     """Shared VSE builder: Timeline Stacks and Export pieces
     import build identical strips from the same timeline
     document (new scene, never clobbers an existing one)."""
+    extra_warnings = list(extra_warnings)
     try:
         plan = timeline_to_vse_plan(tl)
     except ValueError as exc:
@@ -7626,7 +7658,20 @@ def _build_vse_from_timeline(context, tl, headline,
                     row["blender_start"])
                 if row["media_kind"] == "sequence" \
                         and len(row["files"]) > 1:
-                    _extend_image_strip(strip, row)
+                    if not _extend_image_strip(strip, row):
+                        extra_warnings.append(
+                            f"{row['name']}: this Blender would "
+                            "not extend the image strip to its "
+                            f"{len(row['files'])} sequence "
+                            "frames -- the strip holds frame 1; "
+                            "use the compositor stack for "
+                            "animated sequences")
+                if row["media_kind"] == "movie":
+                    extra_warnings.append(
+                        f"{row['name']}: movie strip is "
+                        "video-only (no sound strip added) -- "
+                        "add audio by hand if the clip has "
+                        "sound")
             elif row["media_kind"] == "color":
                 strip = sequences.new_effect(
                     row["name"], "COLOR", row["channel"],
@@ -7791,15 +7836,22 @@ def _build_compositor_from_timeline(context, tl, headline,
                 node.mute = True
             except Exception:
                 pass
-        user = getattr(node, "image_user", None)
-        if user is not None:
+        # CompositorNodeImage/MovieClip carry frame timing on
+        # the NODE (frame_duration/start/offset/auto-refresh);
+        # image_user is the ShaderNodeTexImage API, so writing
+        # only there was a silent no-op in real Blender and
+        # trimmed/offset layers played from host defaults.
+        # Write both targets when present.
+        for target in (node, getattr(node, "image_user", None)):
+            if target is None:
+                continue
             for attr, value in (
                     ("frame_duration", row["frame_duration"]),
                     ("frame_start", row["frame_start"]),
                     ("frame_offset", row["frame_offset"]),
                     ("use_auto_refresh", True)):
                 try:
-                    setattr(user, attr, value)
+                    setattr(target, attr, value)
                 except Exception:
                     pass
         sources[row["id"]] = node
@@ -7813,8 +7865,31 @@ def _build_compositor_from_timeline(context, tl, headline,
         if source is None:
             continue
         if current is None:
-            current = source
-            continue
+            if merge["merge"] == "base" and (
+                    merge["fac"] < 0.999
+                    or merge["blend"] not in ("normal", "")):
+                # Base opacity/blend was recorded in the plan
+                # then dropped: bottom layer rendered opaque
+                # normal. Composite it over transparent black
+                # so fac/blend mean what VSE/Resolve mean.
+                bg_node = tree.nodes.new("CompositorNodeRGB")
+                bg_node.name = "AMVFX_TL_BaseTransparent"
+                bg_node.label = "Transparent (base blend)"
+                sock = _socket_by_name(
+                    bg_node.outputs, ("Image",))
+                if sock is not None:
+                    sock.default_value = (0.0, 0.0, 0.0, 0.0)
+                current = bg_node
+                merge = dict(merge)
+                merge["merge"] = (
+                    "alpha_over"
+                    if row.get("compositor_blend") is None
+                    else "mix")
+                merge["blend_type"] = row.get(
+                    "compositor_blend")
+            else:
+                current = source
+                continue
         if merge["merge"] == "alpha_over":
             node = tree.nodes.new("CompositorNodeAlphaOver")
             bg_name, fg_name = "Background", "Foreground"

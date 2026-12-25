@@ -398,7 +398,7 @@ def _collect_stage(tl, job_dir, add, skipped, total):
                       "multiply over the plate in the host"]))
 
 
-def export_pieces(tl, out_dir, job_dir=None, groups=None,
+def _export_pieces_into(tl, out_dir, job_dir=None, groups=None,
                   output_mode="sequence", video_container="mp4",
                   video_codec="h264", start_frame=0,
                   end_frame=None, progress=None,
@@ -467,8 +467,9 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
                 from .pipeline import CancelledError
                 raise CancelledError(
                     f"export pieces cancelled at piece "
-                    f"{piece['id']!r} frame {frame}; pieces "
-                    "already written stay, manifest not written")
+                    f"{piece['id']!r} frame {frame}; the "
+                    "previous export in the destination is "
+                    "untouched")
             image = piece["render"](frame, notes)
             if image is None:
                 missing_frames += 1
@@ -524,8 +525,8 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
                 raise RuntimeError(
                     f"video encode failed for piece "
                     f"{piece['id']!r} ({video_container}/"
-                    f"{video_codec}); sequence pieces already "
-                    "written stay")
+                    f"{video_codec}); the previous export in "
+                    "the destination is untouched")
             entry["path"] = movie
             entry["format"] = f"{video_container}/{video_codec}"
             if piece["alpha"] and video_codec not in (
@@ -579,3 +580,113 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
                 f"host layouts from manifest failed: {exc}"]))
     return {**manifest, "out_dir": out, "manifest_path": path,
             "host_layouts": host_layouts}
+
+
+_MANAGED_LAYOUTS = ("manifest.json", "AMVFX_Fusion.setting",
+                    "AMVFX_Nuke.nk", "_clean_plate_src")
+_VIDEO_CONTAINERS = ("mp4", "mov", "mkv", "webm")
+
+
+def _old_managed_names(out, new_pieces):
+    """Top-level names a previous export owns in ``out``: every
+    piece path in its manifest, the manifest/layouts, and the
+    alternate-mode form of each new piece (sequence dir vs
+    movie) so a mode/group switch never leaks stale outputs.
+    User files not named by a manifest are never touched."""
+    names = set(_MANAGED_LAYOUTS)
+    try:
+        with open(os.path.join(out, "manifest.json")) as f:
+            old = json.load(f)
+        for piece in old.get("pieces") or []:
+            path = str(piece.get("path") or "")
+            top = path.split("/")[0].split("\\")[0]
+            if top and top not in (".", ".."):
+                names.add(top)
+            pid = str(piece.get("id") or "")
+            if pid:
+                names.add(pid)
+                names.update(f"{pid}.{c}"
+                             for c in _VIDEO_CONTAINERS)
+    except (OSError, ValueError, AttributeError):
+        pass
+    for piece in new_pieces:
+        pid = str(piece.get("id") or "")
+        if pid:
+            names.add(pid)
+            names.update(f"{pid}.{c}" for c in _VIDEO_CONTAINERS)
+    return names
+
+
+def export_pieces(tl, out_dir, job_dir=None, groups=None,
+                  output_mode="sequence", video_container="mp4",
+                  video_codec="h264", start_frame=0,
+                  end_frame=None, progress=None,
+                  cancel_event=None):
+    """Render the selected piece groups + manifest.json.
+
+    Staged publish: pieces render into a hidden staging folder
+    inside the destination and only swap in once every piece,
+    the manifest and the host layouts are complete. A cancel or
+    failure leaves any previous export byte-for-byte intact
+    (its manifest never describes a half-overwritten mix), and
+    a successful re-export removes the previous export's
+    managed pieces that the new selection/mode no longer
+    produces. Returns the manifest dict."""
+    out = os.path.realpath(str(out_dir))
+    job = os.path.realpath(job_dir or tl.get("job_dir") or "")
+    if job and (out == job or out.startswith(job + os.sep)):
+        raise ValueError(
+            f"export output {out_dir!r} is inside the job "
+            f"folder {job!r}; choose a folder outside it so "
+            "the passes being read are never overwritten")
+    os.makedirs(out, exist_ok=True)
+    staging = tempfile.mkdtemp(
+        prefix=".amvfx-pieces-staging-", dir=out)
+    try:
+        report = _export_pieces_into(
+            tl, staging, job_dir=job_dir, groups=groups,
+            output_mode=output_mode,
+            video_container=video_container,
+            video_codec=video_codec, start_frame=start_frame,
+            end_frame=end_frame, progress=progress,
+            cancel_event=cancel_event)
+        managed = _old_managed_names(out, report["pieces"])
+        backup = os.path.join(staging, ".old-backup")
+        os.makedirs(backup)
+        moved_old, moved_new = [], []
+        try:
+            for name in sorted(managed):
+                src = os.path.join(out, name)
+                if os.path.lexists(src):
+                    os.replace(src, os.path.join(backup, name))
+                    moved_old.append(name)
+            for name in sorted(os.listdir(staging)):
+                if name == ".old-backup":
+                    continue
+                os.replace(os.path.join(staging, name),
+                           os.path.join(out, name))
+                moved_new.append(name)
+        except BaseException:
+            for name in moved_new:
+                target = os.path.join(out, name)
+                if os.path.isdir(target) and not os.path.islink(target):
+                    shutil.rmtree(target, ignore_errors=True)
+                elif os.path.lexists(target):
+                    os.unlink(target)
+            for name in moved_old:
+                os.replace(os.path.join(backup, name),
+                           os.path.join(out, name))
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    report["out_dir"] = out
+    report["manifest_path"] = os.path.join(out, "manifest.json")
+    layouts = report.get("host_layouts")
+    if isinstance(layouts, dict):
+        for key in ("export_dir", "fusion", "nuke"):
+            if layouts.get(key):
+                layouts[key] = layouts[key].replace(staging, out)
+        if layouts.get("paths"):
+            layouts["paths"] = [p.replace(staging, out)
+                                for p in layouts["paths"]]
+    return report

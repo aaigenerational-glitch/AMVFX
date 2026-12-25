@@ -34,16 +34,6 @@ def _read(*parts):
 JS = _read("desktop", "renderer", "app.js")
 
 
-def test_timeline_save_guards_unconfirmed_reply():
-    start = JS.index("async function saveTimelineToLibrary()")
-    body = JS[start:JS.index("async function renderTimelineJob()",
-                             start)]
-    assert "if (!r || r.error || !r.saved)" in body
-    assert "did not confirm a saved timeline" in body
-    # The success dereference stays, now behind the guard.
-    assert body.index("!r.saved") < body.index("r.saved.name")
-
-
 def test_summary_doc_complete_through_bundle25():
     doc = _read("docs", "UI_REDO_SUMMARY_2026-12-21.md")
     assert "v0.259.0–v0.283.0" in doc
@@ -55,8 +45,8 @@ def test_summary_doc_complete_through_bundle25():
 
 
 def test_version_truth():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read(
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")

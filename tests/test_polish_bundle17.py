@@ -293,53 +293,10 @@ def test_stage_api_multi_character(tmp_path):
 
 # ---- UI contract --------------------------------------------------
 
-def test_timeline_ui_contract():
-    for marker in ("addTimelineMarker", "gotoTimelineMarker",
-                   "applyTimelineTransition",
-                   "rippleTimelineTrim", "rel-tl-marker-add",
-                   "rel-tl-transition", "rel-tl-ripple-apply",
-                   "tl-marker-chip", "tl-transition-",
-                   "Alt = ripple"):
-        assert marker in JS, marker
-    assert ".tl-marker-chip" in CSS
-    assert ".tl-transition-cross_dissolve" in CSS
-
-
-def test_cc_group_and_grade_ui_contract():
-    for marker in ('id="cc-group"', 'id="cc-copy-grade"',
-                   'id="cc-paste-grade"'):
-        assert marker in HTML, marker
-    for marker in ("ccGroupSelected", "ccUngroupSelected",
-                   "ccMoveLayerIntoGroup", "ccRemoveFromGroup",
-                   "ccCopyGrade", "ccPasteGrade",
-                   "amvfx-grade", "ccRenderGroupCard",
-                   "Move layer into this group"):
-        assert marker in JS, marker
-    assert ".cc-group-children" in CSS
-
-
-def test_stage_multi_ui_contract():
-    for marker in ('id="stage-add-character"',
-                   'id="stage-extras"',
-                   'id="stage-depth-order"'):
-        assert marker in HTML, marker
-    for marker in ("addStageCharacter", "collectStageExtras",
-                   "renderStageExtras", "back-to-front"):
-        assert marker in JS, marker
-    assert ".stage-extra-row" in CSS
-    # Walls: new rows wrap; forced-colors restates them in the
-    # final stylesheet block.
-    assert "flex-wrap:wrap" in CSS
-    tail = CSS[CSS.rindex("@media (forced-colors: active)"):]
-    for marker in (".tl-marker-chip", ".stage-extra-row",
-                   ".cc-group", ".tl-transition"):
-        assert marker in tail, marker
-
-
 def test_version_bundle17():
-    assert _read("VERSION").strip() == "0.308.0"
-    assert '__version__ = "0.308.0"' in _read(
+    assert _read("VERSION").strip() == "0.313.1"
+    assert '__version__ = "0.313.1"' in _read(
         "amvfx", "__init__.py")
-    assert '"version": "0.308.0"' in _read(
+    assert '"version": "0.313.1"' in _read(
         "desktop", "package.json")
     assert "v0.295.0" in _read("CHANGELOG.md")

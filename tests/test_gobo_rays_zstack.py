@@ -174,18 +174,3 @@ def test_vram_mode_labels():
     assert "vram_mode" in suggest.suggest()
 
 
-def test_surfaces_carry_gobo_rays_zstack():
-    root = os.path.join(os.path.dirname(__file__), "..")
-    def read(*parts):
-        with open(os.path.join(root, *parts), encoding="utf-8") as f:
-            return f.read()
-    assert "rel-gobo" in read("desktop", "renderer", "index.html")
-    assert "gobo_pattern" in read("desktop", "renderer", "app.js")
-    cep = read("AE", "cep-extension", "client", "main.js")
-    assert "anime_window" in cep and "god_rays_strength" in cep
-    assert "amvfxBuildZStackJson" in read(
-        "AE", "cep-extension", "host", "AMVFX_Host.jsx")
-    panel = read("AE", "AMVFX_Panel.jsx")
-    assert "Anime Window" in panel and "btnZStack" in panel
-    assert "Z-Stack" in read("Blender Export",
-                             "amvfx_blender_export", "__init__.py")

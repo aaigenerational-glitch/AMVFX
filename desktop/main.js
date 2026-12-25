@@ -499,11 +499,36 @@ ipcMain.handle("pick-folder", async (e) => {
   const r = await showOpen(e, { properties: ["openDirectory"] });
   return r.canceled ? "" : r.filePaths[0];
 });
-ipcMain.handle("save-file", async (e, defaultName) => {
+// Format-aware save dialog (G5, UI redo): saveFile(name) keeps
+// the old PNG-only behaviour; saveFile(name, filters) takes
+// Electron filter objects ({name, extensions:[bare exts]}) so
+// Export/Stage can offer video/sequence names. Filters are
+// sanitised here -- the renderer cannot inject dialog options.
+function cleanSaveFilters(filters) {
+  if (!Array.isArray(filters)) return null;
+  const clean = [];
+  for (const f of filters.slice(0, 8)) {
+    if (!f || typeof f !== "object") continue;
+    const extensions = (Array.isArray(f.extensions)
+      ? f.extensions : [])
+      .map((x) => String(x).replace(/^\./, "").toLowerCase())
+      .filter((x) => /^[a-z0-9]{1,10}$/.test(x))
+      .slice(0, 12);
+    if (!extensions.length) continue;
+    clean.push({
+      name: typeof f.name === "string" && f.name.trim()
+        ? f.name.trim().slice(0, 60) : extensions.join(", "),
+      extensions,
+    });
+  }
+  return clean.length ? clean : null;
+}
+ipcMain.handle("save-file", async (e, defaultName, filters) => {
   const win = senderWindow(e);
   const options = {
     defaultPath: defaultName || "amvfx-stage.png",
-    filters: [{ name: "PNG image", extensions: ["png"] }],
+    filters: cleanSaveFilters(filters) ||
+      [{ name: "PNG image", extensions: ["png"] }],
   };
   const r = win ? await dialog.showSaveDialog(win, options)
                 : await dialog.showSaveDialog(options);

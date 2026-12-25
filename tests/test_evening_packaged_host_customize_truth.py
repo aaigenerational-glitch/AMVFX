@@ -55,13 +55,6 @@ def test_packaged_extra_resources_cover_runtime_payload():
                    for f in res["desktop"]["filter"])
 
 
-def test_sync_skipped_is_not_success():
-    assert 'e.status === "error" || e.status === "skipped"' in APP_JS
-    assert APP_JS.count('"skipped"') >= 2  # sync button + update apply
-    # v0.289.0: + packaged-blocked branch in installer install
-    assert INSTALLER.count('e.status === "skipped"') == 3
-
-
 def test_cep_icons_regenerate_when_any_of_four_missing(tmp_path):
     from amvfx import host_extensions
     app = tmp_path / "app"
@@ -82,22 +75,6 @@ def test_cep_icons_regenerate_when_any_of_four_missing(tmp_path):
                        ("IconDark.png", 23), ("IconDark@2X.png", 46)):
         with Image.open(images / name) as img:
             assert img.size == (size, size), name
-
-
-def test_extensions_tab_version_and_present_truth(tmp_path, monkeypatch):
-    from amvfx import settings as user_settings
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / "VERSION").write_text("9.9.9\n")
-    exts = {e["id"]: e
-            for e in user_settings.list_extensions(str(tmp_path))}
-    # Built-ins ship/sync at the app version, not registry "1.0".
-    assert exts["blender"]["version"] == "9.9.9"
-    assert exts["ae-cep"]["version"] == "9.9.9"
-    # No payload in this app dir: present is False, and the card
-    # must say so instead of "enabled".
-    assert exts["blender"]["present"] is False
-    assert "payload missing" in APP_JS
-    assert "e.present === false" in APP_JS
 
 
 def test_cep_theme_resets_accent_to_theme_pair():

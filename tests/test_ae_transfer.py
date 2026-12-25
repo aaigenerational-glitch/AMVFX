@@ -429,14 +429,6 @@ def test_api_hosts_and_transfer_routes(tmp_path, user_dir,
     assert code == 400 and "timeline" in payload["error"]
 
 
-def test_studio_export_send_button_wip():
-    assert "Send to After Effects (WIP)" in APP_JS
-    assert 'id=\\"rel-send-ae\\"' in APP_JS
-    assert '"/api/transfer/ae"' in APP_JS
-    assert "never claims sent without" in APP_JS
-    assert 'groupBody("export", "Export")' in APP_JS
-
-
 # ---- syntax + version ----------------------------------------------
 @pytest.mark.skipif(not shutil.which("node"),
                     reason="node not available")
@@ -458,15 +450,15 @@ def test_jsx_and_client_syntax(tmp_path, user_dir):
 
 
 def test_version_0_254_0_everywhere():
-    assert read("VERSION").strip() == "0.308.0"
+    assert read("VERSION").strip() == "0.313.1"
     from amvfx import __version__
-    assert __version__ == "0.308.0"
+    assert __version__ == "0.313.1"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.308.0" in read(*rel.split("/")), rel
-    assert "(0, 308, 0)" in read(
+        assert "0.313.1" in read(*rel.split("/")), rel
+    assert "(0, 313, 1)" in read(
         "Blender Export", "amvfx_blender_export", "__init__.py")
     assert "## v0.254.0" in read("CHANGELOG.md")

@@ -6,7 +6,13 @@ stdout ("AMVFX_API_PORT=<n>"). The renderer talks JSON to /api/* and
 loads job images through /file?path=... (restricted to image files).
 
 Endpoints:
-  GET  /api/status            version, settings, presets, extensions
+  GET  /api/status            version, settings, presets, extensions,
+                              pass catalogue (``passes``)
+  POST /api/clip-frame        {path, frame?, max_width?} -> extracted
+                              still frame for any clip/image (G1)
+  GET  /api/job-info          ?job_dir= -> one-call job summary (G2)
+  POST /api/timeline/frame    {timeline, frame, preview_width?} ->
+                              composite frame at the playhead (G4)
   GET  /api/history           recent generate jobs (+ on-disk truth)
   POST /api/history/clear     clear recent generate jobs
   POST /api/settings          save customization/update preferences
@@ -1318,7 +1324,8 @@ def _run_job(kind, body, progress, cancel_event=None):
             export_fps=body.get("export_fps") or 0,
             source_pass=body.get("source_pass") or "source",
             progress=progress, cancel_event=cancel_event,
-            frame_range=body.get("frame_range"))
+            frame_range=body.get("frame_range"),
+            colour_mgmt=body.get("colour_mgmt"))
     if kind == "timeline-render":
         from . import timeline as timeline_mod
         tl = body.get("timeline")
@@ -1511,6 +1518,48 @@ def _extension_sync_status():
         return [], f"host sync status unavailable: {exc}"
 
 
+# Pass catalogue (G3, UI redo v0.313.0): labels/descriptions used
+# to live only in the old renderer, so hosts and the new shell had
+# no shared truth. Order/profile come from pipeline.ALL_PASSES /
+# LITE_PASSES; wording kept from the old PASS_CARDS.
+PASS_CATALOGUE = [
+    {"id": "source", "label": "Source", "profile": "lite",
+     "description": "Your original frames, copied into the job."},
+    {"id": "alpha", "label": "Alpha", "profile": "lite",
+     "description": "Character matte — white is subject, black "
+                    "is not."},
+    {"id": "depth", "label": "Depth", "profile": "lite",
+     "description": "Near/far map that drives shadows, fog and "
+                    "focus."},
+    {"id": "normal", "label": "Normal", "profile": "lite",
+     "description": "Surface direction as RGB — the main relight "
+                    "input."},
+    {"id": "basecolor", "label": "Base colour", "profile": "gpu",
+     "description": "Flat colour with the shading removed "
+                    "(Marigold)."},
+    {"id": "roughness", "label": "Roughness", "profile": "gpu",
+     "description": "How rough each surface is — sharp vs soft "
+                    "specular."},
+    {"id": "metallic", "label": "Metallic", "profile": "gpu",
+     "description": "Metal vs non-metal, for tinted reflections."},
+    {"id": "specular", "label": "Specular", "profile": "gpu",
+     "description": "Highlight strength map for glossy relighting."},
+    {"id": "ao", "label": "Ambient occlusion", "profile": "lite",
+     "description": "Contact shading in creases and under the "
+                    "chin/hair."},
+]
+
+
+def pass_catalogue():
+    """Catalogue rows in pipeline order, profile truth checked
+    against pipeline so the two can never drift silently."""
+    from .pipeline import ALL_PASSES, LITE_PASSES
+    by_id = {row["id"]: row for row in PASS_CATALOGUE}
+    return [{**by_id[pid],
+             "profile": "lite" if pid in LITE_PASSES else "gpu"}
+            for pid in ALL_PASSES if pid in by_id]
+
+
 def status_payload():
     from . import __version__, devices, models_library, relight
     from . import output_module
@@ -1523,6 +1572,7 @@ def status_payload():
     return {
         "version": __version__,
         "app_dir": APP_DIR,
+        "passes": pass_catalogue(),
         "settings": settings,
         # Validated one-click Output Module setups (bundle 22);
         # the renderer applies exactly these values.
@@ -1717,18 +1767,23 @@ def _preview_passes(job_dir, index, max_width):
     Dragging the key light used to re-read and re-decode every
     full-res pass PNG and shade at full resolution on every move
     (~13 s/frame measured on a synthetic 1080p all-passes job).
-    Cache key includes each pass file's mtime/size, so a
-    regenerated job never previews stale passes."""
+    Cache key includes each pass file's path/mtime/size AND the
+    manifest depth polarity, so a regenerated job never previews
+    stale passes. Polarity matters on its own: the cached depth
+    is flipped by ``internal_depth_frame`` per the manifest, so a
+    polarity-only manifest change (depth file untouched) used to
+    preview the wrongly-oriented depth forever (v0.310.0)."""
     from . import relight
     import cv2
-    sig = []
+    sig = [("depth_polarity", relight.job_depth_polarity(job_dir))]
     for name in relight.PASS_NAMES:
         files = relight._seq_files(job_dir, name)
         path = files[min(index, len(files) - 1)] if files else \
             relight._video_path(job_dir, name)
         if path and os.path.isfile(path):
             st = os.stat(path)
-            sig.append((name, st.st_mtime_ns, st.st_size))
+            sig.append((name, os.path.abspath(path),
+                        st.st_mtime_ns, st.st_size))
     # EXR-only jobs have no sequence/video pass files, so the
     # signature above was empty and a regenerated EXR (same folder,
     # same index) previewed the stale cached passes forever.
@@ -1861,6 +1916,313 @@ def _preview_dir():
     path = os.path.join(user_settings.user_dir(), "previews")
     os.makedirs(path, exist_ok=True)
     return path
+
+
+_CLIP_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp",
+                    ".bmp", ".avif", ".tif", ".tiff"}
+_CLIP_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+
+
+def _preview_width_field(body, default=960):
+    raw = body.get("max_width", body.get("preview_width", default))
+    if raw is None or raw == "":
+        raw = default
+    if isinstance(raw, str) and raw.strip().lstrip("+-").isdigit():
+        raw = int(raw)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+            or raw != raw or raw in (float("inf"), float("-inf")) \
+            or raw != int(raw):
+        raise ValueError(
+            f"bad max_width {raw!r} - use 0 for full width or a "
+            "whole number of pixels between 160 and 3840")
+    raw = int(raw)
+    if raw != 0 and not 160 <= raw <= 3840:
+        raise ValueError(
+            f"max_width {raw} is outside 160-3840 (0 = full width)")
+    return raw
+
+
+def clip_frame(body):
+    """G1: extract one still frame from an arbitrary clip/image.
+
+    This is the never-empty-preview guarantee: a ProRes/HEVC/alpha
+    .mov Chromium cannot decode still shows an engine-extracted
+    frame (same OpenCV decode Generate uses, so preview truth =
+    generate truth), cached under the previews dir keyed by
+    path+mtime+size+frame+width. Undecodable files raise a named
+    error -- the shell shows it in the preview area, never black.
+    """
+    from . import io_utils
+    path = body.get("path")
+    if not path or not isinstance(path, str):
+        raise KeyError("path")
+    if os.path.isdir(path):
+        raise ValueError(
+            f"{path!r} is a folder, not a clip - pick a video or "
+            "image file (for a generated job, open the job folder "
+            "instead)")
+    if not os.path.isfile(path):
+        raise ValueError(f"clip not found: {path}")
+    parent = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(parent) in _PASS_SUBDIRS and os.path.isfile(
+            os.path.join(os.path.dirname(parent), "manifest.json")):
+        raise ValueError(
+            f"{path!r} is a generated pass frame inside a job "
+            "folder - open the job folder so every studio sees the "
+            "whole job, not one pass file")
+    requested = _frame_index(body)
+    max_width = _preview_width_field(body, default=960)
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in _CLIP_IMAGE_EXTS | _CLIP_VIDEO_EXTS:
+        raise ValueError(
+            f"unsupported clip type {ext or '(no extension)'!r} - "
+            "AMVFX previews mp4/mov/mkv/webm/m4v/avi video and "
+            "png/jpg/gif/webp/bmp/avif/tif images")
+    stat = os.stat(path)
+    digest = hashlib.sha256(
+        f"{os.path.abspath(path)}|{stat.st_mtime_ns}|{stat.st_size}"
+        f"|{requested}|{max_width}".encode()).hexdigest()[:24]
+    frame_path = os.path.join(
+        _preview_dir(), f"clip_frame_{digest}.png")
+    cached = os.path.isfile(frame_path)
+    warnings = []
+
+    if ext in _CLIP_IMAGE_EXTS:
+        info = io_utils.probe_image(path)
+        clamped = 0
+        if requested != 0:
+            warnings.append(
+                f"frame index {requested} requested from a still "
+                "image; showing its only frame (index 0)")
+        if not cached:
+            rgb, alpha = io_utils.load_image_rgba(
+                path, max_width=max_width)
+            if info["has_alpha"]:
+                import numpy as np
+                io_utils.save_png_rgba(
+                    frame_path,
+                    np.dstack([rgb, alpha]).astype(np.float32))
+            else:
+                io_utils.save_png(frame_path, rgb)
+        return {"path": path, "frame_path": frame_path,
+                "frame": clamped, "requested_frame": requested,
+                "frame_count": 1, "fps": None,
+                "width": info["width"], "height": info["height"],
+                "kind": "image", "has_alpha": bool(info["has_alpha"]),
+                "cached": cached, "warnings": warnings}
+
+    import cv2
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        cap.release()
+        raise ValueError(
+            f"could not decode {os.path.basename(path)} - the "
+            "codec inside this file is not one AMVFX can read. "
+            "Re-export it as H.264 MP4 or ProRes MOV from your "
+            "editor, then pick that file")
+    try:
+        try:
+            count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        except Exception:
+            count = 0
+        fps, fps_fallback = io_utils.sane_fps(
+            cap.get(cv2.CAP_PROP_FPS))
+        if fps_fallback:
+            warnings.append(
+                "the file does not report a usable frame rate; "
+                f"preview timing assumes {fps:g} fps")
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        clamped = requested
+        if count > 0:
+            clamped = max(0, min(requested, count - 1))
+            warn = _frame_clamp_warning(requested, clamped, count)
+            if warn:
+                warnings.append(warn)
+        else:
+            clamped = max(0, requested)
+        if not cached:
+            # Sequential decode (exact on keyframe-seek codecs,
+            # like extract_frames); keep the last decoded frame so
+            # a container that over-promises its frame count still
+            # previews its real last frame, named.
+            frame = None
+            idx = 0
+            while idx <= clamped:
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    break
+                frame = bgr
+                idx += 1
+            if frame is None:
+                raise ValueError(
+                    f"could not decode any frame from "
+                    f"{os.path.basename(path)} - the file may be "
+                    "truncated or use an unsupported codec. "
+                    "Re-export it as H.264 MP4 or ProRes MOV and "
+                    "pick that file")
+            decoded = idx - 1
+            if decoded != clamped:
+                warnings.append(
+                    "the container reports "
+                    f"{count or 'an unknown number of'} frames but "
+                    f"decoding stopped at frame {decoded}; "
+                    "showing that frame")
+                clamped = decoded
+            if not width or not height:
+                height, width = frame.shape[:2]
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) \
+                .astype("float32") / 255.0
+            target = io_utils.scaled_dimensions(
+                rgb.shape[1], rgb.shape[0], max_width)
+            if target != (rgb.shape[1], rgb.shape[0]):
+                rgb = cv2.resize(rgb, target,
+                                 interpolation=cv2.INTER_AREA)
+            io_utils.save_png(frame_path, rgb)
+    finally:
+        cap.release()
+    fidelity = io_utils.probe_video_fidelity(path)
+    if fidelity.get("has_alpha"):
+        warnings.append(
+            "this clip carries an alpha channel; the preview "
+            "still is colour-only, Generate keeps the matte as "
+            "the alpha pass when alpha source is Input/Auto")
+    return {"path": path, "frame_path": frame_path,
+            "frame": clamped, "requested_frame": requested,
+            "frame_count": count or None, "fps": float(fps),
+            "width": width or None, "height": height or None,
+            "kind": "video",
+            "has_alpha": bool(fidelity.get("has_alpha")),
+            "cached": cached, "warnings": warnings}
+
+
+def job_info(job_dir):
+    """G2: one-call job summary for opening a job in any studio."""
+    from .pipeline import ALL_PASSES, manifest_fps
+    if not job_dir or not isinstance(job_dir, str):
+        raise KeyError("job_dir")
+    if not os.path.isdir(job_dir):
+        raise ValueError(f"job folder not found: {job_dir}")
+    warnings = []
+    manifest = {}
+    manifest_path = os.path.join(job_dir, "manifest.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path) as f:
+                manifest = json.load(f) or {}
+        except Exception as exc:
+            warnings.append(
+                f"manifest.json could not be read ({exc}); pass "
+                "presence below is from the files on disk")
+            manifest = {}
+    else:
+        warnings.append(
+            "no manifest.json in this folder - it may not be an "
+            "AMVFX job folder; pass presence is from disk only")
+    if not isinstance(manifest, dict):
+        manifest = {}
+    declared = manifest.get("passes")
+    declared = [p for p in declared if p in ALL_PASSES] \
+        if isinstance(declared, list) else []
+    present = []
+    for name in ALL_PASSES:
+        seq_dir = os.path.join(job_dir, name)
+        has_seq = os.path.isdir(seq_dir) and any(
+            fn.startswith("frame_") for fn in os.listdir(seq_dir))
+        has_movie = any(os.path.isfile(
+            os.path.join(job_dir, name + ext))
+            for ext in (".mp4", ".mov", ".mkv", ".webm"))
+        if has_seq or has_movie:
+            present.append(name)
+    if not present and os.path.isdir(os.path.join(job_dir, "exr")):
+        present = list(declared)
+        warnings.append(
+            "multi-layer EXR job: passes live in exr/ and cannot "
+            "be scrubbed as frames; relight can render it")
+    missing = [p for p in ALL_PASSES if p not in present]
+    for name in declared:
+        if name not in present:
+            warnings.append(
+                f"manifest declares the {name} pass but no "
+                f"{name} frames/movie are on disk")
+    frames_info = job_frames(job_dir, "source")
+    if frames_info.get("warning"):
+        warnings.append(frames_info["warning"])
+    exports = manifest.get("exports") \
+        if isinstance(manifest.get("exports"), dict) else {}
+    width = height = None
+    for key_w, key_h in (("width", "height"),
+                         ("output_width", "output_height")):
+        if isinstance(manifest.get(key_w), int) \
+                and isinstance(manifest.get(key_h), int):
+            width, height = manifest[key_w], manifest[key_h]
+            break
+    if width is None:
+        res = manifest.get("resolution") or \
+            manifest.get("output_resolution")
+        if isinstance(res, (list, tuple)) and len(res) == 2:
+            width, height = res
+    scene_cuts = manifest.get("scene_cuts")
+    return {"job_dir": job_dir,
+            "name": os.path.basename(
+                os.path.abspath(job_dir)) or job_dir,
+            "passes": present,
+            "declared_passes": declared,
+            "missing_passes": missing,
+            "frames": frames_info.get("count") or
+            manifest.get("frames") or 0,
+            "fps": manifest_fps(manifest),
+            "width": width, "height": height,
+            "output_mode": exports.get("output_mode"),
+            "scene_cuts": scene_cuts if isinstance(
+                scene_cuts, list) else [],
+            "source_kind": frames_info.get("kind"),
+            "warnings": warnings}
+
+
+def timeline_frame(body):
+    """G4: truthful Timeline composite at the playhead, wrapping
+    timeline.render_timeline_frame (previously engine-internal)."""
+    from . import io_utils
+    from . import timeline as timeline_mod
+    tl = body.get("timeline")
+    if not isinstance(tl, dict):
+        raise ValueError("timeline must be a timeline object")
+    requested = _frame_index(body)
+    preview_width = _preview_width_field(body, default=960)
+    total = tl.get("frames")
+    total = int(total) if isinstance(total, int) \
+        and not isinstance(total, bool) and total > 0 else None
+    clamped = requested
+    warnings = []
+    if total:
+        clamped = max(0, min(requested, total - 1))
+        warn = _frame_clamp_warning(requested, clamped, total)
+        if warn:
+            warnings.append(warn)
+    else:
+        clamped = max(0, requested)
+    notes = []
+    image = timeline_mod.render_timeline_frame(
+        tl, clamped, job_dir=body.get("job_dir") or None,
+        notes=notes)
+    warnings.extend(notes)
+    if preview_width and image.shape[1] > preview_width:
+        import cv2
+        target = io_utils.scaled_dimensions(
+            image.shape[1], image.shape[0], preview_width)
+        image = cv2.resize(image, target,
+                           interpolation=cv2.INTER_AREA)
+    digest = hashlib.sha256(json.dumps(
+        {"timeline": tl, "frame": clamped,
+         "preview_width": preview_width},
+        sort_keys=True, default=str).encode()).hexdigest()[:24]
+    path = os.path.join(_preview_dir(),
+                        f"timeline_frame_{digest}.png")
+    io_utils.save_png(path, image)
+    return {"path": path, "frame": clamped,
+            "requested_frame": requested,
+            "frame_count": total, "warnings": warnings}
 
 
 def _frame_index(body):
@@ -2010,9 +2372,9 @@ def looks_previews(body):
 def _stage_alpha_1024(job_dir, frame, char, warnings):
     """Upgrade a job's 512 alpha to BiRefNet 1024 for staging
     (John 2026-12-20: stage alpha quality 1024 by default).
-    Only when the job manifest records a 512 alpha; cached per
-    job+frame; honest fallback (None + warning) if the model is
-    unavailable. Returns (alpha_or_None, info_dict)."""
+    Only when the job manifest records a 512 alpha; cached by
+    character content; honest fallback (None + warning) if the
+    model is unavailable. Returns (alpha_or_None, info_dict)."""
     import hashlib as _hashlib
     info = {"requested": 1024, "used": None, "upgraded": False}
     manifest = {}
@@ -2031,9 +2393,16 @@ def _stage_alpha_1024(job_dir, frame, char, warnings):
     if int(alpha_size) >= 1024:
         info["used"] = 1024
         return None, info
+    # Content-keyed (v0.310.0): the old job-folder+frame+shape key
+    # staged the PREVIOUS clip's 1024 alpha when a job was
+    # regenerated in the same folder with a different character of
+    # the same dimensions. The alpha is a pure function of the
+    # character pixels, so digest those (dtype+shape+bytes).
+    import numpy as _np
+    char_arr = _np.ascontiguousarray(char)
     key = _hashlib.sha256(
-        f"{os.path.abspath(job_dir)}|{frame}|{char.shape}".encode()
-    ).hexdigest()[:20]
+        f"{char_arr.dtype}|{char_arr.shape}|".encode()
+        + char_arr.tobytes()).hexdigest()[:20]
     cache = os.path.join(_preview_dir(), f"stage_alpha1024_{key}.png")
     from . import io_utils
     if os.path.isfile(cache):
@@ -2818,6 +3187,10 @@ def _handle(method, path, body=None):
                                  in effects.ALIASES.items()},
                      "presets": effects.load_stack_presets(
                          user_settings.user_dir()),
+                     "preset_colour_mgmt":
+                         effects.load_stack_preset_colour_mgmt(
+                             user_settings.user_dir()),
+                     "colour_spaces": list(effects.COLOUR_SPACES),
                      "preset_categories": dict(
                          effects.BUILTIN_STACK_PRESET_CATEGORIES)}
     if method == "POST" and path == "/api/effects/preset":
@@ -2827,7 +3200,8 @@ def _handle(method, path, body=None):
                 user_settings.user_dir(), body.get("name"))
         return 200, effects.save_stack_preset(
             user_settings.user_dir(), body.get("name"),
-            body.get("stack"))
+            body.get("stack"),
+            colour_mgmt=body.get("colour_mgmt"))
     if method == "POST" and path == "/api/effects/stack":
         from . import effects
         if body.get("action") == "load":
@@ -2835,7 +3209,8 @@ def _handle(method, path, body=None):
                 body.get("job_dir"))
         return 200, effects.save_stack_to_job(
             body.get("job_dir"), body.get("stack"),
-            name=body.get("name"))
+            name=body.get("name"),
+            colour_mgmt=body.get("colour_mgmt"))
     if method == "POST" and path == "/api/effects/apply":
         from . import effects, io_utils
         import numpy as np
@@ -2910,7 +3285,8 @@ def _handle(method, path, body=None):
                     "Render / Export is always full resolution")
         before = effects._rgb(img)
         out, notes = effects.apply_stack(
-            img, stack, passes=passes, frame_index=frame_index)
+            img, stack, passes=passes, frame_index=frame_index,
+            colour_mgmt=body.get("colour_mgmt"))
         # Unique preview paths: a shared effects_preview.png let
         # concurrent panels/contexts overwrite each other's frame.
         import uuid as _uuid
@@ -2930,7 +3306,8 @@ def _handle(method, path, body=None):
                   "compiled": effects.compile_stack(stack)}
         if body.get("save_to_job") and body.get("job_dir"):
             result["saved"] = effects.save_stack_to_job(
-                body["job_dir"], stack, name=body.get("name"))
+                body["job_dir"], stack, name=body.get("name"),
+                colour_mgmt=body.get("colour_mgmt"))
         return 200, result
     if method == "POST" and path == "/api/effects/lut":
         from . import effects
@@ -2945,7 +3322,8 @@ def _handle(method, path, body=None):
                 return 400, {"error": "LUT size must be an integer"}
             result = effects.stack_to_cube(
                 body.get("stack"), size=size,
-                title=body.get("title"))
+                title=body.get("title"),
+                colour_mgmt=body.get("colour_mgmt"))
             safe = re.sub(r"[^A-Za-z0-9 _-]+", "",
                           result["title"]).strip() or "amvfx-grade"
             result["filename"] = safe.replace(" ", "_") + ".cube"
@@ -3048,6 +3426,10 @@ def _handle(method, path, body=None):
     if method == "GET" and path == "/api/job-frames":
         return 200, job_frames(body.get("job_dir", ""),
                                body.get("pass", "source"))
+    if method == "POST" and path == "/api/clip-frame":
+        return 200, clip_frame(body)
+    if method == "GET" and path == "/api/job-info":
+        return 200, job_info(body.get("job_dir", ""))
     if method == "GET" and path == "/api/looks":
         return 200, {"looks": _all_look_dicts()}
     if method == "POST" and path == "/api/looks/previews":
@@ -3351,6 +3733,8 @@ def _handle(method, path, body=None):
         from . import timeline as timeline_mod
         tl = body.get("timeline", body)
         return 200, timeline_mod.validate_timeline(tl)
+    if method == "POST" and path == "/api/timeline/frame":
+        return 200, timeline_frame(body)
     if method == "POST" and path == "/api/timeline/render":
         # Async job (poll GET /api/job?id=...): a timeline render
         # is a full sequence render, far past a sync request.

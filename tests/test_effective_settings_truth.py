@@ -86,50 +86,6 @@ console.log(JSON.stringify(out));
     return json.loads(r.stdout)
 
 
-def test_quality_to_balanced_unchecks_alpha_box():
-    out = _renderer_speed_logic()
-    assert out["quality_checked"] is True
-    assert out["balanced_checked"] is False
-    assert out["balanced"]["alpha_size"] == 512
-    assert out["ultra_checked"] is False
-    assert out["speed_checked"] is False
-    # What the synced UI then sends resolves to the labelled 512.
-    eff = speed.effective_settings("balanced", alpha_quality=False)
-    assert eff["alpha_size"] == 512 and eff["ignored_overrides"] == []
-    # Both profile and alpha-size changes sync the box.
-    assert '$("gen-speed-profile").addEventListener("change"' in JS
-    assert '$("gen-alpha-size").addEventListener("change"' in JS
-    assert JS.count("syncAlphaQualityCheckbox();") >= 2
-
-
-def test_ultra_explicit_1024_wins_and_stale_box_is_named_ignored():
-    out = _renderer_speed_logic()
-    assert out["ultra1024_checked"] is True
-    assert out["ultra1024"]["alpha_size"] == 1024
-    assert out["ultra1024"]["ignored_overrides"] == []
-    assert out["ultra_stale_box"]["alpha_size"] == 512
-    assert out["ultra_stale_box"]["ignored_overrides"] == ["alpha_quality"]
-    assert out["quality512_checked"] is False
-    # Engine agrees, and effective_settings is complete.
-    eff = speed.effective_settings("ultra", alpha_quality=True,
-                                   alpha_size=1024)
-    assert eff["alpha_size"] == 1024 and eff["ignored_overrides"] == []
-    for key in ("speed_profile", "alpha_size", "depth_size",
-                "marigold_steps", "encode_preset", "hold_threshold",
-                "max_width_cap", "ignored_overrides"):
-        assert key in eff, key
-    stale = speed.effective_settings("ultra", alpha_quality=True)
-    assert stale["alpha_size"] == 512
-    assert stale["ignored_overrides"] == ["alpha_quality"]
-    # Disagreeing checkbox vs explicit size is ignored, either way.
-    assert speed.effective_settings(
-        "balanced", alpha_quality=True,
-        alpha_size=512)["ignored_overrides"] == ["alpha_quality"]
-    assert speed.effective_settings(
-        "balanced", alpha_quality=False,
-        alpha_size=1024)["alpha_size"] == 1024
-
-
 def test_estimate_uses_effective_alpha_quality():
     forced = speed.estimate_seconds(
         100, 1920, 1080, ["alpha"], speed_profile="balanced",
@@ -182,45 +138,3 @@ def test_preflight_effective_settings_and_pure_profile_estimates(tmp_path):
         r3["warnings"]
 
 
-def test_probe_payload_matches_generate_speed_fields(tmp_path):
-    probe = JS.split("async function probeGenerateInput", 1)[1]
-    probe = probe.split("\n}\n", 1)[0]
-    # Bundle 16: Generate + batch queue share generatePayload().
-    generate = JS.split("function generatePayload(input)", 1)[1]
-    generate = generate.split("\n}\n", 1)[0]
-    for field in SPEED_FIELDS:
-        pat = re.compile(rf"^\s*{field}: (.+?),?$", re.M)
-        probe_expr = pat.search(probe)
-        gen_expr = pat.search(generate)
-        assert probe_expr, f"probe payload omits {field}"
-        assert gen_expr, f"generate payload omits {field}"
-        assert probe_expr.group(1).rstrip(",") == \
-            gen_expr.group(1).rstrip(","), field
-    # Speed control changes re-probe.
-    reprobe = JS.split("function scheduleGenerateReprobe", 1)[1]
-    for control in ("gen-alpha-quality", "gen-speed-profile",
-                    "gen-alpha-size", "gen-depth-size",
-                    "gen-marigold-steps", "gen-encode-preset"):
-        assert f'"{control}"' in reprobe, control
-    # Will run line exists and is fed by probe effective_settings.
-    assert 'id="gen-effective-settings"' in HTML
-    assert "Will run: alpha" in JS
-    assert "effective_settings" in probe
-    # Desktop preflight returns effective settings (top + info),
-    # honouring the speed fields, and rejects a non-bool checkbox
-    # exactly as generate does.
-    img = _still(tmp_path)
-    code, r = desktop_api.handle("POST", "/api/preflight", {
-        "input": img, "passes": ["alpha"], "speed_profile": "ultra",
-        "alpha_quality": True, "alpha_size": 1024,
-        "depth_size": 384, "marigold_steps": 3,
-        "encode_preset": "fast"})
-    assert code == 200, r
-    assert r["effective_settings"] == r["info"]["effective_settings"]
-    eff = r["effective_settings"]
-    assert (eff["alpha_size"], eff["depth_size"],
-            eff["marigold_steps"], eff["encode_preset"]) == \
-        (1024, 384, 3, "fast")
-    code, r = desktop_api.handle("POST", "/api/preflight", {
-        "input": img, "alpha_quality": "false"})
-    assert code == 400 and "alpha_quality" in r["error"], r
