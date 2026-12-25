@@ -231,8 +231,8 @@ def test_export_presets_ui_both_output_modules():
 
 def test_bundle22_version_truth():
     from amvfx import __version__
-    assert _read("VERSION").strip() == "0.305.0"
-    assert __version__ == "0.305.0"
-    assert '"version": "0.305.0"' in _read(
+    assert _read("VERSION").strip() == "0.307.0"
+    assert __version__ == "0.307.0"
+    assert '"version": "0.307.0"' in _read(
         "desktop", "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")

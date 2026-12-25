@@ -1,5 +1,65 @@
 # AMVFX Changelog
 
+## v0.307.0 — Unified Workspace Phase 6: Blender Export section
+
+- **Blender imports export pieces directly** — no more CLI
+  convert-then-Timeline-Stacks detour. The panel gains an
+  **Export — Pieces Import (WIP)** section in desktop mode
+  order (Generate / Relight / Stage / Color / Timeline /
+  Export at host scale; Stage box moved ahead of Color to
+  match): pick the Export layers folder, see the piece-list
+  summary (groups, chain vs guides, fps, frame range,
+  warnings), one click builds the VSE stack or compositor
+  chain in a new scene.
+- The conversion is embedded bpy-free in the standalone
+  add-on, mirroring `host_layout.pieces_to_timeline` exactly
+  and parity-tested against it: chain pieces enabled
+  bottom-to-top with blend/opacity, composite/graded/pass/
+  clean-plate pieces as muted guides below, layer-window
+  timing intersected with the export range with in_frame
+  offset, path-escape refusal, unknown blend named to normal,
+  composite fallback base. It feeds the same VSE/compositor
+  builders as Timeline Stacks (now shared cores); re-import
+  builds a sibling scene and never clobbers existing strips.
+- WIP - experimental, may not work yet: mock-bpy/static
+  verified only; real Blender import + John's photo tour is
+  the gate. Research verdicts in
+  `docs/RESEARCH_2026-12-24-workspace.md` Phase 6 section
+  (VSE strips carry blend+opacity natively; subpanel split
+  deferred until John verifies in real Blender).
+
+## v0.306.0 — Unified Workspace Phase 5: export pieces import in AE + Resolve
+
+- **The export-pieces manifest now imports.** Phase 4 wrote it
+  but only Fusion/Nuke read it; AE and Resolve had no doorway
+  (docs claiming otherwise corrected). One conversion
+  (`host_layout.pieces_to_timeline`, mirrored in the CEP
+  client, ScriptUI panel and Resolve script, parity-tested)
+  turns pieces into the timeline document every host builder
+  already reads: chain pieces enabled bottom-to-top with
+  blend/opacity, composite/graded/passes/clean plate as guide
+  layers below (nothing composites twice), timing from the
+  layer window intersected with the export range.
+- **CEP Export tab** in desktop mode order (Generate / Relight /
+  Stage / Color Correction / Timeline / Export / Library /
+  Customize): pick the export folder, see the piece list with
+  blend/opacity/frame windows, import into a comp. Pointing
+  the Timeline tab at an export folder now names it and
+  redirects instead of scanning it as an empty job.
+- **ScriptUI Export panel** (same conversion) and **Resolve
+  `--export-pieces DIR [--fusion]`**; Resolve job import
+  refuses an export folder by name instead of spuriously
+  importing a piece folder named like a pass.
+- **Fusion/Nuke piece timing fixed:** loaders/Reads now trim
+  to each layer's window (Global/Trim, Read range + frame
+  expression) instead of spanning the whole export; piece
+  paths escaping the export folder are refused by name.
+- Blender route: `python -m amvfx timeline import-pieces
+  <export> -o <export>/amvfx_timeline.json`, then Timeline
+  Stacks — WIP - experimental, may not work yet (native
+  Blender Export section is Phase 6; real AE/Resolve/Blender
+  import is John's machine gate).
+
 ## v0.305.0 — Unified Workspace Phase 4: export all pieces
 
 - **Export mode in the Workspace** (top tab + Export layers…):

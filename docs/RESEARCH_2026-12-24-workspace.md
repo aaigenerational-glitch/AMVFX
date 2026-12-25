@@ -185,3 +185,83 @@ negation: in every mode the preview is present and dominant,
 the timeline is present, and nothing scrolls the page. Until
 John sees it on his machine, this is a research verdict, not
 a shipped fix.
+
+## Phase 5 extension parity — research verdicts (2026-12-24 evening)
+
+Clean-room patterns only; vendor/aescripts ease claims are
+marketing and unverified.
+
+- **Adopt: same five mode names/order everywhere** (Generate/
+  Relight/Stage/Color/Export), same section names, same primary
+  action per mode; preview/timeline only on desktop, host-native
+  preview/timeline in AE/Blender. Resolve's left-to-right page
+  order over shared state validates the ordering
+  (https://www.blackmagicdesign.com/products/davinciresolve);
+  reject Resolve's full page-swap for desktop, where preview+
+  timeline staying mounted is the differentiator.
+- **Adopt: CEP sticky mode header + collapsible sections**,
+  theme-aware via host sync, framework-light markup for a later
+  UXP port (Adobe is retiring CEP for UXP/Spectrum:
+  https://developer.adobe.com/uxp/migration-center/uxp-for-cep-devs/technical-migration-guide).
+  aescripts norm is resizable dockable panels with collapsible
+  sections (e.g. https://aescripts.com/pathprep/, vendor claim
+  unverified). **Reject** embedding a second preview/timeline in
+  the AE panel (host already provides both; playhead desync
+  risk) and hover-only drawers from Magic Bullet Looks
+  (undiscoverable in narrow panels); adopt Looks' tool-chain +
+  inspector grammar only
+  (https://help.maxon.net/rg/en-us/Content/html/03-MBL-overview-of-looks-interface.html).
+- **Adopt: ScriptUI reduced parity, same vocabulary** — mode/
+  section names identical, single column, no fake CEP drawers.
+- **Adopt (Phase 6): Blender one AMVFX tab, modes as panels**
+  with non-active DEFAULT_CLOSED, native layout rows inheriting
+  theming (https://docs.blender.org/manual/en/3.0/interface/window_system/tabs_panels.html);
+  reject custom-drawn UI and embedded preview/timeline.
+- Audit finding driving Phase 5: the Phase 4 export-pieces
+  manifest was write-only for AE/Blender/Resolve (only
+  Fusion/Nuke consumed it) despite docs claiming otherwise;
+  Phase 5 wires AE + Resolve conversion and corrects the claim,
+  Blender Export section is Phase 6.
+
+## Phase 6 Blender Export section — research verdicts (2026-12-24 evening)
+
+Clean-room patterns only; vendor ease claims are marketing
+and unverified.
+
+- **Adopt: VSE strips as the export-pieces stack, no effect
+  strips.** Blender Python API 4.5:
+  `StripsTopLevel.new_image/new_movie(name, filepath, channel
+  1–128, frame_start)`
+  (https://docs.blender.org/api/4.5/bpy.types.StripsTopLevel.html)
+  and `Strip.blend_type` (REPLACE/MULTIPLY/SCREEN/ADD/OVERLAY/
+  SOFT_LIGHT/HARD_LIGHT/DIFFERENCE/ALPHA_OVER etc.) +
+  `blend_alpha` 0–1
+  (https://docs.blender.org/api/4.5/bpy.types.Strip.html).
+  Verdict: VSE strips natively carry blend+opacity, so export
+  pieces map 1:1 to strips (one channel per piece, guides
+  muted below the chain) without effect strips; the existing
+  Timeline Stacks builder already does exactly this, so Phase
+  6 feeds it the converted document instead of building a
+  second stack builder. Compositor chain likewise reuses the
+  Timeline Stacks AlphaOver/Mix builder.
+- **Adopt now: one AMVFX tab, mode sections as native layout
+  boxes in desktop order** (Generate/Relight/Stage/Color/
+  Timeline/Export), native rows inheriting theming; reject
+  custom-drawn UI and embedded preview/timeline (Phase 5
+  verdict stands). Stage box moved ahead of Color to match
+  desktop order; Library entries stay inside the Timeline
+  box and no empty Customize box is invented.
+- **Defer: subpanel split with DEFAULT_CLOSED.** Official
+  Panel docs confirm `bl_parent_id` makes a sub-panel and
+  `bl_options = {'DEFAULT_CLOSED'}` starts it collapsed
+  (https://docs.blender.org/api/3.1/bpy.types.Panel.html).
+  Splitting the single 7k-line panel into per-mode subpanels
+  changes draw/poll/registration behaviour that cannot be
+  verified without a real Blender, so it waits for John's
+  Blender check of the box layout first; the section order
+  and names already match what subpanels would carry.
+- Audit finding driving Phase 6: Blender was the last host
+  whose export-pieces route was a CLI detour
+  (`timeline import-pieces` convert, then Timeline Stacks);
+  Phase 6 removes it. WIP - experimental, may not work yet
+  until John imports in real Blender.

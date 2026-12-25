@@ -13,7 +13,7 @@
   <header>
     <div class="brand"><span class="mark">A</span>
       <div><div class="brandName">AMVFX</div>
-      <div class="brandSub">Generate · Relight · Color Correction · Timeline · Stage</div></div>
+      <div class="brandSub">Generate · Relight · Stage · Color · Timeline · Export</div></div>
     </div>
     <span id="enginePill" class="pill warn">Engine: checking…</span>
   </header>
@@ -21,9 +21,10 @@
   <nav id="tabs" role="tablist" aria-label="Panel sections">
     <button data-tab="generate" class="active" role="tab" aria-selected="true">Generate</button>
     <button data-tab="studio" role="tab" aria-selected="false">Relight</button>
+    <button data-tab="stage" role="tab" aria-selected="false">Stage</button>
     <button data-tab="color" role="tab" aria-selected="false">Color Correction</button>
     <button data-tab="timeline" role="tab" aria-selected="false">Timeline</button>
-    <button data-tab="stage" role="tab" aria-selected="false">Stage</button>
+    <button data-tab="export" role="tab" aria-selected="false">Export</button>
     <button data-tab="library" role="tab" aria-selected="false">Library</button>
     <button data-tab="customize" role="tab" aria-selected="false">Customize</button>
   </nav>
@@ -83,7 +84,6 @@
     <div id="systemCheckResults" class="passList"></div>
     <button id="openStudio1" class="ghost">Open Relight preview</button>
   </section>
-
   <!-- RELIGHT -->
   <section id="tab-studio" class="tab" role="tabpanel" aria-label="Relight">
     <div id="stage" class="stage">
@@ -198,86 +198,6 @@
       redoes it.</p>
     <button id="relBuild" class="ghost">Build relight comp (passes + record-only controls)</button>
   </section>
-
-
-  <!-- COLOR CORRECTION -->
-  <section id="tab-color" class="tab" role="tabpanel" aria-label="Color Correction">
-    <p class="hint">Apply a desktop Color Correction stack or
-      preset to the active comp as one adjustment layer.</p>
-    <details class="group"><summary>How the bridge works</summary>
-    <p class="hint">Bridge to the desktop <b>Color Correction</b>
-      studio: open a job's saved layer stack
-      (<code>effects_stack.json</code>, written by <i>Save stack
-      to job</i>) or a stack preset, then apply it to the active
-      comp as one adjustment layer. Each layer gets a
-      record-only opacity slider; where a credible built-in AE
-      effect exists it is added at AE defaults — AMVFX values,
-      blend modes, targets and pass-aware behaviour are
-      <b>not</b> translated, and the status line names every
-      layer that could not map. For the exact grade use
-      Render / Export in the desktop app.</p>
-    </details>
-    <label for="ccJobDir">Job folder (saved stack)</label>
-    <div class="row"><input type="text" id="ccJobDir"
-      placeholder="…_amvfx folder (blank = Import tab folder)"
-      spellcheck="false">
-      <button class="ghost slim" id="pickCcJob">Browse…</button></div>
-    <button id="ccOpenStack" class="ghost">Open saved stack</button>
-    <label for="ccPreset">Stack preset</label>
-    <div class="row">
-      <select id="ccPreset" class="grow"></select>
-      <button class="ghost slim" id="ccRefreshPresets">Refresh presets</button>
-    </div>
-    <div class="row">
-      <button class="ghost slim" id="ccLoadPreset">Load preset</button>
-      <button class="ghost slim" id="ccApplyPreset">Apply preset to comp</button>
-    </div>
-    <h4>Open stack</h4>
-    <div id="ccStackList" class="passList"><p class="hint emptyState">No stack open yet — open a saved stack or load a preset above.</p></div>
-    <button id="ccApplyStack" class="primary big">Apply stack to comp adjustment layer</button>
-    <p class="hint">Your saved stack presets come from
-      <code>~/.amvfx/effect_stacks.json</code> (the same file the
-      desktop app writes); the three built-in presets are
-      included. The ScriptUI panel does not have this tab —
-      use this CEP panel or the desktop app for stacks.</p>
-  </section>
-
-  <!-- TIMELINE -->
-  <section id="tab-timeline" class="tab" role="tabpanel" aria-label="Timeline">
-    <p class="hint">Timeline build: import a job, build its timeline comp, or import a saved timeline from Library. Pick the folder that contains the generated passes
-      (source/ alpha/ depth/ normal/ … or per-pass .mp4 files).</p>
-    <label for="jobDir">Passes folder</label>
-    <div class="row"><input type="text" id="jobDir" placeholder="…_amvfx folder" spellcheck="false">
-      <button class="ghost slim" id="pickJob">Browse…</button></div>
-    <div id="passList" class="passList"></div>
-    <div id="jobMonitor" class="hidden">
-      <p class="hint" id="jobMonitorCaption"></p>
-      <div class="previewBox"><img id="jobMonitorImg"
-        alt="Pass-monitor contact sheet: every generated pass at up to three keyframes"></div>
-    </div>
-    <button id="imp" class="primary big">Import passes + build comp</button>
-    <button id="impRelight" class="ghost">Import + build relight comp (record-only controls)</button>
-    <details class="group" open><summary>Timeline build &amp; scene tools</summary>
-    <button id="splitScenes" class="ghost">Split scenes (one comp per shot)</button>
-    <button id="rejoinScenes" class="ghost">Rejoin scenes (master comp)</button>
-    <button id="zstack" class="ghost">Z-Stack (depth-sliced 3D layers + camera)</button>
-    <button id="zstackV2" class="ghost">Z-Stack v2 — clean plate + bands + character + camera (WIP - experimental, may not work yet)</button>
-    <button id="buildTimelineComp" class="ghost">Build timeline comp</button>
-    <p class="hint">Build timeline comp turns the current job's
-      timeline (amvfx_timeline.json in the job folder when present,
-      else built by the engine from the manifest) into an AE comp:
-      pass guide layers, source, relight record null, overlays,
-      adjustment/effect layers, lights and scene-cut markers, with
-      splits/trims/blends/opacity preserved. Approximations and
-      skips are named in the status line.</p>
-    <p class="hint">Split uses the manifest's scene cuts: each
-      scene comp holds the pass layers trimmed to that shot.
-      Rejoin sequences the scene comps into a master comp.</p>
-    </details>
-    <button id="openLibraryFromTimeline" class="ghost">Import a saved timeline from Library</button>
-    <button id="openStudio2" class="ghost">Open in Relight</button>
-  </section>
-
   <!-- STAGE -->
   <section id="tab-stage" class="tab" role="tabpanel" aria-label="Stage">
     <p class="hint">Character Stage <span class="pill warn">WIP</span> — preview first, inspector below, stage + import last.</p>
@@ -415,6 +335,102 @@
     </select>
     <button id="stageRun" class="primary big">Stage character + import to AE</button>
   </section>
+  <!-- COLOR CORRECTION -->
+  <section id="tab-color" class="tab" role="tabpanel" aria-label="Color Correction">
+    <p class="hint">Apply a desktop Color Correction stack or
+      preset to the active comp as one adjustment layer.</p>
+    <details class="group"><summary>How the bridge works</summary>
+    <p class="hint">Bridge to the desktop <b>Color Correction</b>
+      studio: open a job's saved layer stack
+      (<code>effects_stack.json</code>, written by <i>Save stack
+      to job</i>) or a stack preset, then apply it to the active
+      comp as one adjustment layer. Each layer gets a
+      record-only opacity slider; where a credible built-in AE
+      effect exists it is added at AE defaults — AMVFX values,
+      blend modes, targets and pass-aware behaviour are
+      <b>not</b> translated, and the status line names every
+      layer that could not map. For the exact grade use
+      Render / Export in the desktop app.</p>
+    </details>
+    <label for="ccJobDir">Job folder (saved stack)</label>
+    <div class="row"><input type="text" id="ccJobDir"
+      placeholder="…_amvfx folder (blank = Import tab folder)"
+      spellcheck="false">
+      <button class="ghost slim" id="pickCcJob">Browse…</button></div>
+    <button id="ccOpenStack" class="ghost">Open saved stack</button>
+    <label for="ccPreset">Stack preset</label>
+    <div class="row">
+      <select id="ccPreset" class="grow"></select>
+      <button class="ghost slim" id="ccRefreshPresets">Refresh presets</button>
+    </div>
+    <div class="row">
+      <button class="ghost slim" id="ccLoadPreset">Load preset</button>
+      <button class="ghost slim" id="ccApplyPreset">Apply preset to comp</button>
+    </div>
+    <h4>Open stack</h4>
+    <div id="ccStackList" class="passList"><p class="hint emptyState">No stack open yet — open a saved stack or load a preset above.</p></div>
+    <button id="ccApplyStack" class="primary big">Apply stack to comp adjustment layer</button>
+    <p class="hint">Your saved stack presets come from
+      <code>~/.amvfx/effect_stacks.json</code> (the same file the
+      desktop app writes); the three built-in presets are
+      included. The ScriptUI panel does not have this tab —
+      use this CEP panel or the desktop app for stacks.</p>
+  </section>
+  <!-- TIMELINE -->
+  <section id="tab-timeline" class="tab" role="tabpanel" aria-label="Timeline">
+    <p class="hint">Timeline build: import a job, build its timeline comp, or import a saved timeline from Library. Pick the folder that contains the generated passes
+      (source/ alpha/ depth/ normal/ … or per-pass .mp4 files).</p>
+    <label for="jobDir">Passes folder</label>
+    <div class="row"><input type="text" id="jobDir" placeholder="…_amvfx folder" spellcheck="false">
+      <button class="ghost slim" id="pickJob">Browse…</button></div>
+    <div id="passList" class="passList"></div>
+    <div id="jobMonitor" class="hidden">
+      <p class="hint" id="jobMonitorCaption"></p>
+      <div class="previewBox"><img id="jobMonitorImg"
+        alt="Pass-monitor contact sheet: every generated pass at up to three keyframes"></div>
+    </div>
+    <button id="imp" class="primary big">Import passes + build comp</button>
+    <button id="impRelight" class="ghost">Import + build relight comp (record-only controls)</button>
+    <details class="group" open><summary>Timeline build &amp; scene tools</summary>
+    <button id="splitScenes" class="ghost">Split scenes (one comp per shot)</button>
+    <button id="rejoinScenes" class="ghost">Rejoin scenes (master comp)</button>
+    <button id="zstack" class="ghost">Z-Stack (depth-sliced 3D layers + camera)</button>
+    <button id="zstackV2" class="ghost">Z-Stack v2 — clean plate + bands + character + camera (WIP - experimental, may not work yet)</button>
+    <button id="buildTimelineComp" class="ghost">Build timeline comp</button>
+    <p class="hint">Build timeline comp turns the current job's
+      timeline (amvfx_timeline.json in the job folder when present,
+      else built by the engine from the manifest) into an AE comp:
+      pass guide layers, source, relight record null, overlays,
+      adjustment/effect layers, lights and scene-cut markers, with
+      splits/trims/blends/opacity preserved. Approximations and
+      skips are named in the status line.</p>
+    <p class="hint">Split uses the manifest's scene cuts: each
+      scene comp holds the pass layers trimmed to that shot.
+      Rejoin sequences the scene comps into a master comp.</p>
+    </details>
+    <button id="openLibraryFromTimeline" class="ghost">Import a saved timeline from Library</button>
+    <button id="openStudio2" class="ghost">Open in Relight</button>
+  </section>
+
+  <!-- EXPORT -->
+  <section id="tab-export" class="tab" role="tabpanel" aria-label="Export">
+    <p class="hint">Import an <b>Export layers</b> folder from the
+      desktop Workspace (Export mode): every piece becomes a layer
+      in a new comp — chain pieces enabled in timeline order with
+      their blend/opacity/trim, composite/graded/passes/clean
+      plate as guide layers below them, so nothing composites
+      twice. Pieces are silent; mux the original audio in AE.</p>
+    <label for="exportDir">Export pieces folder</label>
+    <div class="row"><input type="text" id="exportDir" placeholder="folder with manifest.json (amvfx-export-pieces)" spellcheck="false">
+      <button class="ghost slim" id="pickExport">Browse…</button></div>
+    <div id="exportPieceList" class="passList"><p class="hint emptyState">Pick an export folder to list its pieces.</p></div>
+    <button id="importPieces" class="primary big">Import export pieces into comp</button>
+    <p class="hint">The same folder feeds Blender (Timeline Stacks
+      from the converted timeline) and Resolve
+      (<code>--export-pieces</code>); Fusion/Nuke layouts are
+      written beside the manifest by the desktop export.</p>
+  </section>
+
   <!-- LIBRARY -->
   <section id="tab-library" class="tab" role="tabpanel" aria-label="Library">
     <h4>Saved timelines</h4>
@@ -428,7 +444,6 @@
       <button class="ghost slim" id="refreshLib">Refresh</button></div>
     <div id="libraryGrid" class="libraryGrid"><p class="hint emptyState">No generated jobs loaded yet — generate passes and they will appear here.</p></div>
   </section>
-
   <!-- CUSTOMIZE -->
   <section id="tab-customize" class="tab" role="tabpanel" aria-label="Customize">
     <label>Accent</label>

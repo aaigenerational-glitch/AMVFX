@@ -90,6 +90,19 @@ loadable passes leaves the previous plate untouched. Animation
 their own buttons — they replace or animate the static rig rather
 than complete it.
 
+Export pieces import (v0.307.0, WIP - experimental, may not
+work yet): the panel's Export section picks the folder Export
+layers wrote in the AMVFX Workspace timeline, summarises its
+pieces (groups, chain vs guides, fps, frame range) and imports
+it directly as a VSE stack or compositor chain in a new scene
+-- chain pieces enabled bottom-to-top with blend/opacity,
+composite/graded/pass/clean-plate pieces as muted guides
+below, timing from each layer window intersected with the
+export range. Re-import builds a sibling scene; existing
+scenes/strips are never clobbered. Panel sections follow the
+desktop mode order at host scale (Generate / Relight / Stage /
+Color / Timeline / Export).
+
 Install (Blender 4.2+/5.x, incl. 5.2.2 LTS): Edit > Preferences >
 Add-ons > Install from Disk... -> AMVFX_Blender_Extension.zip
 (the extension build with blender_manifest.toml at the zip root),
@@ -131,7 +144,7 @@ _persistent = bpy.app.handlers.persistent if bpy is not None \
 bl_info = {
     "name": "AMVFX Blender Export",
     "author": "AMVFX",
-    "version": (0, 305, 0),
+    "version": (0, 307, 0),
     "blender": (3, 6, 0),  # legacy floor; extension manifest requires 4.2+    "location": "3D Viewport > Sidebar > AMVFX",
     "description": "Build a relightable PBR plate (with optional Z-depth "
                    "displacement) from an AMVFX job folder, plus a camera "
@@ -1424,6 +1437,14 @@ class AMVFXProps(PropertyGroup):
         description="Saved timeline id or path from "
                     "~/.amvfx/timelines to build from when no "
                     "Timeline JSON path is set (WIP)")
+    export_pieces_dir: StringProperty(
+        name="Export Pieces Folder (WIP)",
+        description="Folder written by Export layers in the "
+                    "AMVFX Workspace timeline (manifest.json + "
+                    "piece sequences/movies) to import directly "
+                    "as a VSE or compositor stack (WIP - "
+                    "experimental, may not work yet)",
+        subtype="DIR_PATH")
     # Attribute name kept as prefer_mp4 so saved .blend files keep
     # their setting; it now means any per-pass movie container.
     prefer_mp4: BoolProperty(
@@ -6166,6 +6187,12 @@ class AMVFX_PT_panel(Panel):
         plan_box.operator("amvfx.animate_subject_on_path", icon="PLAY")
         plan_box.prop(props, "subject_frames")
         plan_box.prop(props, "subject_start_frame")
+        # Desktop mode order at host scale: Generate / Relight /
+        # Stage / Color / Timeline / Export (Library entries live
+        # in the Timeline box; no Customize box in Blender).
+        stage_box = layout.box()
+        stage_box.label(text="Stage", icon="MATERIAL")
+        stage_box.operator("amvfx.build_plate", icon="MATERIAL")
         box = layout.box()
         box.label(text="Color — Z-Depth Displacement", icon="MOD_DISPLACE")
         box.prop(props, "z_depth_enabled")
@@ -6206,9 +6233,36 @@ class AMVFX_PT_panel(Panel):
             op = row.operator("amvfx.build_compositor_stack",
                               text="Comp")
             op.entry_path = entry["path"]
-        stage_box = layout.box()
-        stage_box.label(text="Stage", icon="MATERIAL")
-        stage_box.operator("amvfx.build_plate", icon="MATERIAL")
+        export_box = layout.box()
+        export_box.label(text="Export — Pieces Import (WIP)",
+                         icon="EXPORT")
+        export_box.label(
+            text="WIP - experimental, may not work yet")
+        export_box.prop(props, "export_pieces_dir")
+        pieces_dir = getattr(props, "export_pieces_dir", "")
+        if pieces_dir:
+            try:
+                summary = export_pieces_summary(
+                    bpy.path.abspath(pieces_dir))
+                summary_lines = summary["lines"]
+            except Exception as exc:
+                summary_lines = [str(exc)]
+            for line in summary_lines:
+                export_box.label(text=line)
+        else:
+            export_box.label(
+                text="Pick the folder Export layers wrote "
+                     "(manifest.json).")
+        export_box.operator("amvfx.import_export_pieces_vse",
+                            icon="SEQUENCE")
+        export_box.operator(
+            "amvfx.import_export_pieces_compositor",
+            icon="NODE_COMPOSITING")
+        export_box.label(
+            text="Chain pieces enabled bottom-to-top; "
+                 "composite/passes are muted guides below.")
+        export_box.label(
+            text="New scene each import; existing scenes kept.")
         layout.label(text="Tip: the same Z-Depth controls also live on")
         layout.label(text="the AMVFX_PBR group node in the Shader Editor.")
 
@@ -6708,6 +6762,17 @@ def build_vse_stack(context, entry_path=""):
     _2/_3 sibling. Returns (scene, message) / (None, message)."""
     try:
         tl, _path = _resolve_timeline_for_build(context, entry_path)
+    except ValueError as exc:
+        return None, str(exc)
+    return _build_vse_from_timeline(context, tl, "VSE stack (WIP)")
+
+
+def _build_vse_from_timeline(context, tl, headline,
+                             extra_warnings=()):
+    """Shared VSE builder: Timeline Stacks and Export pieces
+    import build identical strips from the same timeline
+    document (new scene, never clobbers an existing one)."""
+    try:
         plan = timeline_to_vse_plan(tl)
     except ValueError as exc:
         return None, str(exc)
@@ -6773,13 +6838,19 @@ def build_vse_stack(context, entry_path=""):
         context.window.scene = scene
     except Exception:
         pass
-    msg = (f"VSE stack (WIP) built in new scene {scene.name!r}: "
+    msg = (f"{headline} built in new scene {scene.name!r}: "
            f"{len(built)} strip(s), channels bottom->top"
            + (f"; skipped {', '.join(skipped)}" if skipped else "")
+           + (f"; existing {plan['scene_name']!r} scene kept, "
+              "built as a sibling (re-import never clobbers)"
+              if scene.name != plan["scene_name"] else "")
            + ". Note: the sequencer overrides the compositor "
              "for rendering in this scene.")
-    if plan["warnings"]:
-        msg += " Warnings: " + "; ".join(plan["warnings"][:6])
+    warnings = list(extra_warnings) + plan["warnings"]
+    if warnings:
+        msg += " Warnings: " + "; ".join(warnings[:6])
+        if len(warnings) > 6:
+            msg += f" (+{len(warnings) - 6} more)"
     return scene, msg
 
 
@@ -6818,6 +6889,17 @@ def build_compositor_stack(context, entry_path=""):
     build_compositor's branch."""
     try:
         tl, _path = _resolve_timeline_for_build(context, entry_path)
+    except ValueError as exc:
+        return None, str(exc)
+    return _build_compositor_from_timeline(
+        context, tl, "Compositor stack (WIP)")
+
+
+def _build_compositor_from_timeline(context, tl, headline,
+                                    extra_warnings=()):
+    """Shared compositor builder (Timeline Stacks + Export
+    pieces): new scene, never clobbers an existing one."""
+    try:
         plan = timeline_to_compositor_plan(tl)
     except ValueError as exc:
         return None, str(exc)
@@ -6971,15 +7053,303 @@ def build_compositor_stack(context, entry_path=""):
         context.window.scene = scene
     except Exception:
         pass
-    msg = (f"Compositor stack (WIP) built in new scene "
+    msg = (f"{headline} built in new scene "
            f"{scene.name!r}: {len(sources)} source node(s), "
            f"{len(plan['merges'])}-layer merge chain"
            + (f", wired to {' + '.join(wired)}" if wired
               else ", wire the chain end to an output")
+           + (f"; existing {plan['scene_name']!r} scene kept, "
+              "built as a sibling (re-import never clobbers)"
+              if scene.name != plan["scene_name"] else "")
            + "; guides muted/labelled.")
-    if plan["warnings"]:
-        msg += " Warnings: " + "; ".join(plan["warnings"][:6])
+    warnings = list(extra_warnings) + plan["warnings"]
+    if warnings:
+        msg += " Warnings: " + "; ".join(warnings[:6])
+        if len(warnings) > 6:
+            msg += f" (+{len(warnings) - 6} more)"
     return scene, msg
+
+
+# --------------------------------------------------------------------------
+# Export pieces import (v0.307.0, WIP): export folder -> stack
+# --------------------------------------------------------------------------
+# The add-on is standalone inside Blender (it cannot import the
+# amvfx package), so the export-pieces conversion is embedded
+# here bpy-free, mirroring amvfx/host_layout.pieces_to_timeline
+# exactly and parity-tested against it: chain pieces enabled
+# bottom->top in manifest order with blend/opacity,
+# composite/graded/pass/clean-plate pieces as muted guides
+# below, layer-window timing intersected with the export range
+# with in_frame offset into the piece media (piece frame 1 =
+# frame_range.start), piece paths escaping the export folder
+# refused by name, unknown blend -> normal named. The converted
+# document feeds the same VSE/compositor builders as Timeline
+# Stacks, so no CLI convert-then-import detour is needed.
+# WIP - experimental, may not work yet: not yet verified in a
+# real Blender.
+
+EXPORT_CHAIN_KINDS = ("source", "pass", "relight", "overlay",
+                      "light", "stage")
+
+
+def read_export_pieces_manifest(export_dir):
+    """Validated amvfx-export-pieces manifest dict, or ValueError."""
+    path = os.path.join(str(export_dir), "manifest.json")
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or \
+            data.get("kind") != "amvfx-export-pieces":
+        raise ValueError(
+            f"{path} is not an AMVFX export-pieces manifest; "
+            "run Export layers from the Workspace timeline first")
+    if not isinstance(data.get("pieces"), list) or \
+            not data["pieces"]:
+        raise ValueError(f"{path} lists no pieces")
+    return data
+
+
+def _export_piece_range(manifest):
+    """(start, end_inclusive) timeline frames the export covers."""
+    rng = manifest.get("frame_range") or {}
+    try:
+        start = int(rng.get("start") or 0)
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        end = int(rng.get("end"))
+    except (TypeError, ValueError):
+        count = max([int(p.get("frames") or 0)
+                     for p in manifest.get("pieces") or []
+                     if isinstance(p, dict)] or [1])
+        end = start + max(count, 1) - 1
+    return start, max(end, start)
+
+
+def _export_piece_window(piece, frame_start, frame_end):
+    """Layer window [start, end) intersected with the export
+    range; full range for pieces without a layer window
+    (composite/passes/clean plate/graded/stage)."""
+    if piece.get("group") not in ("layers", "overlays", "relit"):
+        return frame_start, frame_end + 1
+    try:
+        start = int(piece.get("start_frame") or 0)
+        duration = int(piece.get("duration_frames") or 0)
+    except (TypeError, ValueError):
+        return frame_start, frame_end + 1
+    if duration <= 0:
+        return frame_start, frame_end + 1
+    return (max(frame_start, start),
+            min(frame_end + 1, start + duration))
+
+
+def _export_piece_pattern(export_dir, piece, notes):
+    """Absolute piece path, or None (named) when the manifest
+    path escapes the export folder -- a crafted manifest must
+    not point a host import at arbitrary files."""
+    root = os.path.realpath(str(export_dir))
+    cand = os.path.realpath(os.path.join(
+        root, str(piece.get("path") or "")))
+    if cand != root and not cand.startswith(root + os.sep):
+        notes.append(
+            f"piece path {piece.get('path')!r} escapes the "
+            "export folder; skipped")
+        return None
+    return cand.replace(os.sep, "/")
+
+
+def export_pieces_to_timeline(export_dir):
+    """amvfx-timeline document from an export-pieces folder.
+
+    Mirror of amvfx/host_layout.pieces_to_timeline (see the
+    section header); raises ValueError for a non-pieces folder."""
+    export_dir = str(export_dir)
+    manifest = read_export_pieces_manifest(export_dir)
+    pieces = [p for p in manifest["pieces"]
+              if isinstance(p, dict) and p.get("path")]
+    chain = [p for p in pieces
+             if p.get("kind") in EXPORT_CHAIN_KINDS
+             and p.get("group") in ("layers", "overlays",
+                                    "relit", "stage")]
+    if not chain and pieces:
+        base = next((p for p in pieces
+                     if p.get("kind") == "composite"), pieces[0])
+        chain = [base]
+    chain_ids = set(id(p) for p in chain)
+    frame_start, frame_end = _export_piece_range(manifest)
+    warnings = list(manifest.get("warnings") or [])
+    for skipped in manifest.get("skipped") or []:
+        if isinstance(skipped, dict):
+            warnings.append(
+                f"skipped {skipped.get('piece')}: "
+                f"{skipped.get('reason')}")
+    audio = manifest.get("audio") or {}
+    if audio.get("note"):
+        warnings.append(str(audio["note"]))
+    layers, used = [], set()
+    ordered = [p for p in pieces if id(p) not in chain_ids] + chain
+    for piece in ordered:
+        pid = str(piece.get("id") or "piece")
+        lid, n = pid, 2
+        while lid in used:
+            lid = f"{pid}-{n}"
+            n += 1
+        used.add(lid)
+        notes = list(piece.get("notes") or [])
+        pattern = _export_piece_pattern(export_dir, piece, notes)
+        if pattern is None:
+            warnings.extend(f"{pid}: {note}" for note in notes)
+            continue
+        media = str(piece["path"]).replace("\\", "/")
+        if media.endswith("/frame_%04d.png"):
+            media = media[: -len("/frame_%04d.png")]
+        in_chain = id(piece) in chain_ids
+        win_start, win_end = _export_piece_window(
+            piece, frame_start, frame_end)
+        if win_end <= win_start:
+            win_start, win_end = frame_start, frame_end + 1
+            in_chain = False
+            notes.append(
+                "layer window lies outside the export range; "
+                "guide layer")
+        blend = str(piece.get("blend") or "normal")
+        if blend not in TIMELINE_BLEND_MODES:
+            notes.append(f"unknown blend {blend!r}; normal")
+            blend = "normal"
+        try:
+            opacity = max(0.0, min(
+                100.0, float(piece.get("opacity", 100))))
+        except (TypeError, ValueError):
+            opacity = 100.0
+        # Piece media is rendered pixels: every chain piece is
+        # a plain media ("source") layer in the host.
+        kind = "source" if in_chain else "pass"
+        warnings.extend(f"{pid}: {note}" for note in notes)
+        layers.append({
+            "id": lid,
+            "name": str(piece.get("name") or pid),
+            "kind": kind, "media": media, "pass": None,
+            "start_frame": win_start,
+            "in_frame": win_start - frame_start,
+            "duration_frames": win_end - win_start,
+            "enabled": in_chain, "guide": not in_chain,
+            "blend": blend, "opacity": opacity,
+            "effects": [], "relight_settings": None,
+            "keyframes": [], "transition_in": None})
+    if not layers:
+        raise ValueError(
+            f"no usable pieces in {export_dir} (every piece "
+            "path escaped the export folder)")
+    first = pieces[0] if pieces else {}
+    return {
+        "kind": "amvfx-timeline", "schema": 1,
+        "name": str(manifest.get("timeline")
+                    or os.path.basename(
+                        os.path.abspath(export_dir))
+                    or "export pieces"),
+        "job_dir": os.path.abspath(export_dir),
+        "fps": float(manifest.get("fps") or 24.0),
+        "frames": frame_end + 1,
+        "width": int(manifest.get("width")
+                     or first.get("width") or 0),
+        "height": int(manifest.get("height")
+                      or first.get("height") or 0),
+        "scene_cuts": [], "markers": [], "layers": layers,
+        "lights": [],
+        "ambient": {"color": "#8899bb", "intensity": 0.0},
+        "relight_settings": None,
+        "warnings": warnings, "missing": []}
+
+
+def export_pieces_summary(export_dir):
+    """Piece-list summary for the Export section (pure read).
+
+    Built from the converted timeline so chain/guide counts
+    already reflect escape refusals and out-of-range windows.
+    Raises ValueError naming why the folder is not importable."""
+    export_dir = str(export_dir)
+    manifest = read_export_pieces_manifest(export_dir)
+    tl = export_pieces_to_timeline(export_dir)
+    groups = {}
+    for piece in manifest["pieces"]:
+        if isinstance(piece, dict) and piece.get("path"):
+            group = str(piece.get("group") or "pieces")
+            groups[group] = groups.get(group, 0) + 1
+    chain = [layer for layer in tl["layers"] if layer["enabled"]]
+    guides = [layer for layer in tl["layers"] if layer["guide"]]
+    frame_start, frame_end = _export_piece_range(manifest)
+    lines = [
+        f"{tl['name']}: {len(tl['layers'])} piece(s) "
+        f"({len(chain)} chain, {len(guides)} guide)",
+        f"{tl['fps']:g} fps, frames {frame_start}-{frame_end}"
+        + (f", {tl['width']}x{tl['height']}"
+           if tl["width"] and tl["height"] else ""),
+        "Groups: " + ", ".join(
+            f"{group} {count}"
+            for group, count in groups.items()),
+    ]
+    warnings = tl["warnings"]
+    for warning in warnings[:3]:
+        lines.append(f"Warning: {warning}")
+    if len(warnings) > 3:
+        lines.append(
+            f"(+{len(warnings) - 3} more warnings; "
+            "see the import report)")
+    return {"name": tl["name"], "fps": tl["fps"],
+            "frame_start": frame_start, "frame_end": frame_end,
+            "width": tl["width"], "height": tl["height"],
+            "groups": groups, "chain": len(chain),
+            "guides": len(guides), "warnings": warnings,
+            "lines": lines}
+
+
+def _resolve_export_pieces_dir(context, export_dir=""):
+    props = context.scene.amvfx
+    folder = export_dir or getattr(
+        props, "export_pieces_dir", "") or ""
+    folder = bpy.path.abspath(folder) if folder else ""
+    if not folder:
+        raise ValueError(
+            "No export pieces folder picked: choose the folder "
+            "Export layers wrote in the AMVFX Workspace "
+            "timeline (it holds manifest.json + piece folders).")
+    return folder
+
+
+def build_export_pieces_vse(context, export_dir=""):
+    """Import export pieces as a VSE stack in a NEW scene (WIP).
+
+    Same builder as Timeline Stacks on the converted document;
+    re-import builds a _2/_3 sibling scene and never touches
+    existing strips. Returns (scene, message) / (None, message)."""
+    try:
+        folder = _resolve_export_pieces_dir(context, export_dir)
+        tl = export_pieces_to_timeline(folder)
+    except ValueError as exc:
+        return None, str(exc)
+    return _build_vse_from_timeline(
+        context, tl,
+        "Export pieces VSE stack (WIP - experimental, "
+        "may not work yet)",
+        extra_warnings=tl["warnings"])
+
+
+def build_export_pieces_compositor(context, export_dir=""):
+    """Import export pieces as a compositor chain in a NEW
+    scene (WIP). Same builder as Timeline Stacks; re-import
+    builds a sibling scene, existing nodes untouched."""
+    try:
+        folder = _resolve_export_pieces_dir(context, export_dir)
+        tl = export_pieces_to_timeline(folder)
+    except ValueError as exc:
+        return None, str(exc)
+    return _build_compositor_from_timeline(
+        context, tl,
+        "Export pieces compositor stack (WIP - experimental, "
+        "may not work yet)",
+        extra_warnings=tl["warnings"])
 
 
 def depth_mesh_export_dir(job):
@@ -7071,6 +7441,39 @@ class AMVFX_OT_build_compositor_stack(Operator):
             context)
 
 
+class AMVFX_OT_import_export_pieces_vse(Operator):
+    bl_idname = "amvfx.import_export_pieces_vse"
+    bl_label = "Import Export Pieces (VSE) (WIP)"
+    bl_description = ("WIP - experimental, may not work yet: "
+                      "build the picked Export layers folder "
+                      "directly as a Video Sequencer stack in "
+                      "a new scene (chain pieces enabled "
+                      "bottom-to-top with blend/opacity, "
+                      "composite/passes as muted guides below; "
+                      "existing scenes are never clobbered)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        return _run_build_operator(
+            self, build_export_pieces_vse, context)
+
+
+class AMVFX_OT_import_export_pieces_compositor(Operator):
+    bl_idname = "amvfx.import_export_pieces_compositor"
+    bl_label = "Import Export Pieces (Compositor) (WIP)"
+    bl_description = ("WIP - experimental, may not work yet: "
+                      "build the picked Export layers folder "
+                      "directly as a compositor AlphaOver/Mix "
+                      "chain in a new scene (guides muted/"
+                      "labelled; existing scenes are never "
+                      "clobbered)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        return _run_build_operator(
+            self, build_export_pieces_compositor, context)
+
+
 class AMVFX_OT_list_timeline_library(Operator):
     bl_idname = "amvfx.list_timeline_library"
     bl_label = "List Timeline Library (WIP)"
@@ -7120,6 +7523,8 @@ classes = (AMVFXProps, AMVFX_OT_build_everything, AMVFX_OT_build, AMVFX_OT_camer
            AMVFX_OT_compositor, AMVFX_OT_build_depth_mesh,
            AMVFX_OT_build_vse_stack,
            AMVFX_OT_build_compositor_stack,
+           AMVFX_OT_import_export_pieces_vse,
+           AMVFX_OT_import_export_pieces_compositor,
            AMVFX_OT_list_timeline_library,
            AMVFX_PT_panel)
 

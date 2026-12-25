@@ -1,4 +1,4 @@
-"""Export ALL pieces (Unified Workspace Phase 4, v0.305.0).
+"""Export ALL pieces (Unified Workspace Phase 4, v0.305.0; host import Phase 5, v0.306.0).
 
 John's flow ends at the timeline: export every layer/overlay/pass
 as its own piece plus a manifest the hosts build from, instead of
@@ -29,8 +29,16 @@ movie per piece (``<piece>.<container>``) from a temp sequence
 that is removed after a successful encode -- never both.
 ``manifest.json`` in the export root lists every piece with
 path/kind/layer/blend/opacity/timing/trim/fps/dimensions/alpha
-so AE/Blender/Resolve/Fusion/Nuke sends preserve order, blends
-and timing (host_layout.merge_chain_plan consumes it).
+so host sends preserve order, blends and timing: Fusion/Nuke
+layouts are written beside it (host_layout.manifest_chain_plan),
+AE (CEP Export tab + ScriptUI Export panel) and Resolve
+(--export-pieces) convert it via host_layout.pieces_to_timeline
+into the amvfx-timeline their builders read, and Blender's
+Export section imports the folder directly as a VSE/compositor
+stack from the same conversion embedded in the add-on
+(parity-tested; CLI timeline import-pieces remains the
+convert-to-JSON route; WIP - experimental, may not work yet,
+unverified in real Blender).
 
 Honest limits are named in ``skipped``/``warnings``: effect and
 adjustment layers cannot render solo (they grade what is below;
@@ -559,8 +567,8 @@ def export_pieces(tl, out_dir, job_dir=None, groups=None,
             pass
         raise
     # Host sends build from the same manifest: Fusion/Nuke
-    # layouts beside it (AE/Blender/Resolve importers read the
-    # manifest pieces directly, order/blend/timing preserved).
+    # layouts beside it; AE/Resolve convert pieces to a
+    # timeline document, Blender builds that document.
     host_layouts = None
     try:
         from . import host_layout

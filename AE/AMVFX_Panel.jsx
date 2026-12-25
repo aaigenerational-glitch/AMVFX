@@ -1723,6 +1723,152 @@ function amvfxBuildTimeline(tl, opts) {
 }
 /* AMVFX_TIMELINE_CORE_END */
 
+/* Export-pieces manifest -> amvfx-timeline (Phase 5). Mirrors
+ * amvfx/host_layout.pieces_to_timeline; ES3, no host calls. */
+function amvfxPiecesToTimeline(manifest, exportDir) {
+    if (!manifest || manifest.kind !== "amvfx-export-pieces")
+        throw new Error("manifest.json is not an AMVFX " +
+            "export-pieces manifest; run Export layers from " +
+            "the desktop Workspace first");
+    var pieces = [], i, pc;
+    var all = manifest.pieces || [];
+    for (i = 0; i < all.length; i++)
+        if (all[i] && all[i].path) pieces.push(all[i]);
+    if (!pieces.length)
+        throw new Error("export manifest lists no pieces");
+    var chainKinds = {source: 1, pass: 1, relight: 1,
+                      overlay: 1, light: 1, stage: 1};
+    var chainGroups = {layers: 1, overlays: 1, relit: 1,
+                       stage: 1};
+    var blends = {normal: 1, multiply: 1, screen: 1,
+        overlay: 1, add: 1, subtract: 1, divide: 1,
+        soft_light: 1, hard_light: 1, color_dodge: 1,
+        color_burn: 1, linear_dodge: 1, darken: 1,
+        lighten: 1, difference: 1};
+    var chain = [];
+    for (i = 0; i < pieces.length; i++)
+        if (chainKinds[pieces[i].kind] &&
+            chainGroups[pieces[i].group]) chain.push(pieces[i]);
+    if (!chain.length) {
+        var base = pieces[0];
+        for (i = 0; i < pieces.length; i++)
+            if (pieces[i].kind === "composite") {
+                base = pieces[i]; break; }
+        chain = [base];
+    }
+    function inChain(pc2) {
+        for (var j = 0; j < chain.length; j++)
+            if (chain[j] === pc2) return true;
+        return false;
+    }
+    var rng = manifest.frame_range || {};
+    var frameStart = Math.floor(Number(rng.start) || 0);
+    var frameEnd = Math.floor(Number(rng.end));
+    if (!isFinite(frameEnd)) {
+        var count = 1;
+        for (i = 0; i < pieces.length; i++)
+            count = Math.max(count,
+                             Number(pieces[i].frames) || 0);
+        frameEnd = frameStart + count - 1;
+    }
+    if (frameEnd < frameStart) frameEnd = frameStart;
+    var warnings = (manifest.warnings || []).slice(0);
+    var skipped = manifest.skipped || [];
+    for (i = 0; i < skipped.length; i++)
+        if (skipped[i]) warnings.push("skipped " +
+            skipped[i].piece + ": " + skipped[i].reason);
+    if (manifest.audio && manifest.audio.note)
+        warnings.push(String(manifest.audio.note));
+    var ordered = [];
+    for (i = 0; i < pieces.length; i++)
+        if (!inChain(pieces[i])) ordered.push(pieces[i]);
+    for (i = 0; i < chain.length; i++) ordered.push(chain[i]);
+    var used = {}, layers = [];
+    for (i = 0; i < ordered.length; i++) {
+        pc = ordered[i];
+        var pid = String(pc.id || "piece"), lid = pid, n = 2;
+        while (used[lid]) { lid = pid + "-" + n; n++; }
+        used[lid] = 1;
+        var media = String(pc.path).replace(/\\/g, "/");
+        var parts = media.split("/"), stack = [],
+            escape = false, j;
+        for (j = 0; j < parts.length; j++) {
+            if (parts[j] === "..") {
+                if (stack.length) stack.pop();
+                else escape = true;
+            } else if (parts[j] && parts[j] !== ".")
+                stack.push(parts[j]);
+        }
+        if (escape || media.charAt(0) === "/" ||
+            /^[A-Za-z]:\//.test(media)) {
+            warnings.push(pid + ": piece path '" + pc.path +
+                "' escapes the export folder; skipped");
+            continue;
+        }
+        if (media.slice(-15) === "/frame_%04d.png")
+            media = media.slice(0, -15);
+        var chainPiece = inChain(pc);
+        var winStart = frameStart, winEnd = frameEnd + 1;
+        if (chainGroups[pc.group] && pc.group !== "stage" &&
+            Number(pc.duration_frames) > 0) {
+            winStart = Math.max(frameStart, Math.floor(
+                Number(pc.start_frame) || 0));
+            winEnd = Math.min(frameEnd + 1, Math.floor(
+                Number(pc.start_frame) || 0) + Math.floor(
+                Number(pc.duration_frames)));
+        }
+        if (winEnd <= winStart) {
+            winStart = frameStart; winEnd = frameEnd + 1;
+            chainPiece = false;
+            warnings.push(pid + ": layer window lies " +
+                "outside the export range; guide layer");
+        }
+        var blend = String(pc.blend || "normal");
+        if (!blends[blend]) {
+            warnings.push(pid + ": unknown blend '" + blend +
+                          "'; normal");
+            blend = "normal";
+        }
+        var opacity = Number(pc.opacity);
+        if (!isFinite(opacity)) opacity = 100;
+        opacity = Math.max(0, Math.min(100, opacity));
+        var notes = pc.notes || [];
+        for (j = 0; j < notes.length; j++)
+            warnings.push(pid + ": " + notes[j]);
+        layers.push({
+            id: lid, name: String(pc.name || pid),
+            kind: chainPiece ? "source" : "pass",
+            media: media, "pass": null,
+            start_frame: winStart,
+            in_frame: winStart - frameStart,
+            duration_frames: winEnd - winStart,
+            enabled: chainPiece, guide: !chainPiece,
+            blend: blend, opacity: opacity,
+            effects: [], relight_settings: null,
+            keyframes: [], transition_in: null});
+    }
+    if (!layers.length)
+        throw new Error("no usable pieces (every piece path " +
+                        "escaped the export folder)");
+    return {
+        kind: "amvfx-timeline", schema: 1,
+        name: String(manifest.timeline ||
+            exportDir.replace(/[\\/]+$/, "")
+                .split(/[\\/]/).pop() || "export pieces"),
+        job_dir: exportDir,
+        fps: Number(manifest.fps) || 24,
+        frames: frameEnd + 1,
+        width: Math.floor(Number(manifest.width) ||
+                          Number(pieces[0].width) || 0),
+        height: Math.floor(Number(manifest.height) ||
+                           Number(pieces[0].height) || 0),
+        scene_cuts: [], markers: [], layers: layers,
+        lights: [],
+        ambient: {color: "#8899bb", intensity: 0},
+        relight_settings: null, warnings: warnings,
+        missing: []};
+}
+
     function buildUI(thisObj) {
         var pal = (thisObj instanceof Panel)
             ? thisObj
@@ -1741,8 +1887,9 @@ function amvfxBuildTimeline(tl, opts) {
         btnDoorway.onClick = function () {
             alert("Full AMVFX studios live in the CEP panel " +
                   "(Window > Extensions > AMVFX: Generate / " +
-                  "Relight / Color Correction / Timeline / Stage / " +
-                  "Library / Customize) and in the AMVFX desktop " +
+                  "Relight / Stage / Color Correction / Timeline / " +
+                  "Export / Library / Customize) and in the AMVFX " +
+                  "desktop " +
                   "app. This ScriptUI panel stays a quick panel: " +
                   "job, generate, import, relight preset.");
         };
@@ -1924,6 +2071,55 @@ function amvfxBuildTimeline(tl, opts) {
             }
         };
         tlRefreshLibrary();
+
+        /* Export pieces (Phase 5): import a desktop Export
+         * layers folder as a comp. Conversion mirrors
+         * amvfx/host_layout.pieces_to_timeline (chain enabled
+         * bottom->top, guides below, window timing with
+         * in_frame offset into piece media). */
+        var expPanel = pal.add("panel", undefined, "Export");
+        expPanel.orientation = "column";
+        expPanel.alignChildren = ["fill", "top"];
+        var btnPieces = expPanel.add("button", undefined,
+            "Import export pieces folder into comp");
+        btnPieces.onClick = function () {
+            var dir = Folder.selectDialog(
+                "Pick an AMVFX export pieces folder");
+            if (!dir) return;
+            try {
+                var mf = new File(dir.fsName + "/manifest.json");
+                if (!mf.exists) throw new Error(
+                    "no manifest.json in " + dir.fsName +
+                    " - pick the folder Export layers wrote");
+                mf.encoding = "UTF-8";
+                if (!mf.open("r")) throw new Error(
+                    "manifest.json unreadable");
+                var text = mf.read(); mf.close();
+                var manifest = (typeof JSON !== "undefined" &&
+                                JSON.parse)
+                    ? JSON.parse(text)
+                    : eval("(" + text + ")");
+                var tl = amvfxPiecesToTimeline(manifest,
+                                               dir.fsName);
+                var built = amvfxBuildTimeline(tl, {
+                    buildRig: amvfxBuildRelightRig,
+                    addControls: null});
+                status.text = "Built export pieces comp " +
+                    built.compName + ": " + built.created +
+                    " layer(s) created" +
+                    (built.skipped.length
+                        ? ", skipped " +
+                          built.skipped.join(", ") : "") +
+                    (tl.warnings.length
+                        ? ". Warnings: " +
+                          tl.warnings.join("; ") : ".");
+            } catch (e) {
+                alert("AMVFX import export pieces failed: " +
+                      e.toString());
+                status.text = "Import export pieces failed - " +
+                    "see alert.";
+            }
+        };
 
 
 /* Windows-safe default job-folder name, mirroring amvfx/naming.py:

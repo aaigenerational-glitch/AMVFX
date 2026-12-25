@@ -887,6 +887,169 @@ _CHAIN_KINDS = ("source", "pass", "relight", "overlay", "light",
                 "stage")
 
 
+def _piece_range(manifest):
+    """(start, end_inclusive) timeline frames the export covers."""
+    rng = manifest.get("frame_range") or {}
+    try:
+        start = int(rng.get("start") or 0)
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        end = int(rng.get("end"))
+    except (TypeError, ValueError):
+        count = max([int(p.get("frames") or 0)
+                     for p in manifest.get("pieces") or []
+                     if isinstance(p, dict)] or [1])
+        end = start + max(count, 1) - 1
+    return start, max(end, start)
+
+
+def _piece_window(piece, frame_start, frame_end):
+    """Layer window [start, end) intersected with the export
+    range; full range for pieces without a layer window
+    (composite/passes/clean plate/graded/stage)."""
+    if piece.get("group") not in ("layers", "overlays", "relit"):
+        return frame_start, frame_end + 1
+    try:
+        start = int(piece.get("start_frame") or 0)
+        duration = int(piece.get("duration_frames") or 0)
+    except (TypeError, ValueError):
+        return frame_start, frame_end + 1
+    if duration <= 0:
+        return frame_start, frame_end + 1
+    return (max(frame_start, start),
+            min(frame_end + 1, start + duration))
+
+
+def _piece_pattern(export_dir, piece, notes):
+    """Absolute piece path, or None (named) when the manifest
+    path escapes the export folder -- a crafted manifest must
+    not point a host import at arbitrary files."""
+    root = os.path.realpath(str(export_dir))
+    cand = os.path.realpath(os.path.join(
+        root, str(piece.get("path") or "")))
+    if cand != root and not cand.startswith(root + os.sep):
+        notes.append(
+            f"piece path {piece.get('path')!r} escapes the "
+            "export folder; skipped")
+        return None
+    return _fwd(cand)
+
+
+def pieces_to_timeline(export_dir):
+    """amvfx-timeline document from an export-pieces folder.
+
+    The one conversion every host builder consumes (AE CEP +
+    ScriptUI timeline core, Blender VSE/compositor stacks,
+    Resolve timeline/Fusion plans): chain pieces become
+    enabled layers bottom->top in manifest order with blend/
+    opacity, composite/graded/pass/clean-plate pieces become
+    guide layers below them (never double-compositing), and
+    timing uses the layer window intersected with the export
+    range with in_frame offset into the piece media (piece
+    frame 1 = frame_range.start), so hosts place each piece
+    exactly where the desktop timeline had it. Raises
+    ValueError for a non-pieces folder."""
+    export_dir = str(export_dir)
+    manifest = read_export_manifest(export_dir)
+    pieces = [p for p in manifest["pieces"]
+              if isinstance(p, dict) and p.get("path")]
+    chain = [p for p in pieces
+             if p.get("kind") in _CHAIN_KINDS
+             and p.get("group") in ("layers", "overlays",
+                                    "relit", "stage")]
+    if not chain and pieces:
+        base = next((p for p in pieces
+                     if p.get("kind") == "composite"), pieces[0])
+        chain = [base]
+    chain_ids = set(id(p) for p in chain)
+    frame_start, frame_end = _piece_range(manifest)
+    warnings = list(manifest.get("warnings") or [])
+    for skipped in manifest.get("skipped") or []:
+        if isinstance(skipped, dict):
+            warnings.append(
+                f"skipped {skipped.get('piece')}: "
+                f"{skipped.get('reason')}")
+    audio = manifest.get("audio") or {}
+    if audio.get("note"):
+        warnings.append(str(audio["note"]))
+    layers, used = [], set()
+    ordered = [p for p in pieces if id(p) not in chain_ids] + chain
+    for piece in ordered:
+        pid = str(piece.get("id") or "piece")
+        lid, n = pid, 2
+        while lid in used:
+            lid = f"{pid}-{n}"
+            n += 1
+        used.add(lid)
+        notes = list(piece.get("notes") or [])
+        pattern = _piece_pattern(export_dir, piece, notes)
+        if pattern is None:
+            warnings.extend(f"{pid}: {note}" for note in notes)
+            continue
+        media = str(piece["path"]).replace("\\", "/")
+        if media.endswith("/frame_%04d.png"):
+            media = media[: -len("/frame_%04d.png")]
+        in_chain = id(piece) in chain_ids
+        win_start, win_end = _piece_window(
+            piece, frame_start, frame_end)
+        if win_end <= win_start:
+            win_start, win_end = frame_start, frame_end + 1
+            in_chain = False
+            notes.append(
+                "layer window lies outside the export range; "
+                "guide layer")
+        blend = str(piece.get("blend") or "normal")
+        if blend not in BLEND_MODES:
+            notes.append(f"unknown blend {blend!r}; normal")
+            blend = "normal"
+        try:
+            opacity = max(0.0, min(
+                100.0, float(piece.get("opacity", 100))))
+        except (TypeError, ValueError):
+            opacity = 100.0
+        # Piece media is rendered pixels: every chain piece is
+        # a plain media ("source") layer in the host. Keeping
+        # overlay/light/relight kinds would make host builders
+        # substitute a solid/null for the exported pixels.
+        kind = "source" if in_chain else "pass"
+        warnings.extend(f"{pid}: {note}" for note in notes)
+        layers.append({
+            "id": lid,
+            "name": str(piece.get("name") or pid),
+            "kind": kind, "media": media, "pass": None,
+            "start_frame": win_start,
+            "in_frame": win_start - frame_start,
+            "duration_frames": win_end - win_start,
+            "enabled": in_chain, "guide": not in_chain,
+            "blend": blend, "opacity": opacity,
+            "effects": [], "relight_settings": None,
+            "keyframes": [], "transition_in": None})
+    if not layers:
+        raise ValueError(
+            f"no usable pieces in {export_dir} (every piece "
+            "path escaped the export folder)")
+    first = pieces[0] if pieces else {}
+    return {
+        "kind": "amvfx-timeline", "schema": 1,
+        "name": str(manifest.get("timeline")
+                    or os.path.basename(
+                        os.path.abspath(export_dir))
+                    or "export pieces"),
+        "job_dir": os.path.abspath(export_dir),
+        "fps": float(manifest.get("fps") or 24.0),
+        "frames": frame_end + 1,
+        "width": int(manifest.get("width")
+                     or first.get("width") or 0),
+        "height": int(manifest.get("height")
+                      or first.get("height") or 0),
+        "scene_cuts": [], "markers": [], "layers": layers,
+        "lights": [],
+        "ambient": {"color": "#8899bb", "intensity": 0.0},
+        "relight_settings": None,
+        "warnings": warnings, "missing": []}
+
+
 def manifest_chain_plan(export_dir):
     """Merge-chain rows from an export-pieces manifest.
 
@@ -908,8 +1071,7 @@ def manifest_chain_plan(export_dir):
                      if p.get("kind") == "composite"),
                     pieces[0] if pieces else None)
         base_id = base.get("id") if base else None
-    frame_start = int((manifest.get("frame_range") or {})
-                      .get("start") or 0)
+    frame_start, frame_end = _piece_range(manifest)
     rows, used = [], set()
     for piece in pieces:
         pid = str(piece.get("id") or "piece")
@@ -928,11 +1090,30 @@ def manifest_chain_plan(export_dir):
             opacity = 100.0
         frames = int(piece.get("frames") or 0)
         in_chain = piece in chain_pieces or pid == base_id
+        notes = list(piece.get("notes") or [])
+        # Piece media frame 1 is timeline frame_range.start
+        # (export_pieces renders the whole export range, solo
+        # layers transparent outside their window). The chain
+        # row trims to the layer window intersected with the
+        # export range: start_frame is that window's first
+        # timeline frame and in_frame the 1-based media frame
+        # showing there -- copying the piece's original
+        # start/in would double-trim in the host.
+        win_start, win_end = _piece_window(
+            piece, frame_start, frame_end)
+        if win_end <= win_start:
+            win_start, win_end = frame_start, frame_end + 1
+            in_chain = False
+            notes.append(
+                "layer window lies outside the export range; "
+                "guide passthrough")
+        pattern = _piece_pattern(export_dir, piece, notes)
+        if pattern is None:
+            in_chain = False
         rows.append({
             "node": node, "name": str(piece.get("name") or pid),
             "kind": str(piece.get("kind") or ""),
-            "pattern": _fwd(os.path.join(
-                export_dir, str(piece["path"]))),
+            "pattern": pattern,
             "first": 1 if "%04d" in str(piece["path"]) else None,
             "last": frames if "%04d" in str(piece["path"])
             else None,
@@ -940,9 +1121,10 @@ def manifest_chain_plan(export_dir):
             "opacity": opacity / 100.0,
             "guide": not in_chain, "enabled": True,
             "passthrough": not in_chain,
-            "start_frame": frame_start, "in_frame": 1,
-            "duration_frames": frames,
-            "notes": list(piece.get("notes") or [])})
+            "start_frame": win_start,
+            "in_frame": win_start - frame_start + 1,
+            "duration_frames": win_end - win_start,
+            "notes": notes})
     return {"rows": rows,
             "warnings": list(manifest.get("warnings") or []),
             "missing": [], "timeline": True,

@@ -53,8 +53,8 @@ def test_cep_collapsible_groups_core_outside():
 
 def test_cep_tablist_and_color_name_parity():
     assert 'aria-label="Panel sections"' in CEP_HTML
-    assert CEP_HTML.count('role="tab"') == 7
-    assert CEP_HTML.count('role="tabpanel"') == 7
+    assert CEP_HTML.count('role="tab"') == 8
+    assert CEP_HTML.count('role="tabpanel"') == 8
     assert ">Color Correction</button>" in CEP_HTML
     assert 'b.setAttribute("aria-selected"' in CEP_JS
 
@@ -129,13 +129,13 @@ def test_ui_redo_summary_doc():
 
 
 def test_version_pins():
-    assert _read("VERSION").strip() == "0.305.0"
+    assert _read("VERSION").strip() == "0.307.0"
     from amvfx import __version__
-    assert __version__ == "0.305.0"
+    assert __version__ == "0.307.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.305.0" in _read(*rel.split("/")), rel
+        assert "0.307.0" in _read(*rel.split("/")), rel
     assert "## v0.295.0" in _read("CHANGELOG.md")

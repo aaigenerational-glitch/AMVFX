@@ -1397,6 +1397,16 @@ function buildTimelineComp() {
            "timeline. Reinstall the AMVFX extension.", "err");
     return;
   }
+  var jobManifest = readManifest(dir);
+  if (jobManifest &&
+      jobManifest.kind === "amvfx-export-pieces") {
+    status(dir + " is an export-pieces folder, not a job — " +
+           "import it from the Export tab.", "err");
+    showTab("export");
+    $("exportDir").value = dir;
+    listExportPieces(dir);
+    return;
+  }
   var saved = [dir + "/amvfx_timeline.json",
                dir + "/timeline.json"];
   for (var i = 0; i < saved.length; i++) {
@@ -1433,6 +1443,207 @@ function buildTimelineComp() {
 }
 $("buildTimelineComp").addEventListener("click",
                                         buildTimelineComp);
+
+/* ---------- export pieces -> comp (Phase 5) ----------
+ * Mirrors amvfx/host_layout.pieces_to_timeline exactly: chain
+ * pieces enabled bottom->top with blend/opacity, composite/
+ * graded/pass/clean-plate guides below, timing = layer window
+ * intersected with the export range with in_frame offset into
+ * the piece media (piece frame 1 = frame_range.start; copying
+ * the original start/in would double-trim). Piece paths that
+ * escape the export folder are refused by name. */
+var EXPORT_CHAIN_KINDS = {source: 1, pass: 1, relight: 1,
+                          overlay: 1, light: 1, stage: 1};
+var EXPORT_CHAIN_GROUPS = {layers: 1, overlays: 1, relit: 1,
+                           stage: 1};
+var EXPORT_BLENDS = {normal: 1, multiply: 1, screen: 1,
+  overlay: 1, add: 1, subtract: 1, divide: 1, soft_light: 1,
+  hard_light: 1, color_dodge: 1, color_burn: 1,
+  linear_dodge: 1, darken: 1, lighten: 1, difference: 1};
+function exportPiecesToTimeline(manifest, exportDir) {
+  if (!manifest || manifest.kind !== "amvfx-export-pieces")
+    throw new Error("manifest.json is not an AMVFX " +
+      "export-pieces manifest; run Export layers from the " +
+      "desktop Workspace first");
+  var pieces = (manifest.pieces || []).filter(function (pc) {
+    return pc && pc.path; });
+  if (!pieces.length)
+    throw new Error("export manifest lists no pieces");
+  var chain = pieces.filter(function (pc) {
+    return EXPORT_CHAIN_KINDS[pc.kind] &&
+           EXPORT_CHAIN_GROUPS[pc.group]; });
+  if (!chain.length) {
+    var base = pieces.filter(function (pc) {
+      return pc.kind === "composite"; })[0] || pieces[0];
+    chain = [base];
+  }
+  var rng = manifest.frame_range || {};
+  var frameStart = Math.floor(Number(rng.start) || 0);
+  var frameEnd = Math.floor(Number(rng.end));
+  if (!isFinite(frameEnd)) {
+    var count = Math.max.apply(null, pieces.map(function (pc) {
+      return Number(pc.frames) || 0; }).concat([1]));
+    frameEnd = frameStart + count - 1;
+  }
+  if (frameEnd < frameStart) frameEnd = frameStart;
+  var warnings = (manifest.warnings || []).slice();
+  (manifest.skipped || []).forEach(function (sk) {
+    if (sk) warnings.push("skipped " + sk.piece + ": " +
+                          sk.reason); });
+  if (manifest.audio && manifest.audio.note)
+    warnings.push(String(manifest.audio.note));
+  var ordered = pieces.filter(function (pc) {
+    return chain.indexOf(pc) === -1; }).concat(chain);
+  var used = {}, layers = [];
+  ordered.forEach(function (pc) {
+    var pid = String(pc.id || "piece"), lid = pid, n = 2;
+    while (used[lid]) { lid = pid + "-" + n; n++; }
+    used[lid] = 1;
+    var media = String(pc.path).replace(/\\/g, "/");
+    var parts = media.split("/"), stack = [], escape = false;
+    parts.forEach(function (part) {
+      if (part === "..") {
+        if (stack.length) stack.pop(); else escape = true;
+      } else if (part && part !== ".") stack.push(part);
+    });
+    if (escape || media.charAt(0) === "/" ||
+        /^[A-Za-z]:\//.test(media)) {
+      warnings.push(pid + ": piece path '" + pc.path +
+        "' escapes the export folder; skipped");
+      return;
+    }
+    if (media.slice(-15) === "/frame_%04d.png")
+      media = media.slice(0, -15);
+    var inChain = chain.indexOf(pc) !== -1;
+    var winStart = frameStart, winEnd = frameEnd + 1;
+    if (EXPORT_CHAIN_GROUPS[pc.group] &&
+        pc.group !== "stage" &&
+        Number(pc.duration_frames) > 0) {
+      winStart = Math.max(frameStart,
+                          Math.floor(Number(pc.start_frame) || 0));
+      winEnd = Math.min(frameEnd + 1,
+        Math.floor(Number(pc.start_frame) || 0) +
+        Math.floor(Number(pc.duration_frames)));
+    }
+    if (winEnd <= winStart) {
+      winStart = frameStart; winEnd = frameEnd + 1;
+      inChain = false;
+      warnings.push(pid + ": layer window lies outside the " +
+                    "export range; guide layer");
+    }
+    var blend = String(pc.blend || "normal");
+    if (!EXPORT_BLENDS[blend]) {
+      warnings.push(pid + ": unknown blend '" + blend +
+                    "'; normal");
+      blend = "normal";
+    }
+    var opacity = Number(pc.opacity);
+    if (!isFinite(opacity)) opacity = 100;
+    opacity = Math.max(0, Math.min(100, opacity));
+    (pc.notes || []).forEach(function (note) {
+      warnings.push(pid + ": " + note); });
+    layers.push({
+      id: lid, name: String(pc.name || pid),
+      kind: inChain ? "source" : "pass",
+      media: media, "pass": null,
+      start_frame: winStart,
+      in_frame: winStart - frameStart,
+      duration_frames: winEnd - winStart,
+      enabled: inChain, guide: !inChain,
+      blend: blend, opacity: opacity,
+      effects: [], relight_settings: null,
+      keyframes: [], transition_in: null});
+  });
+  if (!layers.length)
+    throw new Error("no usable pieces (every piece path " +
+                    "escaped the export folder)");
+  return {
+    kind: "amvfx-timeline", schema: 1,
+    name: String(manifest.timeline ||
+      exportDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+      "export pieces"),
+    job_dir: exportDir,
+    fps: Number(manifest.fps) || 24,
+    frames: frameEnd + 1,
+    width: Math.floor(Number(manifest.width) ||
+                      Number(pieces[0].width) || 0),
+    height: Math.floor(Number(manifest.height) ||
+                       Number(pieces[0].height) || 0),
+    scene_cuts: [], markers: [], layers: layers, lights: [],
+    ambient: {color: "#8899bb", intensity: 0},
+    relight_settings: null, warnings: warnings, missing: []};
+}
+function readExportManifest(dir) {
+  if (!node)
+    throw new Error("Node unavailable in panel — cannot read " +
+      "the export folder. Reinstall the AMVFX extension.");
+  var path = dir + "/manifest.json";
+  var data;
+  try {
+    data = JSON.parse(node.fs.readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new Error(path + " is unreadable (" + e.message +
+      "); pick the folder Export layers wrote");
+  }
+  if (!data || data.kind !== "amvfx-export-pieces")
+    throw new Error(path + " is not an AMVFX export-pieces " +
+      "manifest (a job folder belongs in the Timeline tab); " +
+      "run Export layers from the desktop Workspace first");
+  return data;
+}
+function listExportPieces(dir) {
+  var box = $("exportPieceList");
+  if (!box) return;
+  var manifest;
+  try { manifest = readExportManifest(dir); }
+  catch (e) {
+    box.innerHTML = "";
+    var p = document.createElement("p");
+    p.className = "hint"; p.textContent = e.message;
+    box.appendChild(p);
+    return;
+  }
+  var tl = exportPiecesToTimeline(manifest, dir);
+  box.innerHTML = "";
+  tl.layers.slice().reverse().forEach(function (layer) {
+    var row = document.createElement("div");
+    row.className = "passRow";
+    row.textContent = layer.name + " · " +
+      (layer.guide ? "guide" : layer.blend + " " +
+       layer.opacity + "%") + " · frames " +
+      layer.start_frame + "–" +
+      (layer.start_frame + layer.duration_frames - 1);
+    box.appendChild(row);
+  });
+  if (tl.warnings.length) {
+    var note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = tl.warnings.join("; ");
+    box.appendChild(note);
+  }
+}
+$("pickExport").addEventListener("click", function () {
+  pick("folder", "exportDir", function (p) {
+    listExportPieces(p); }); });
+$("exportDir").addEventListener("change", function () {
+  var dir = $("exportDir").value.trim();
+  if (dir) listExportPieces(dir);
+});
+$("importPieces").addEventListener("click", function () {
+  var dir = $("exportDir").value.trim();
+  if (!dir) {
+    status("Pick an export pieces folder first.", "err");
+    return;
+  }
+  var tl;
+  try {
+    tl = exportPiecesToTimeline(readExportManifest(dir), dir);
+  } catch (e) {
+    status(e.message, "err");
+    return;
+  }
+  importTimelineToAe(tl, "export pieces in " + dir);
+});
 
 /* ---------- relight studio ---------- */
 function relightSettings() {

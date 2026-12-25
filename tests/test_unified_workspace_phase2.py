@@ -1,4 +1,4 @@
-"""Unified Workspace Phase 2 (v0.305.0): Generate + Relight modes.
+"""Unified Workspace Phase 2 (v0.307.0): Generate + Relight modes.
 
 Generate splits rails (source+passes left, inspector right, primary
 in top bar, progress in timeline status). Relight: looks left,
@@ -71,4 +71,4 @@ def test_centre_invariant_and_preview_freshness():
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.305.0"
+    assert _read("VERSION").strip() == "0.307.0"

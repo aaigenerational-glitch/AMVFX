@@ -1,4 +1,4 @@
-"""Unified Workspace Phase 4 (v0.305.0): export all pieces.
+"""Unified Workspace Phase 4 (v0.307.0): export all pieces.
 
 Composite + per-layer solo (alpha) + overlays + passes + clean
 plate/bg depth + relit + graded + stage character/shadow, one
@@ -203,6 +203,6 @@ def test_workspace_export_panel():
 
 
 def test_version():
-    assert _read("VERSION").strip() == "0.305.0"
-    assert '__version__ = "0.305.0"' in _read(
+    assert _read("VERSION").strip() == "0.307.0"
+    assert '__version__ = "0.307.0"' in _read(
         "amvfx", "__init__.py")

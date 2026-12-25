@@ -49,7 +49,7 @@ Resolve scripting API: uses the standard `DaVinciResolveScript`
 module when run inside Resolve; outside Resolve it prints the plan
 (dry-run) so the import list can be checked anywhere.
 """
-# WORK order parity (Phase 4): Generate (bin import) -> Relight -> Color Correction -> Timeline (passes/timeline stacks) -> Stage; names stay AMVFX_<job>_passes / AMVFX <layer>.
+# WORK order parity (Phase 5): Generate (bin import) -> Relight -> Stage -> Color Correction -> Timeline (passes/timeline stacks) -> Export (--export-pieces); names stay AMVFX_<job>_passes / AMVFX <layer>.
 
 import hashlib
 import json
@@ -60,7 +60,7 @@ import sys
 # Version stamp: this file is copied into Resolve's Scripts folder,
 # so a stale copy must be identifiable from its own output. Kept in
 # lockstep with the repo VERSION by tests.
-__version__ = "0.305.0"
+__version__ = "0.307.0"
 
 PASSES = ["source", "relit", "alpha", "depth", "normal", "basecolor",
           "roughness", "specular", "metallic", "ao"]
@@ -254,6 +254,16 @@ def job_import_plan(job_dir):
     """
     job_dir = os.path.normpath(str(job_dir))
     manifest = _read_json(os.path.join(job_dir, "manifest.json")) or {}
+    if manifest.get("kind") == "amvfx-export-pieces":
+        # An export folder is not a job: legacy pass-folder
+        # detection would spuriously import a piece folder
+        # named like a pass and ignore the rest.
+        return {"items": [], "fps": None,
+                "relit_start_frame": 0,
+                "problems": [
+                    f"{job_dir} is an export-pieces folder, "
+                    "not a job; run with --export-pieces "
+                    f"{job_dir} instead"]}
     exports = manifest.get("exports")
     exports = exports if isinstance(exports, dict) else {}
     mode = exports.get("output_mode")
@@ -1347,6 +1357,144 @@ def _print_timeline_plan(plan, fusion_plan=None):
                 print(f"AMVFX Resolve: WARNING: {warning}")
 
 
+_EXPORT_CHAIN_KINDS = ("source", "pass", "relight", "overlay",
+                       "light", "stage")
+_EXPORT_CHAIN_GROUPS = ("layers", "overlays", "relit", "stage")
+
+
+def pieces_to_timeline(export_dir):
+    """amvfx-timeline document from an export-pieces folder.
+
+    Standalone copy of amvfx.host_layout.pieces_to_timeline
+    (this script ships without the engine; tests pin parity):
+    chain pieces enabled bottom->top with blend/opacity,
+    composite/graded/pass/clean-plate guides below, timing =
+    layer window intersected with the export range with
+    in_frame offset into the piece media (piece frame 1 =
+    frame_range.start). Raises ValueError for a non-pieces
+    folder."""
+    export_dir = str(export_dir)
+    manifest = _read_json(os.path.join(export_dir,
+                                       "manifest.json"))
+    if not isinstance(manifest, dict) or \
+            manifest.get("kind") != "amvfx-export-pieces":
+        raise ValueError(
+            f"{export_dir} is not an AMVFX export-pieces "
+            "folder; run Export layers from the desktop "
+            "Workspace first")
+    pieces = [pc for pc in manifest.get("pieces") or []
+              if isinstance(pc, dict) and pc.get("path")]
+    if not pieces:
+        raise ValueError(
+            f"{export_dir}/manifest.json lists no pieces")
+    chain = [pc for pc in pieces
+             if pc.get("kind") in _EXPORT_CHAIN_KINDS
+             and pc.get("group") in _EXPORT_CHAIN_GROUPS]
+    if not chain:
+        chain = [next((pc for pc in pieces
+                       if pc.get("kind") == "composite"),
+                      pieces[0])]
+    chain_ids = set(id(pc) for pc in chain)
+    rng = manifest.get("frame_range") or {}
+    frame_start = _tl_int(rng.get("start"), 0)
+    frame_end = rng.get("end")
+    if not isinstance(frame_end, int):
+        count = max([_tl_int(pc.get("frames"), 0)
+                     for pc in pieces] or [1])
+        frame_end = frame_start + max(count, 1) - 1
+    frame_end = max(frame_end, frame_start)
+    warnings = list(manifest.get("warnings") or [])
+    for skipped in manifest.get("skipped") or []:
+        if isinstance(skipped, dict):
+            warnings.append(
+                f"skipped {skipped.get('piece')}: "
+                f"{skipped.get('reason')}")
+    audio = manifest.get("audio") or {}
+    if audio.get("note"):
+        warnings.append(str(audio["note"]))
+    root = os.path.realpath(export_dir)
+    layers, used = [], set()
+    ordered = [pc for pc in pieces
+               if id(pc) not in chain_ids] + chain
+    for pc in ordered:
+        pid = str(pc.get("id") or "piece")
+        lid, n = pid, 2
+        while lid in used:
+            lid = f"{pid}-{n}"
+            n += 1
+        used.add(lid)
+        cand = os.path.realpath(os.path.join(
+            root, str(pc["path"])))
+        if cand != root and not cand.startswith(root + os.sep):
+            warnings.append(
+                f"{pid}: piece path {pc['path']!r} escapes "
+                "the export folder; skipped")
+            continue
+        media = str(pc["path"]).replace("\\", "/")
+        if media.endswith("/frame_%04d.png"):
+            media = media[: -len("/frame_%04d.png")]
+        in_chain = id(pc) in chain_ids
+        win_start, win_end = frame_start, frame_end + 1
+        duration = _tl_int(pc.get("duration_frames"), 0)
+        if pc.get("group") in ("layers", "overlays", "relit") \
+                and duration > 0:
+            start = _tl_int(pc.get("start_frame"), 0)
+            win_start = max(frame_start, start)
+            win_end = min(frame_end + 1, start + duration)
+        if win_end <= win_start:
+            win_start, win_end = frame_start, frame_end + 1
+            in_chain = False
+            warnings.append(
+                f"{pid}: layer window lies outside the "
+                "export range; guide layer")
+        blend = str(pc.get("blend") or "normal")
+        if blend not in COMPOSITE_MODE_MAP:
+            warnings.append(
+                f"{pid}: unknown blend {blend!r}; normal")
+            blend = "normal"
+        try:
+            opacity = max(0.0, min(
+                100.0, float(pc.get("opacity", 100))))
+        except (TypeError, ValueError):
+            opacity = 100.0
+        for note in pc.get("notes") or []:
+            warnings.append(f"{pid}: {note}")
+        layers.append({
+            "id": lid, "name": str(pc.get("name") or pid),
+            "kind": "source" if in_chain else "pass",
+            "media": media, "pass": None,
+            "start_frame": win_start,
+            "in_frame": win_start - frame_start,
+            "duration_frames": win_end - win_start,
+            "enabled": in_chain, "guide": not in_chain,
+            "blend": blend, "opacity": opacity,
+            "effects": [], "relight_settings": None,
+            "keyframes": [], "transition_in": None})
+    if not layers:
+        raise ValueError(
+            f"no usable pieces in {export_dir} (every piece "
+            "path escaped the export folder)")
+    first = pieces[0]
+    return {
+        "kind": "amvfx-timeline", "schema": 1,
+        "name": str(manifest.get("timeline")
+                    or os.path.basename(
+                        os.path.abspath(export_dir))
+                    or "export pieces"),
+        "job_dir": os.path.abspath(export_dir),
+        "fps": float(manifest.get("fps") or 24.0),
+        "frames": frame_end + 1,
+        "width": _tl_int(manifest.get("width")
+                         or first.get("width"), 0),
+        "height": _tl_int(manifest.get("height")
+                          or first.get("height"), 0),
+        "scene_cuts": [], "markers": [], "layers": layers,
+        "lights": [],
+        "ambient": {"color": "#8899bb", "intensity": 0.0},
+        "relight_settings": None,
+        "warnings": warnings, "missing": []}
+
+
 def _main_timeline(tl, fusion=False):
     """Build (or dry-run) a timeline document in Resolve."""
     plan = timeline_to_resolve_plan(tl)
@@ -1520,6 +1668,7 @@ def _parse_args_v2(argv, env=None):
         in ("1", "true", "yes", "on")
     job_dir, unknown = "", []
     timeline_json, library, fusion = "", "", False
+    export_pieces = ""
     args = list(argv)
     i = 0
     while i < len(args):
@@ -1531,11 +1680,15 @@ def _parse_args_v2(argv, env=None):
             build_timeline = False
         elif arg == "--fusion":
             fusion = True
-        elif arg in ("--timeline-json", "--library"):
+        elif arg in ("--timeline-json", "--library",
+                     "--export-pieces"):
             if i + 1 >= len(args):
                 unknown.append(arg + " (missing value)")
             elif arg == "--timeline-json":
                 timeline_json = args[i + 1]
+                i += 1
+            elif arg == "--export-pieces":
+                export_pieces = args[i + 1]
                 i += 1
             else:
                 library = args[i + 1]
@@ -1544,6 +1697,8 @@ def _parse_args_v2(argv, env=None):
             timeline_json = arg.split("=", 1)[1]
         elif arg.startswith("--library="):
             library = arg.split("=", 1)[1]
+        elif arg.startswith("--export-pieces="):
+            export_pieces = arg.split("=", 1)[1]
         elif arg.startswith("--"):
             unknown.append(arg)
         elif not job_dir:
@@ -1551,7 +1706,8 @@ def _parse_args_v2(argv, env=None):
         i += 1
     return {"job_dir": job_dir, "build_timeline": build_timeline,
             "timeline_json": timeline_json, "fusion": fusion,
-            "library": library, "unknown": unknown}
+            "library": library, "export_pieces": export_pieces,
+            "unknown": unknown}
 
 def _pick_job_dir():
     """Folder dialog for Workspace > Scripts launches, where neither
@@ -1575,7 +1731,7 @@ def _pick_job_dir():
 
 
 def main(job_dir=None, build_timeline=False, timeline_json="",
-         fusion=False, library=""):
+         fusion=False, library="", export_pieces=""):
     """Import a job's passes into its bin; optionally stack them.
 
     build_timeline (default False — bin import only, unchanged)
@@ -1591,7 +1747,7 @@ def main(job_dir=None, build_timeline=False, timeline_json="",
     [--fusion], --library ID [--fusion], --fusion <job folder>.
     """
     if not job_dir and not timeline_json and not library \
-            and not fusion:
+            and not fusion and not export_pieces:
         parsed = _parse_args_v2(sys.argv[1:])
         if parsed["unknown"]:
             print(f"AMVFX Resolve: unknown option(s): "
@@ -1599,15 +1755,24 @@ def main(job_dir=None, build_timeline=False, timeline_json="",
                   "AMVFX_Resolve.py [--timeline] <job folder> | "
                   "--timeline-json PATH [--fusion] | "
                   "--library ID [--fusion] | "
+                  "--export-pieces DIR [--fusion] | "
                   "--fusion <job folder>")
             return 1
         build_timeline = build_timeline \
             or parsed["build_timeline"]
         timeline_json = parsed["timeline_json"]
         library = parsed["library"]
+        export_pieces = parsed["export_pieces"]
         fusion = parsed["fusion"]
         job_dir = os.environ.get("AMVFX_JOB_DIR", "") \
             or parsed["job_dir"]
+    if export_pieces:
+        try:
+            tl = pieces_to_timeline(export_pieces)
+        except ValueError as exc:
+            print(f"AMVFX Resolve: {exc}")
+            return 1
+        return _main_timeline(tl, fusion=fusion)
     if timeline_json or library:
         try:
             path = timeline_json or library_entry_path(library)

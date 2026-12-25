@@ -253,6 +253,14 @@ def timeline_main(argv):
     pieces.add_argument("--video-codec", default="h264")
     pieces.add_argument("--start", type=int, default=0)
     pieces.add_argument("--end", type=int, default=None)
+    imp = sub.add_parser(
+        "import-pieces",
+        help="export-pieces folder -> amvfx-timeline JSON "
+             "(the document AE/Blender/Resolve builders read)")
+    imp.add_argument("export_dir")
+    imp.add_argument("-o", "--out", default="",
+                     help="write timeline JSON here (default: "
+                          "print it)")
     args = ap.parse_args(argv)
     try:
         if args.action == "build":
@@ -293,6 +301,26 @@ def timeline_main(argv):
             report = timeline_mod.validate_timeline(data)
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 1
+        if args.action == "import-pieces":
+            from . import host_layout
+            tl = host_layout.pieces_to_timeline(args.export_dir)
+            report = timeline_mod.validate_timeline(tl)
+            if not report["ok"]:
+                raise ValueError(
+                    "converted timeline is invalid: "
+                    + "; ".join(report["errors"]))
+            if args.out:
+                timeline_mod.save_timeline(tl, args.out)
+                print(json.dumps({
+                    "timeline": os.path.abspath(args.out),
+                    "name": tl["name"], "frames": tl["frames"],
+                    "fps": tl["fps"],
+                    "layers": [layer["id"]
+                               for layer in tl["layers"]],
+                    "warnings": tl["warnings"]}))
+            else:
+                print(json.dumps(tl, indent=2))
+            return 0
         tl = timeline_mod.load_timeline(args.timeline_json)
         if args.action == "export-pieces":
             from . import export_pieces as pieces_mod

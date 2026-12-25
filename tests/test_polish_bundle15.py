@@ -273,10 +273,10 @@ def test_gallery_ui_contract():
 
 
 def test_version_0_273_0_everywhere():
-    assert _read("VERSION").strip() == "0.305.0"
-    assert '__version__ = "0.305.0"' in _read("amvfx", "__init__.py")
-    assert '"version": "0.305.0"' in _read("desktop",
+    assert _read("VERSION").strip() == "0.307.0"
+    assert '__version__ = "0.307.0"' in _read("amvfx", "__init__.py")
+    assert '"version": "0.307.0"' in _read("desktop",
                                            "package.json")
     assert "## v0.295.0" in _read("CHANGELOG.md")
-    assert "(0, 305, 0)" in _read(
+    assert "(0, 307, 0)" in _read(
         "Blender Export", "amvfx_blender_export", "__init__.py")
