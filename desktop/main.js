@@ -50,6 +50,8 @@ let mainWindow = null;
 let installerWindow = null;
 let updateTimer = null;
 let updateScheduleSeq = 0;
+let cudaInstallProc = null;
+let cudaInstallCancelled = false;
 
 function pythonCmd() {
   const venvPy = process.platform === "win32"
@@ -459,10 +461,114 @@ function createWindow() {
 }
 
 ipcMain.handle("api", (_e, method, route, body) => api(method, route, body));
+
+// Isolated CUDA runtime install (v0.321.0): the engine imports
+// torch/onnxruntime, and Windows locks loaded DLLs against pip
+// replacement (John: onnxruntime-directml pip exit 1 after torch
+// succeeded). Stop the engine, run the helper (which never
+// imports torch/ORT itself), forward JSON-line progress, then
+// restart the engine whatever happened.
+async function stopEngine() {
+  const old = apiProc; apiPort = null;
+  if (old) {
+    await new Promise((res) => {
+      old.once("exit", res); old.kill(); setTimeout(res, 5000);
+    });
+    if (apiProc === old) apiProc = null;
+  }
+}
+ipcMain.handle("cancel-cuda-install", () => {
+  if (!cudaInstallProc) return { cancelling: false };
+  cudaInstallCancelled = true;
+  const proc = cudaInstallProc;
+  if (process.platform === "win32") {
+    try {
+      require("child_process").execFileSync(
+        "taskkill", ["/PID", String(proc.pid), "/T", "/F"],
+        { timeout: 10000 });
+    } catch (e) { try { proc.kill(); } catch (e2) {} }
+  } else {
+    try { proc.kill(); } catch (e) {}
+  }
+  return { cancelling: true };
+});
+ipcMain.handle("install-cuda-runtime", async (e, force) => {
+  if (cudaInstallProc) return { ok: false,
+    error: "CUDA runtime install already running" };
+  cudaInstallCancelled = false;
+  await stopEngine();
+  let result = null, error = "", detail = {}, logTail = [];
+  let stderrTail = "";
+  try {
+    await new Promise((resolve) => {
+      const env = { ...Object.fromEntries(Object.entries(process.env)
+        .filter(([k]) => !["PYTHONPATH", "PYTHONHOME"].includes(k))),
+        AMVFX_CUDA_INSTALL_ISOLATED: "1" };
+      const proc = spawn(pythonCmd(),
+        ["-u", "-m", "amvfx.cuda_install_helper",
+         ...(force ? ["--force"] : [])],
+        { cwd: APP_DIR, env });
+      cudaInstallProc = proc;
+      let buf = "";
+      proc.stdout.on("data", (chunk) => {
+        buf += chunk.toString();
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let payload = null;
+          try { payload = JSON.parse(line); } catch (err) {}
+          if (!payload) continue;
+          if (payload.type === "progress") {
+            if (payload.detail && Array.isArray(
+                payload.detail.log_tail))
+              logTail = payload.detail.log_tail;
+            if (!e.sender.isDestroyed())
+              e.sender.send("cuda-install-progress", payload);
+          } else if (payload.type === "result") {
+            result = payload.result;
+          } else if (payload.type === "error") {
+            error = payload.error || "CUDA install failed";
+            detail = payload.detail || {};
+            if (Array.isArray(payload.log_tail) &&
+                payload.log_tail.length)
+              logTail = payload.log_tail;
+          }
+        }
+      });
+      proc.stderr.on("data", (c) => {
+        stderrTail = (stderrTail + c.toString()).slice(-4000);
+      });
+      proc.on("error", (err) => {
+        error = "could not launch CUDA install helper (" +
+          pythonCmd() + "): " + err.message;
+        resolve();
+      });
+      proc.on("exit", (code) => {
+        if (!result && !error) {
+          error = cudaInstallCancelled
+            ? "CUDA runtime install cancelled — Retry resumes " +
+              "from the pip cache; verified pieces are skipped"
+            : "CUDA install helper exited (code " + code + ")" +
+              (stderrTail.trim() ? ": " + stderrTail.trim() : "");
+        }
+        resolve();
+      });
+    });
+  } finally {
+    cudaInstallProc = null;
+    try { await startApi(); }
+    catch (err) {
+      error = (error ? error + " " : "") +
+        "Engine restart after install failed: " + err.message;
+    }
+  }
+  return { ok: !!result && !error, result, error, detail,
+           log_tail: logTail, cancelled: cudaInstallCancelled };
+});
 ipcMain.handle("api-port", () => apiPort);
 ipcMain.handle("restart-engine", async () => {
-  const old = apiProc; apiPort = null;
-  if (old) { await new Promise((res) => { old.once("exit", res); old.kill(); setTimeout(res, 5000); }); if (apiProc === old) apiProc = null; }
+  await stopEngine();
   return startApi();
 });
 ipcMain.handle("api-token", () => apiToken);

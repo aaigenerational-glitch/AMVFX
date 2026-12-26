@@ -88,6 +88,15 @@ def _onnx_session(repo_id: str, filename: str = None, device: str = "auto",
     measurement must never trigger a model fetch.
     """
     import onnxruntime as ort
+    # CUDA ORT needs matching CUDA/cuDNN DLLs; preload_dlls (ORT
+    # >=1.21) loads them from torch/NVIDIA site-packages so no
+    # separate toolkit/PATH setup is needed. Guarded: DirectML/
+    # CPU builds may not provide it.
+    if hasattr(ort, "preload_dlls"):
+        try:
+            ort.preload_dlls()
+        except Exception:
+            pass
     from . import devices as _devices
     providers, info = _devices.select_onnx_providers(
         device, provider_preference=provider_preference, fp16=fp16)

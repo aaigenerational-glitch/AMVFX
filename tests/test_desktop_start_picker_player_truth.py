@@ -28,9 +28,11 @@ def test_engine_start_failure_shows_error_with_fix():
     assert "dialog.showErrorBox" in MAIN
     assert "run the AMVFX installer again" in MAIN
     assert "models, settings and custom presets" in MAIN
-    # boot() is the only start path, for first launch and macOS
-    # re-activate alike; no bare await startApi() rejection path
-    assert MAIN.count("await startApi()") == 1
+    # boot() is the launch start path; the isolated CUDA install
+    # (v0.321.0) also restarts the engine after stopping it for
+    # pip, guarded in try/catch -- no bare rejection path either way
+    assert MAIN.count("await startApi()") == 2
+    assert "Engine restart after install failed" in MAIN
     assert ("app.whenReady().then(() => {\n    "
             "installPermissionHandler();\n    boot();") in MAIN
     # timeout kills the hung engine instead of leaving it behind

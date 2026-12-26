@@ -18,6 +18,14 @@ contextBridge.exposeInMainWorld("amvfx", {
   userDataDir: () => ipcRenderer.invoke("user-data-dir"),
   relaunch: () => ipcRenderer.invoke("relaunch"),
   restartEngine: () => ipcRenderer.invoke("restart-engine"),
+  // Isolated CUDA install: main stops the engine (its loaded
+  // torch/onnxruntime DLLs lock pip replacement on Windows),
+  // runs amvfx.cuda_install_helper, forwards progress, restarts.
+  installCudaRuntime: (force) =>
+    ipcRenderer.invoke("install-cuda-runtime", !!force),
+  cancelCudaInstall: () => ipcRenderer.invoke("cancel-cuda-install"),
+  onCudaInstallProgress: (fn) =>
+    ipcRenderer.on("cuda-install-progress", (_e, data) => fn(data)),
   // Electron >=32 removed File.path; dropped-file paths come from here.
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch (e) { return ""; }

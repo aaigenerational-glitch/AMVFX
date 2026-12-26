@@ -31,13 +31,13 @@ def test_settings_roundtrip():
  w=[]; out=settings.validate_settings({"torch_device":"CUDA"},w); assert out["torch_device"]=="cuda"
 def test_install_force_and_fail(monkeypatch):
  calls=[]
- monkeypatch.setattr(gpu_probe,"probe_all",lambda *a,**k: facts())
+ monkeypatch.setattr(gpu_probe,"nvidia_smi_probe",lambda: facts()["nvidia"])
  monkeypatch.setattr(gpu_probe,"_pip_install",lambda cmd,*a,**k: calls.append(cmd))
- class R: stdout='{"cuda_build":null,"available":false,"verified":false,"name":"x","providers":[],"python":"py"}'; stderr=""
+ class R: stdout='{"cuda_build":null,"available":false,"verified":false,"name":"x","providers":[],"python":"py","torch_version":"2.9.0+cpu","distributions":{"torch":"2.9.0","onnxruntime":"1.23.0"}}'; stderr=""
  monkeypatch.setattr(gpu_probe.subprocess,"run",lambda *a,**k: R())
  with pytest.raises(RuntimeError,match="verification failed"): gpu_probe.install_cuda_torch()
  assert "--force-reinstall" in calls[0] and calls[0][-1].endswith("cu126")
- assert any("onnxruntime" in " ".join(c) for c in calls)
+ assert len(calls)==1  # torch verify fails first; ONNX untouched
 def test_builds_and_ui_pins():
  rows=gpu_probe.builds(facts()); assert rows[0]["name"]=="python" and rows[1]["build"]=="cpu"
  app=(ROOT/"desktop/renderer/app.js").read_text(); main=(ROOT/"desktop/main.js").read_text()

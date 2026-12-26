@@ -1,13 +1,17 @@
 # AMVFX full install (GPU profile)
-# NOTE: plain `torch`/`onnxruntime` from PyPI are CPU builds on
-# Windows -- a CUDA card then reads invisible. System Check
-# diagnoses this exactly and offers one-click CUDA torch
-# (cu128 index); for ONNX GPU use onnxruntime-gpu (CUDA) or
-# onnxruntime-directml (Windows). See amvfx/gpu_probe.py.
+# NOTE: plain `torch` from PyPI is a CPU build on Windows -- a
+# CUDA card then reads invisible. System Check diagnoses this
+# exactly and offers one-click CUDA torch (driver-matched index).
+# ONNX variants (onnxruntime / -gpu / -directml) install the SAME
+# module and must never co-exist: Windows GPU profile gets pinned
+# DirectML (no CUDA/cuDNN DLL matching), other platforms CPU ORT
+# until Install CUDA runtime swaps in the pinned CUDA variant.
+# See amvfx/gpu_probe.py.
 numpy
 pillow
 opencv-python-headless
-onnxruntime
+onnxruntime-directml==1.24.4; sys_platform == "win32" and python_version >= "3.11"
+onnxruntime; sys_platform != "win32" or python_version < "3.11"
 huggingface_hub
 OpenEXR
 # >=6.33.0: CVE-2026-134825 — auth bypass in gradio/history.py

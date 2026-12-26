@@ -339,16 +339,16 @@ def test_host_sync_status_is_read_only(tmp_path, monkeypatch):
 
 
 def test_version_0_239_0_everywhere():
-    assert _read("VERSION").strip() == "0.319.0"
+    assert _read("VERSION").strip() == "0.321.0"
     from amvfx import __version__
-    assert __version__ == "0.319.0"
+    assert __version__ == "0.321.0"
     for rel in ("desktop/package.json",
                 "AE/cep-extension/CSXS/manifest.xml",
                 "DaVinci/AMVFX_Resolve.py",
                 "Blender Export/amvfx_blender_export/"
                 "blender_manifest.toml"):
-        assert "0.319.0" in _read(rel), rel
-    assert "(0, 319, 0)" in _read(
+        assert "0.321.0" in _read(rel), rel
+    assert "(0, 321, 0)" in _read(
         "Blender Export/amvfx_blender_export/__init__.py")
     assert "## v0.238.0" in _read("CHANGELOG.md")
 

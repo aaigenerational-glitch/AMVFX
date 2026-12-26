@@ -181,8 +181,18 @@ def onnx_probe(ort_mod=None, verify=False):
             if provider not in probe["providers"]:
                 continue
             try:
+                if hasattr(ort, "preload_dlls"):
+                    try: ort.preload_dlls()
+                    except Exception: pass
                 opts = ort.SessionOptions()
                 opts.log_severity_level = 3
+                # DirectML requires sequential + no mem pattern.
+                opts.enable_mem_pattern = False
+                try:
+                    opts.execution_mode = \
+                        ort.ExecutionMode.ORT_SEQUENTIAL
+                except Exception:
+                    pass
                 sess = ort.InferenceSession(
                     _TINY_ONNX, sess_options=opts,
                     providers=[provider])
@@ -414,7 +424,7 @@ def gpu_summary(verify=False, use_cache=True, torch_preference="auto"):
 
 
 
-# ---- CUDA runtime install (v0.319.0: streaming pip progress) ----
+# ---- CUDA runtime install (v0.321.0: streaming pip progress) ----
 # Root cause of John's stuck-at-10%: the old _pip_install looped on
 # proc.communicate(timeout=0.5) -- which re-reads NOTHING until exit
 # (stdout/stderr pipes unread: output buffered, and a chatty pip can
@@ -489,6 +499,9 @@ class _PipState:
         self._pkg_total = {}
         self.speed = ""
         self.eta = ""
+        self.pkg_index = 0        # rich install bar: 9/10 [torch]
+        self.pkg_count = 0
+        self.pkg_current = ""
         self.detail = f"Resolving {label}…"
         self.last_byte_move = None  # monotonic, set by caller clock
 
@@ -507,12 +520,32 @@ class _PipState:
                                          self.downloaded / self.total)
             return None
         if self.stage == "installing":
+            # Bytes are already downloaded; the last slice is
+            # unpacking/installing, paced by package count (9/10
+            # [torch] = last, biggest wheel) -- never package
+            # count alone for the whole run.
+            if self.pkg_count > 0:
+                return 0.83 + 0.12 * min(
+                    1.0, self.pkg_index / self.pkg_count)
             return 0.88
         if self.stage == "done":
             return 1.0
         return None
 
     def message(self):
+        if self.stage == "installing":
+            msg = f"Installing {self.label} (unpacking wheels — " \
+                "disk activity, no download)"
+            if self.pkg_count > 0:
+                msg += (f" — package {self.pkg_index}/"
+                        f"{self.pkg_count}")
+                if self.pkg_current:
+                    msg += f" [{self.pkg_current}]"
+                if self.pkg_index >= self.pkg_count:
+                    msg += " (last package, usually the biggest)"
+            if self.total > 0:
+                msg += f" · {_fmt_mb(self.downloaded)} downloaded"
+            return msg
         if self.stage == "downloading" and self.total > 0:
             msg = (f"Downloading {self.package or self.label} "
                    f"{_fmt_mb(self.downloaded)}/{_fmt_mb(self.total)}")
@@ -531,6 +564,18 @@ class _PipState:
             return False
         low = text.lower()
         moved = False
+        # Rich install bar redraw: "------ --- 9/10 [torch]".
+        # pip redraws this many times/sec while unpacking the
+        # current wheel; parse the count, never log the redraw.
+        m = re.search(r"(\d+)\s*/\s*(\d+)\s*\[([^\]]+)\]", text)
+        if m and not re.search(_SIZE_RE, text):
+            self.pkg_index = int(m.group(1))
+            self.pkg_count = int(m.group(2))
+            self.pkg_current = m.group(3).strip()
+            if self.stage != "done":
+                self.stage = "installing"
+            self.detail = self.message()
+            return False
         m = re.match(r"Collecting\s+([A-Za-z0-9_.\-]+)", text)
         if m:
             self.stage, self.package = "resolving", m.group(1)
@@ -620,6 +665,128 @@ class _PipState:
         return moved
 
 
+# Lines worth showing John: real pip events only. Rich redraws
+# (bar glyphs, "9/10 [torch]", byte bars) are progress, not log.
+_LOG_PREFIXES = (
+    "collecting", "downloading", "using cached",
+    "installing collected packages", "successfully installed",
+    "successfully built", "requirement already satisfied",
+    "attempting uninstall", "uninstalling", "building wheel",
+    "preparing metadata", "running setup.py", "looking in indexes",
+    "obtaining", "installing build dependencies",
+    "getting requirements", "checking if build",
+    "created wheel", "stored in directory", "resolved",
+    "error", "warning", "failed", "note:", "pip's dependency",
+    "dependency conflicts", "no matching distribution",
+    "could not find", "hash mismatch",
+)
+_BAR_GLYPHS = set("-━─═╸╹|/\\()[]{}<>#=+*·. \t")
+
+
+def _is_progress_redraw(clean):
+    """True for rich/classic progress-bar redraw lines: byte bars,
+    package-count bars ("------ --- 9/10 [torch]"), bare bar
+    glyphs. These update the stage label; they must never flood
+    the install log (John's v0.321.0 log was 40 copies of 9/10)."""
+    text = clean.strip()
+    if not text:
+        return True
+    if re.search(r"\d+\s*/\s*\d+\s*\[[^\]]+\]", text) and \
+            not re.search(_SIZE_RE, text):
+        return True
+    if re.search(_SIZE_RE + r"\s*/\s*" + _SIZE_RE, text):
+        return True
+    if re.search(r"[\d,]+(?:\.\d+)?\s*/\s*" + _SIZE_RE, text):
+        return True
+    low = text.lower()
+    if "eta" in low and "/s" in low:
+        return True
+    if re.search(r"^\s*\d+(?:\.\d+)?\s*%\s*[|\[]", text):
+        return True
+    # Mostly bar glyphs/dashes once digits and spaces are removed.
+    residue = re.sub(r"[\d\s]", "", text)
+    if residue and all(ch in _BAR_GLYPHS for ch in residue):
+        return True
+    return False
+
+
+def _meaningful_log_line(clean):
+    """Log tail = real events only, deduped by caller."""
+    if _is_progress_redraw(clean):
+        return False
+    low = clean.strip().lower()
+    return low.startswith(_LOG_PREFIXES)
+
+
+
+class PipInstallError(RuntimeError):
+    """A known pip failure with its tail attached. Callers/UI must
+    show this plain cause -- never rewrap it as 'lost track'."""
+
+    def __init__(self, message, *, label="", cmd=None,
+                 returncode=None, log_tail=None, kind="pip"):
+        super().__init__(message)
+        self.label = label
+        self.cmd = list(cmd or [])
+        self.returncode = returncode
+        self.log_tail = list(log_tail or [])
+        self.kind = kind
+
+
+def _classify_pip_failure(label, cmd, returncode, tail):
+    """Plain cause + fix for a pip failure, from its own tail."""
+    text = "\n".join(tail or [])
+    low = text.lower()
+    if any(s in low for s in (
+            "winerror 5", "winerror 32", "access is denied",
+            "permission denied", "being used by another process",
+            "file is in use", "cannot uninstall", "could not install packages due to an oserror")):
+        kind = "locked"
+        cause = (f"{label} could not replace files that are "
+                 "locked/in use (the running AMVFX engine had "
+                 "onnxruntime/torch DLLs loaded, or antivirus/another "
+                 "app is holding them)")
+        fix = ("Retry: AMVFX now installs in an isolated helper "
+               "with the engine stopped, then restarts it. Close "
+               "other AMVFX/AE copies if it repeats")
+    elif any(s in low for s in (
+            "no matching distribution", "could not find a version",
+            "requires python", "not a supported wheel",
+            "no module named pip")):
+        kind = "incompatible"
+        cause = (f"no compatible {label} wheel for this Python/"
+                 "platform was found by pip")
+        fix = ("AMVFX will try the other ONNX GPU variant / restore "
+               "CPU ONNX; check the Python version in System Check "
+               "(3.11-3.13 is the supported intersection)")
+    elif any(s in low for s in (
+            "dependencyconflict", "dependency conflict",
+            "incompatible", "resolutionimpossible",
+            "cannot install")):
+        kind = "conflict"
+        cause = f"pip resolver conflict while installing {label}"
+        fix = ("AMVFX uninstalls every onnxruntime variant first "
+               "(they share one module and must never co-exist), "
+               "then installs one pinned variant; Retry resumes "
+               "from the pip cache")
+    elif any(s in low for s in (
+            "connection", "timed out", "timeout", "ssl",
+            "temporary failure", "name resolution", "403", "429")):
+        kind = "network"
+        cause = f"network/download failure while installing {label}"
+        fix = "check the connection, then Retry (pip cache resumes)"
+    else:
+        kind = "pip"
+        cause = f"{label} install failed (pip exit {returncode})"
+        fix = ("Retry resumes from the pip cache; the pip tail "
+               "below is the exact failure")
+    tail_text = "\n".join((tail or [])[-12:])
+    message = (f"{cause}. Fix: {fix}. Retry resumes from the pip "
+               f"cache; manual command: {' '.join(cmd or [])}"
+               + (f"\npip tail:\n{tail_text}" if tail_text else ""))
+    return kind, message
+
+
 def _kill_tree(proc):
     """Terminate pip and its children; Windows taskkill /T first
     (pip spawns build/download children terminate() alone misses)."""
@@ -689,9 +856,12 @@ def _pip_install(cmd, progress=None, cancel_event=None,
     _threading.Thread(target=reader, daemon=True).start()
     state = _PipState(label)
     log_tail = _collections.deque(maxlen=40)
+    raw_tail = _collections.deque(maxlen=80)
     started = clock()
     last_output = started
     last_move = started
+    last_change = started
+    last_change_key = None
     best = base
     buf = ""
     eof = False
@@ -707,21 +877,42 @@ def _pip_install(cmd, progress=None, cancel_event=None,
         overall = base + span * max(0.0, min(1.0, frac))
         best = max(best, overall)
         age = now - last_output
-        stall = age >= stall_after_s and \
-            (now - last_move) >= stall_after_s
+        # Stall = no output, OR progress frozen (same package
+        # 9/10 redrawn forever / no byte movement) past the
+        # threshold. Unpacking the last wheel legitimately takes
+        # minutes on a slow disk, so guidance is wait-vs-cancel,
+        # never an automatic kill.
+        frozen = (now - last_change) >= stall_after_s and \
+            state.stage in ("downloading", "installing")
+        stall = frozen or (age >= stall_after_s and
+                           (now - last_move) >= stall_after_s)
         msg = force_msg or state.message()
         if stall:
-            msg = (f"{msg} — no output for {int(age)}s — network/"
-                   "antivirus/lock may be stalling; Cancel then "
-                   "Retry resumes from pip cache")
-        detail = {"stage": state.stage, "detail": msg,
+            msg = (f"{msg} — no progress / no output for "
+                   f"{max(1, int(now - last_change))}s (last "
+                   f"output {int(age)}s ago). Unpacking can be "
+                   "slow; "
+                   "give it a few minutes, or Cancel then Retry resumes "
+                   "from pip cache, finished pieces stay "
+                   "installed. Antivirus scanning the wheel is a "
+                   "common cause.")
+        detail = {"stage": state.stage, "phase": state.stage,
+                  "detail": msg,
                   "package": state.package,
+                  "pkg_index": state.pkg_index,
+                  "pkg_count": state.pkg_count,
+                  "pkg_current": state.pkg_current,
+                  # Unpacking has no byte stream: bar shimmers
+                  # (indeterminate) instead of freezing at e.g.
+                  # 58% while the last wheel installs.
+                  "indeterminate": state.stage == "installing",
                   "downloaded_mb": round(state.downloaded / 1e6, 1),
                   "total_mb": round(state.total / 1e6, 1),
                   "speed": state.speed, "eta": state.eta,
                   "elapsed_s": int(now - started),
                   "last_output_age_s": int(age), "stall": bool(stall),
-                  "log_tail": list(log_tail)}
+                  "log_tail": list(log_tail),
+                  "error_tail": list(raw_tail)[-20:]}
         _emit(progress, msg, best, detail)
         return detail
 
@@ -737,12 +928,14 @@ def _pip_install(cmd, progress=None, cancel_event=None,
                 "Retry resumes from the pip cache")
         if now - started > timeout_s:
             _kill_tree(proc)
-            raise RuntimeError(
+            raise PipInstallError(
                 f"{label} install timed out after "
                 f"{int(timeout_s // 60)} min (hard cap) — last "
                 f"output {int(now - last_output)}s ago. Retry "
                 "resumes from the pip cache.\n"
-                + "\n".join(list(log_tail)[-10:]))
+                + "\n".join(list(raw_tail)[-12:]),
+                label=label, cmd=cmd, log_tail=list(raw_tail),
+                kind="timeout")
         try:
             data = chunks.get(timeout=0.1)
         except _queue.Empty:
@@ -760,16 +953,25 @@ def _pip_install(cmd, progress=None, cancel_event=None,
                 clean = _ANSI_RE.sub("", part).strip()
                 if not clean:
                     continue
-                # Rich bar redraws would flood the log tail; keep
-                # real lines, the bar lives in the stage message.
-                is_bar = bool(re.search(
-                    _SIZE_RE + r"\s*/\s*" + _SIZE_RE, clean)) or \
-                    ("eta" in clean.lower() and "/s" in clean)
+                # Rich redraws ("------ --- 9/10 [torch]") are
+                # progress, not log: parse them into the stage
+                # label, keep only meaningful events, deduped.
                 prev_stage = state.stage
                 if state.feed(clean):
                     last_move = now
-                if not is_bar:
-                    log_tail.append(clean[:300])
+                key = (state.stage, state.pkg_index,
+                       round(state.downloaded), state.package)
+                if key != last_change_key:
+                    last_change_key = key
+                    last_change = now
+                if not _is_progress_redraw(clean):
+                    line = clean[:500]
+                    if not raw_tail or raw_tail[-1] != line:
+                        raw_tail.append(line)
+                if _meaningful_log_line(clean):
+                    line = clean[:300]
+                    if not log_tail or log_tail[-1] != line:
+                        log_tail.append(line)
                 if state.stage != prev_stage:
                     # Stage transitions (installing/done) are never
                     # swallowed by the emit throttle, even when pip
@@ -777,7 +979,7 @@ def _pip_install(cmd, progress=None, cancel_event=None,
                     emit(now)
                     emit._stage = state.stage
                     last_emit = now
-            if now - last_emit >= 0.25 or \
+            if now - last_emit >= 0.15 or \
                     state.stage != getattr(emit, "_stage", None):
                 emit(now)
                 emit._stage = state.stage
@@ -791,23 +993,37 @@ def _pip_install(cmd, progress=None, cancel_event=None,
         clean = _ANSI_RE.sub("", buf).strip()
         if clean:
             state.feed(clean)
-            log_tail.append(clean[:300])
+            if not _is_progress_redraw(clean):
+                raw_tail.append(clean[:500])
+            if _meaningful_log_line(clean):
+                line = clean[:300]
+                if not log_tail or log_tail[-1] != line:
+                    log_tail.append(line)
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"{label} install failed (pip exit {proc.returncode}). "
-            f"Retry resumes from the pip cache; manual command: "
-            f"{' '.join(cmd)}\n" + "\n".join(list(log_tail)[-12:]))
+        kind, message = _classify_pip_failure(
+            label, cmd, proc.returncode, list(raw_tail))
+        raise PipInstallError(
+            message, label=label, cmd=cmd,
+            returncode=proc.returncode,
+            log_tail=list(raw_tail), kind=kind)
     state.stage = "done"
     emit(clock())
-    return {"log_tail": list(log_tail)}
+    return {"log_tail": list(log_tail),
+                  "error_tail": list(raw_tail)[-20:]}
 
 
 _FRESH_PROBE_SRC = (
     "import base64, json, sys\n"
+    "from importlib import metadata as _md\n"
     "info={'torch_version':'','cuda_build':None,'available':False,"
     "'verified':False,'name':'','arch_list':[],'providers':[],"
     "'onnx_version':'','onnx_usable':{},'python':sys.executable,"
-    "'torch_file':'','error':''}\n"
+    "'torch_file':'','error':'','distributions':{},"
+    "'python_version':'.'.join(map(str,sys.version_info[:3]))}\n"
+    "for _n in ('torch','onnxruntime','onnxruntime-gpu',"
+    "'onnxruntime-directml'):\n"
+    " try: info['distributions'][_n]=_md.version(_n)\n"
+    " except Exception: pass\n"
     "try:\n import torch\n"
     " info.update(torch_version=torch.__version__,"
     "cuda_build=torch.version.cuda,available=torch.cuda.is_available(),"
@@ -819,6 +1035,7 @@ _FRESH_PROBE_SRC = (
     "  info['name']=torch.cuda.get_device_name(0)\n"
     "except Exception as e: info['error']=str(e)\n"
     "try:\n import onnxruntime as ort, numpy as np\n"
+    " try:\n  ort.preload_dlls()\n except Exception: pass\n"
     " info['onnx_version']=ort.__version__\n"
     " info['providers']=ort.get_available_providers()\n"
     " model=base64.b64decode(%r)\n"
@@ -826,6 +1043,9 @@ _FRESH_PROBE_SRC = (
     "  if p in info['providers']:\n"
     "   try:\n"
     "    o=ort.SessionOptions(); o.log_severity_level=3\n"
+    "    o.enable_mem_pattern=False\n"
+    "    try: o.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL\n"
+    "    except Exception: pass\n"
     "    s=ort.InferenceSession(model,sess_options=o,providers=[p])\n"
     "    out=s.run(None,{'x':np.ones((1,),dtype=np.float32)})[0]\n"
     "    info['onnx_usable'][p]=bool(p in s.get_providers() "
@@ -851,6 +1071,217 @@ def _fresh_cuda_probe():
         return None
 
 
+ONNX_VARIANTS = ("onnxruntime", "onnxruntime-gpu",
+                 "onnxruntime-directml")
+
+
+class CudaInstallError(RuntimeError):
+    """Known partial/failed CUDA install with structured detail."""
+
+    def __init__(self, message, detail=None):
+        super().__init__(message)
+        self.detail = dict(detail or {})
+
+
+def _version_tuple(value):
+    parts = []
+    for part in re.split(r"[.+!_-]", str(value or "")):
+        if part.isdigit():
+            parts.append(int(part))
+        elif parts:
+            break
+    return tuple(parts)
+
+
+def _onnx_variant_plan(info=None, platform=None):
+    """Pinned ONNX GPU variants in attempt order.
+
+    The three distributions install the SAME ``onnxruntime``
+    module and must never co-exist. Windows defaults to DirectML
+    (no CUDA/cuDNN DLL matching; pinned 1.24.4, its current
+    sustained-engineering release), falling back to CUDA ORT
+    pinned to the torch CUDA major (1.26.0 is the last PyPI
+    CUDA-12 build; >=1.27 is CUDA 13)."""
+    info = info or {}
+    platform = platform or sys.platform
+    py = _version_tuple(info.get("python_version")) or \
+        sys.version_info[:3]
+    cuda_major = _version_tuple(info.get("cuda_build"))[:1]
+    cuda_major = cuda_major[0] if cuda_major else 12
+    if cuda_major >= 13:
+        gpu_spec = "onnxruntime-gpu[cuda,cudnn]==1.32.0"
+    elif cuda_major == 12:
+        gpu_spec = "onnxruntime-gpu[cuda,cudnn]==1.26.0"
+    else:
+        gpu_spec = "onnxruntime-gpu==1.17.3"
+    gpu = {"package": "onnxruntime-gpu", "spec": gpu_spec,
+           "provider": "CUDAExecutionProvider",
+           "reason": f"CUDA ORT pinned to torch CUDA {cuda_major}"}
+    if not str(platform).startswith("win"):
+        return [gpu]
+    directml_spec = ("onnxruntime-directml==1.24.4"
+                     if py >= (3, 11) else
+                     "onnxruntime-directml>=1.17,<1.24")
+    return [{"package": "onnxruntime-directml",
+             "spec": directml_spec,
+             "provider": "DmlExecutionProvider",
+             "reason": "DirectML: no CUDA/cuDNN DLL matching"},
+            gpu]
+
+
+def _onnx_distributions(info):
+    dists = (info or {}).get("distributions") or {}
+    return {str(k).lower().replace("_", "-"): v
+            for k, v in dists.items()
+            if str(k).lower().replace("_", "-") in ONNX_VARIANTS}
+
+
+def _onnx_gpu_verified(info):
+    usable = (info or {}).get("onnx_usable") or {}
+    return any(usable.get(p) for p in
+               ("CUDAExecutionProvider", "DmlExecutionProvider"))
+
+
+def _install_onnx_gpu(progress, cancel_event, info, base, span,
+                      pip):
+    """Swap ONNX variant safely: uninstall ALL variants first,
+    install one pinned GPU variant, verify provider runs; on
+    failure try the other variant, then restore CPU ONNX so
+    alpha/depth keep working. Returns (package, fresh_info,
+    attempts). Raises CudaInstallError with partial detail."""
+    attempts = []
+    plan = _onnx_variant_plan(info)
+    restore_version = (_onnx_distributions(info).get("onnxruntime")
+                       or info.get("onnx_version") or "")
+    restore_spec = (f"onnxruntime=={restore_version}"
+                    if re.fullmatch(r"[\w.+!-]+",
+                                    str(restore_version))
+                    else "onnxruntime")
+    # Each attempt: uninstall slice + install slice.
+    attempt_span = span / max(1, len(plan))
+    for index, candidate in enumerate(plan):
+        pkg = candidate["package"]
+        a_base = base + index * attempt_span
+        present = [v for v in ONNX_VARIANTS
+                   if v in _onnx_distributions(info)]
+        # Always name all three on the first swap when any variant
+        # metadata is known to be present; pip -y ignores absent
+        # only if listed? (It warns and continues.) Listing all
+        # three guarantees stale dist-info from a previous
+        # co-install is removed too.
+        uninstall = list(ONNX_VARIANTS)
+        try:
+            _emit(progress,
+                  "Removing conflicting ONNX variants "
+                  f"({', '.join(uninstall)}) — they share one "
+                  "onnxruntime module and must never co-exist…",
+                  a_base, {"stage": "installing", "log_tail": [],
+                           "stall": False, "last_output_age_s": 0})
+            _pip_install(
+                [sys.executable, "-u", "-m", "pip", "uninstall",
+                 "-y", "--no-input"] + uninstall,
+                progress, cancel_event,
+                "remove conflicting ONNX variants",
+                base=a_base, span=attempt_span * 0.15)
+            _emit(progress,
+                  f"Installing {candidate['spec']} "
+                  f"({candidate['reason']})…",
+                  a_base + attempt_span * 0.15,
+                  {"stage": "resolving", "log_tail": [],
+                   "stall": False, "last_output_age_s": 0})
+            _pip_install(pip + [candidate["spec"]],
+                         progress, cancel_event, pkg,
+                         base=a_base + attempt_span * 0.15,
+                         span=attempt_span * 0.85)
+        except Exception as exc:
+            from .pipeline import CancelledError
+            if isinstance(exc, CancelledError):
+                raise
+            attempts.append({"package": pkg,
+                             "spec": candidate["spec"],
+                             "error": str(exc),
+                             "kind": getattr(exc, "kind", "pip"),
+                             "log_tail": getattr(exc, "log_tail", [])})
+            if index + 1 < len(plan):
+                _emit(progress,
+                      f"{pkg} failed ({getattr(exc, 'kind', 'pip')})"
+                      f" — trying {plan[index + 1]['package']} "
+                      "instead; torch piece is kept…",
+                      a_base + attempt_span,
+                      {"stage": "installing", "log_tail": [],
+                       "stall": False, "last_output_age_s": 0})
+            continue
+        fresh = _fresh_cuda_probe() or {}
+        dists = _onnx_distributions(fresh)
+        if _onnx_gpu_verified(fresh) and len(dists) <= 1:
+            attempts.append({"package": pkg,
+                             "spec": candidate["spec"],
+                             "verified": True})
+            return pkg, fresh, attempts
+        attempts.append({
+            "package": pkg, "spec": candidate["spec"],
+            "kind": "verify",
+            "error": (f"{pkg} installed but "
+                      f"{candidate['provider']} did not run a tiny "
+                      f"model (providers={fresh.get('providers')}, "
+                      f"distributions={dists}, "
+                      f"error={fresh.get('error') or ''})")})
+        info = fresh
+        if index + 1 < len(plan):
+            _emit(progress,
+                  f"{pkg} did not verify — trying "
+                  f"{plan[index + 1]['package']} instead…",
+                  a_base + attempt_span,
+                  {"stage": "installing", "log_tail": [],
+                   "stall": False, "last_output_age_s": 0})
+    # Every GPU variant failed: restore CPU ONNX (exact previous
+    # version when known) so the app is not left without ORT.
+    restored = False
+    restore_error = ""
+    try:
+        _emit(progress,
+              "ONNX GPU variants failed — restoring CPU "
+              f"{restore_spec} so alpha/depth keep working…",
+              base + span, {"stage": "installing", "log_tail": [],
+                            "stall": False,
+                            "last_output_age_s": 0})
+        _pip_install(
+            [sys.executable, "-u", "-m", "pip", "uninstall", "-y",
+             "--no-input"] + list(ONNX_VARIANTS),
+            progress, cancel_event,
+            "remove failed ONNX variants",
+            base=base + span, span=0.01)
+        _pip_install(pip + [restore_spec],
+                     progress, cancel_event, "onnxruntime (CPU restore)",
+                     base=base + span, span=0.01)
+        fresh = _fresh_cuda_probe() or {}
+        restored = "CPUExecutionProvider" in (
+            fresh.get("providers") or [])
+    except Exception as exc:
+        from .pipeline import CancelledError
+        if isinstance(exc, CancelledError):
+            raise
+        restore_error = str(exc)
+        fresh = _fresh_cuda_probe() or {}
+    summary = "; ".join(
+        f"{a['package']}: {a.get('error', 'failed')[:300]}"
+        for a in attempts)
+    raise CudaInstallError(
+        "ONNX GPU install failed after trying "
+        + ", ".join(a["package"] for a in attempts)
+        + f". {summary}. "
+        + (f"CPU {restore_spec} restored, so alpha/depth still "
+           "run on CPU. " if restored else
+           "CPU ONNX restore also failed"
+           + (f" ({restore_error[:300]})" if restore_error else "")
+           + " — Retry Install CUDA runtime. ")
+        + "Retry resumes: verified torch is skipped and pip "
+          "cache is reused.",
+        detail={"attempts": attempts, "onnx_restored_cpu": restored,
+                "onnx_restore_spec": restore_spec,
+                "fresh": fresh})
+
+
 def install_cuda_torch(progress=None, cancel_event=None, force=False):
     """Check first, install only what's missing/broken (John
     2026-12-25: "check if it's already installed as well").
@@ -861,35 +1292,46 @@ def install_cuda_torch(progress=None, cancel_event=None, force=False):
     restarts the engine / refreshes the headline). Partial -> only
     the missing piece. force=True is the explicit separate
     Force-reinstall option, never the default."""
-    facts = probe_all()
+    # Never import torch/onnxruntime in THIS process before pip:
+    # on Windows their loaded DLLs cannot be replaced (pip exit 1,
+    # WinError 5/32). Hardware truth + fresh-interpreter probe only.
+    # The desktop runs this in an isolated helper with the engine
+    # stopped (AMVFX_CUDA_INSTALL_ISOLATED=1), then restarts it.
+    if sys.platform.startswith("win") and not os.environ.get(
+            "AMVFX_CUDA_INSTALL_ISOLATED") and (
+            "onnxruntime" in sys.modules or "torch" in sys.modules):
+        raise CudaInstallError(
+            "CUDA runtime install must run isolated: this engine "
+            "process already loaded torch/onnxruntime DLLs, which "
+            "Windows locks against pip replacement. Fix: use "
+            "System Check > Install CUDA runtime (AMVFX stops the "
+            "engine, installs in a helper, restarts it), or close "
+            "AMVFX and run: "
+            f"{sys.executable} -m amvfx.cuda_install_helper",
+            detail={"kind": "locked", "isolated_required": True})
+    nvidia = nvidia_smi_probe()
+    facts = {"nvidia": nvidia, "torch": {}, "onnx": {},
+             "env": {k: os.environ.get(k) for k in
+                     ("CUDA_VISIBLE_DEVICES", "CUDA_PATH")
+                     if os.environ.get(k)},
+             "python": sys.executable, "platform": sys.platform}
     diag = diagnose(facts)
-    if not facts["nvidia"].get("present"):
+    if not nvidia.get("present"):
         raise RuntimeError("no NVIDIA GPU found by nvidia-smi -- installing CUDA torch would not help; " + diag["headline"])
-    wheel = cuda_wheel_index(facts["nvidia"].get("driver"))
+    wheel = cuda_wheel_index(nvidia.get("driver"))
     _emit(progress, "Checking what's already installed (fresh "
           "interpreter: torch CUDA + device op, ONNX GPU provider)…",
           0.02, {"stage": "checking", "log_tail": [], "stall": False,
                  "last_output_age_s": 0})
     info = _fresh_cuda_probe()
     if info is None:
-        # Fresh probe could not run at all: fall back to in-process
-        # verified facts rather than blindly re-downloading GBs.
-        facts = probe_all(verify=True)
-        th, ox = facts["torch"], facts["onnx"]
-        info = {"torch_version": th.get("version", ""),
-                "cuda_build": th.get("cuda_build"),
-                "available": bool(th.get("cuda_available")),
-                "verified": bool(th.get("verified")),
-                "name": th.get("device_name", ""),
-                "arch_list": th.get("arch_list") or [],
-                "providers": ox.get("providers") or [],
-                "onnx_version": ox.get("version", ""),
-                "onnx_usable": {p: bool((ox.get("usable") or {})
-                                        .get(p, {}).get("ok"))
-                                for p in (ox.get("usable") or {})},
-                "python": sys.executable, "error": ""}
-    driver = facts["nvidia"].get("driver")
-    sm = _sm(facts["nvidia"].get("compute_cap"))
+        raise CudaInstallError(
+            "could not probe the installed torch/ONNX in a fresh "
+            f"interpreter ({sys.executable}); nothing was "
+            "installed. Fix: check that Python runs, then Retry.",
+            detail={"kind": "probe"})
+    driver = nvidia.get("driver")
+    sm = _sm(nvidia.get("compute_cap"))
     torch_ok = bool(info.get("cuda_build") and info.get("available")
                     and info.get("verified")
                     and _driver_ok(driver, info.get("cuda_build"))
@@ -910,15 +1352,15 @@ def install_cuda_torch(progress=None, cancel_event=None, force=False):
                     "stall": False, "last_output_age_s": 0})
         _CACHE.update(at=0.0, facts=None)
         return {"installed": False, "already": True, "verified": True,
-                "headline": diag["headline"], "detail": versions,
+                "headline": f"{diag['card']} — CUDA ready",
+                "detail": versions,
                 "python": sys.executable,
                 "note": "nothing downloaded; restart the engine / "
                         "refresh so AMVFX uses the installed CUDA "
                         "runtime"}
     need_torch = force or not torch_ok
     need_onnx = force or not onnx_ok
-    pkg = "onnxruntime-directml" if sys.platform.startswith("win") \
-        else "onnxruntime-gpu"
+    pkg = _onnx_variant_plan(info)[0]["package"]
     # Truthful overall mapping: torch 0.05-0.65, ONNX 0.65-0.85,
     # verify 0.90-1.0; a single missing piece gets 0.05-0.85.
     if need_torch and need_onnx:
@@ -941,26 +1383,57 @@ def install_cuda_torch(progress=None, cancel_event=None, force=False):
                "last_output_age_s": 0})
         cmd = pip + (["--force-reinstall"] if force or
                      info.get("torch_version") or
-                     facts["torch"].get("installed") else []) + \
-            ["torch", "--index-url", wheel]
+                     (info.get("distributions") or {}).get("torch")
+                     else []) + ["torch", "--index-url", wheel]
         _pip_install(cmd, progress, cancel_event, "CUDA torch",
                      base=base, span=span)
+        info = _fresh_cuda_probe() or {}
+        torch_ok = bool(info.get("cuda_build")
+                        and info.get("available")
+                        and info.get("verified"))
+        if not torch_ok:
+            raise CudaInstallError(
+                "CUDA torch installed but fresh-interpreter "
+                "verification failed (available="
+                f"{info.get('available')}, verified="
+                f"{info.get('verified')}, CUDA build="
+                f"{info.get('cuda_build')}, "
+                f"error={str(info.get('error') or '')[-300:]}). "
+                "ONNX was not touched. Fix: check driver vs wheel "
+                f"family {wheel} and CUDA_VISIBLE_DEVICES, then "
+                "Retry (pip cache resumes).",
+                detail={"kind": "verify", "torch_verified": False,
+                        "fresh": info})
+        if need_onnx:
+            _emit(progress, "CUDA torch installed and kept — now "
+                  f"the ONNX GPU piece ({pkg})…", spans["onnx"][0],
+                  {"stage": "installing", "log_tail": [],
+                   "stall": False, "last_output_age_s": 0})
     elif torch_ok:
         _emit(progress, f"torch CUDA already verified "
               f"({versions}) — installing ONNX GPU only", 0.05,
               {"stage": "checking", "log_tail": [], "stall": False,
                "last_output_age_s": 0})
+    attempts = []
     if need_onnx:
         base, span = spans["onnx"]
-        _emit(progress, f"Installing {pkg} so alpha/depth use the "
-              "GPU too…", base,
-              {"stage": "resolving", "log_tail": [], "stall": False,
-               "last_output_age_s": 0})
-        cmd = pip + (["--force-reinstall"] if force or
-                     info.get("onnx_version") or
-                     facts["onnx"].get("installed") else []) + [pkg]
-        _pip_install(cmd, progress, cancel_event, pkg,
-                     base=base, span=span)
+        try:
+            pkg, info, attempts = _install_onnx_gpu(
+                progress, cancel_event, info, base, span, pip)
+        except CudaInstallError as exc:
+            # Partial truth: torch may already be verified/kept.
+            exc.detail.update({
+                "torch_verified": bool(torch_ok),
+                "partial": bool(torch_ok),
+                "headline": (f"{diag['card']} — CUDA ready for "
+                             "Marigold; alpha/depth ONNX still on "
+                             "CPU (see fix)" if torch_ok else
+                             diag["headline"])})
+            if torch_ok:
+                raise CudaInstallError(
+                    "Torch CUDA is verified and kept; " + str(exc),
+                    detail=exc.detail) from exc
+            raise
     _emit(progress, "Verifying CUDA in a fresh interpreter "
           "(tiny CUDA tensor op + ONNX GPU session)…", 0.90,
           {"stage": "verifying", "log_tail": [], "stall": False,
@@ -986,6 +1459,9 @@ def install_cuda_torch(progress=None, cancel_event=None, force=False):
           {"stage": "restarting", "log_tail": [], "stall": False,
            "last_output_age_s": 0})
     return {"installed": True, "verified": True, "detail": detail,
+            "headline": f"{diag['card']} — CUDA ready",
+            "attempts": attempts,
+            "distributions": info.get("distributions") or {},
             "python": sys.executable, "wheel_index": wheel,
             "installed_pieces": [p for p, need in
                                  (("torch", need_torch),

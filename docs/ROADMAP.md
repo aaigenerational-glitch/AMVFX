@@ -1,3 +1,5 @@
+- v0.321.0 onnxruntime-directml install failure fix (isolated helper with engine stopped, uninstall-all-variants, pinned DirectML 1.24.4 / CUDA-ORT 1.26.0 fallback, CPU restore + named partial, pip-tail classification, no more "lost track" for known job failures). Local, no push.
+- v0.320.0 CUDA install log garbage fix (rich redraw dedupe, meaningful log only, phase/package/bytes label, elapsed + indeterminate shimmer, frozen-progress stall guidance, split torch/ONNX partial persistence). Local, no push.
 - v0.319.0 CUDA install streaming progress (live MB/speed/ETA, heartbeat, 90s stall flag, cancel/retry from pip cache, log tail) + already-installed check (only missing pieces; force reinstall explicit). Local, no push.
 - v0.318.0 CUDA runtime install (driver-matched, torch+ONNX, verified, engine restart) + Torch Auto/CUDA/CPU switch + builds list. Local, no push.
 # AMVFX Roadmap

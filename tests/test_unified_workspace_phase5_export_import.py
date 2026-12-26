@@ -234,8 +234,8 @@ def test_resolve_converter_parity_and_guard(export_dir):
 
 
 def test_version_coherence():
-    assert _read("VERSION").strip() == "0.319.0"
+    assert _read("VERSION").strip() == "0.321.0"
     from amvfx import __version__
-    assert __version__ == "0.319.0"
-    assert '"version": "0.319.0"' in _read(
+    assert __version__ == "0.321.0"
+    assert '"version": "0.321.0"' in _read(
         "desktop", "package.json")

@@ -1,5 +1,70 @@
 # AMVFX Changelog
 
+## v0.321.0 — onnxruntime-directml install failure / "Lost track"
+
+- **Root causes**: (1) the engine process had onnxruntime DLLs
+  loaded while pip tried to replace the CPU `onnxruntime` package
+  with `onnxruntime-directml` — Windows locks loaded DLLs
+  (WinError 5/32, pip exit 1); the three ONNX variants install the
+  same module and must never co-exist, yet the old sequence
+  `--force-reinstall`ed DirectML over CPU ORT without uninstalling
+  first, unpinned. (2) UI bug: `api()` threw on a failed job
+  record's own `error` field, so a known install failure rendered
+  as "Lost track of Install CUDA runtime".
+- **Isolated install**: Electron main stops the engine, runs
+  `amvfx.cuda_install_helper` (never imports torch/ORT itself;
+  JSON-line progress forwarded to the renderer, Cancel kills the
+  tree), then restarts the engine whatever happened. The install
+  path no longer imports torch/ORT in-process before pip, and
+  refuses with a plain named fix if asked to run inside a loaded
+  Windows engine.
+- **Variant swap**: uninstall all three variants first, then one
+  pinned variant — Windows DirectML `==1.24.4`, falling back to
+  CUDA ORT pinned to the torch CUDA major (`[cuda,cudnn]==1.26.0`
+  for CUDA 12; unpinned onnxruntime-gpu is CUDA 13 since 1.27),
+  and vice versa off-Windows. Each attempt verifies the provider
+  runs a tiny model in a fresh interpreter (DirectML sequential /
+  no-mem-pattern options; `preload_dlls()` for CUDA DLLs).
+- **Partial truth**: if every GPU variant fails, CPU
+  `onnxruntime==<previous>` is restored so alpha/depth keep
+  working, and the error names the partial state ("Torch CUDA
+  verified and kept; ONNX still on CPU"). Headline says CUDA
+  ready only when torch + ONNX GPU both verify. Retry skips
+  verified torch and reuses the pip cache.
+- **Errors**: pip tail captured raw (not filtered to progress
+  lines) and classified locked/conflict/incompatible/network
+  with plain cause + fix + tail; known job failures render as
+  failures with Retry/log, transient poll failures reconnect
+  (8 tries) before "lost track".
+- **Requirements**: Windows GPU profile now installs pinned
+  DirectML instead of CPU ORT, so a requirements reinstall can no
+  longer flip alpha/depth back to CPU.
+
+## v0.320.0 — CUDA install log garbage + stuck-at-9/10 blindness
+
+- **Root cause**: pip's rich install bar redraws
+  `------ --- 9/10 [torch]` many times a second while unpacking
+  the last (biggest) wheel; v0.319.0 only filtered byte bars, so
+  the log tail became 40 copies of the redraw and the percent
+  froze at 58% with no phase/elapsed context.
+- **Clean log**: progress redraws (byte bars, package-count bars,
+  bare bar glyphs) are parsed into the stage label, never logged;
+  log tail shows meaningful events only (Collecting / Downloading
+  / Installing collected packages / Successfully installed /
+  errors), deduped.
+- **Phase truth**: stage label names downloading bytes vs
+  installing/unpacking (disk activity, no download), package
+  count `9/10 [torch]` (last package), bytes downloaded; percent
+  paced by bytes, then package count for the unpack slice.
+- **Elapsed + shimmer**: UI shows phase, elapsed, last-output age;
+  bar shimmers indeterminate during unpack instead of freezing.
+- **Stall guidance**: progress frozen >90s (even while redraws
+  stream) shows wait-vs-cancel guidance — unpacking/antivirus can
+  legitimately take minutes; Cancel then Retry resumes from pip
+  cache, finished pieces stay installed (torch and ONNX are
+  separate pip runs, partial success persists; cache never
+  disabled).
+
 ## v0.319.0 — CUDA install live progress + already-installed check
 
 - **Root cause (stuck at 10%)**: `_pip_install` looped on

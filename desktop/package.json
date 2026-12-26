@@ -89,5 +89,5 @@
     "start": "electron .",
     "icons": "python3 make_icons.py"
   },
-  "version": "0.319.0"
+  "version": "0.321.0"
 }

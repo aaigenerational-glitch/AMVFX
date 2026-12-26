@@ -425,6 +425,9 @@ def _register_job(kind, body):
                "cancel_requested": False,
                "detail": "", "log_tail": [],
                "last_output_age_s": 0, "stall": False,
+               "elapsed_s": 0, "indeterminate": False,
+               "phase": "", "pkg_index": 0, "pkg_count": 0,
+               "pkg_current": "",
                "started_at": time.time()}
         cancel_event = threading.Event()
         JOBS[job_id] = job
@@ -561,7 +564,7 @@ def start_job(kind, body):
         with _JOBS_LOCK:
             job["stage"] = str(message)
             if isinstance(detail, dict) and detail:
-                # Streaming install truth (v0.319.0): stage detail,
+                # Streaming install truth (v0.321.0): stage detail,
                 # pip log tail, last-output age, stall flag ride the
                 # job record so System Check can render them live.
                 job["detail"] = str(detail.get("detail")
@@ -575,6 +578,16 @@ def start_job(kind, body):
                 except (TypeError, ValueError):
                     job["last_output_age_s"] = 0
                 job["stall"] = bool(detail.get("stall"))
+                for _k in ("elapsed_s", "pkg_index", "pkg_count"):
+                    try:
+                        job[_k] = int(detail.get(_k) or 0)
+                    except (TypeError, ValueError):
+                        job[_k] = 0
+                job["indeterminate"] = bool(
+                    detail.get("indeterminate"))
+                job["phase"] = str(detail.get("phase") or "")
+                job["pkg_current"] = str(
+                    detail.get("pkg_current") or "")
             frac = None
             if fraction is not None:
                 try:
@@ -3173,7 +3186,9 @@ def _handle(method, path, body=None):
             job = JOBS.get(body.get("id", ""))
             if not job:
                 return 404, {"error": "unknown job"}
-            return 200, dict(job)
+            out = dict(job)
+            out["elapsed_seconds"] = _elapsed_seconds(job)
+            return 200, out
     if method == "GET" and path == "/api/status":
         return 200, status_payload()
     if method == "GET" and path == "/api/history":

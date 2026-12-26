@@ -44,4 +44,4 @@ def test_rig_key_drives_stage_shadow_sign():
 
 
 def test_version_bumped():
-    assert _read("VERSION").strip() == "0.319.0"
+    assert _read("VERSION").strip() == "0.321.0"

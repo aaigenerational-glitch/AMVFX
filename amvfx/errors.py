@@ -38,6 +38,18 @@ def plain_error(exc, context="generate"):
                "Balanced (alpha 512) instead of Quality (alpha "
                "1024) -- AMVFX never downgrades silently")
         code = "out_of_memory"
+    elif context == "install-cuda-torch" or "pip" in raw.lower() \
+            or "onnxruntime" in raw.lower():
+        # gpu_probe already classified the pip failure (locked
+        # DLL / conflict / incompatible / network) with cause+fix
+        # and the pip tail; do not bury it under a generic retry.
+        cause = raw
+        fix = ("use Retry in System Check — verified torch is "
+               "skipped, pip cache resumes, and the isolated "
+               "helper installs with the engine stopped")
+        code = getattr(exc, "kind", None) or \
+            (getattr(exc, "detail", {}) or {}).get("kind") or \
+            "cuda_install_failed"
     elif isinstance(exc, (ImportError, ModuleNotFoundError)):
         cause = f"a required Python package is missing ({raw})"
         fix = ("install/repair the profile deps from the desktop "

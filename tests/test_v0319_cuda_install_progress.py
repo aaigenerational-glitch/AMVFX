@@ -1,4 +1,4 @@
-"""v0.319.0 CUDA install progress + already-installed check.
+"""v0.321.0 CUDA install progress + already-installed check.
 
 Fake pip streams (slow progress, stall, fail, complete, cancel),
 already-installed skip (no pip spawned), partial installs.
@@ -74,7 +74,7 @@ def test_stall_flagged_not_killed(tmp_path):
 
 def test_fail_names_exit_and_log_tail(tmp_path):
     script = tmp_path / "fakepip.py"; script.write_text(FAKE)
-    with pytest.raises(RuntimeError, match="pip exit 3") as exc:
+    with pytest.raises(RuntimeError, match="no compatible") as exc:
         gpu_probe._pip_install(
             [sys.executable, "-u", str(script), "fail"],
             label="CUDA torch")
@@ -136,12 +136,17 @@ def _info(torch_ok=True, onnx_ok=True):
             "onnx_version": "1.23",
             "onnx_usable": {"CUDAExecutionProvider": True}
             if onnx_ok else {},
-            "python": sys.executable, "error": ""}
+            "python": sys.executable, "python_version": "3.12.0",
+            "distributions": {"torch": "2.9.0",
+                              "onnxruntime-gpu": "1.26.0"}
+            if onnx_ok else {"torch": "2.9.0",
+                             "onnxruntime": "1.23.0"},
+            "error": ""}
 
 
 def test_already_installed_skips_pip(monkeypatch):
-    monkeypatch.setattr(gpu_probe, "probe_all",
-                        lambda *a, **k: _facts())
+    monkeypatch.setattr(gpu_probe, "nvidia_smi_probe",
+                        lambda: _facts()["nvidia"])
     monkeypatch.setattr(gpu_probe, "_fresh_cuda_probe",
                         lambda: _info())
     def boom(*a, **k):
@@ -156,26 +161,27 @@ def test_already_installed_skips_pip(monkeypatch):
 
 
 def test_partial_installs_only_missing(monkeypatch):
-    monkeypatch.setattr(gpu_probe, "probe_all",
-                        lambda *a, **k: _facts())
-    probes = iter([_info(torch_ok=True, onnx_ok=False), _info()])
+    monkeypatch.setattr(gpu_probe, "nvidia_smi_probe",
+                        lambda: _facts()["nvidia"])
+    probes = iter([_info(torch_ok=True, onnx_ok=False), _info(), _info()])
     monkeypatch.setattr(gpu_probe, "_fresh_cuda_probe",
                         lambda: next(probes))
     calls = []
     monkeypatch.setattr(gpu_probe, "_pip_install",
                         lambda cmd, *a, **k: calls.append(cmd))
     out = gpu_probe.install_cuda_torch()
-    assert out["verified"] and len(calls) == 1
-    assert any("onnxruntime" in c for c in calls[0])
-    assert not any(c == "torch" for c in calls[0])
-    assert "--progress-bar" in calls[0] and "-u" in calls[0]
-    assert "--no-cache-dir" not in calls[0]
+    assert out["verified"] and len(calls) == 2
+    assert "uninstall" in calls[0]
+    assert any("onnxruntime" in c for c in calls[1])
+    assert not any(c == "torch" for c in calls[1])
+    assert "--progress-bar" in calls[1] and "-u" in calls[1]
+    assert "--no-cache-dir" not in calls[1]
 
 
 def test_partial_torch_only_and_force(monkeypatch):
-    monkeypatch.setattr(gpu_probe, "probe_all",
-                        lambda *a, **k: _facts())
-    probes = iter([_info(torch_ok=False, onnx_ok=True), _info()])
+    monkeypatch.setattr(gpu_probe, "nvidia_smi_probe",
+                        lambda: _facts()["nvidia"])
+    probes = iter([_info(torch_ok=False, onnx_ok=True), _info(), _info()])
     monkeypatch.setattr(gpu_probe, "_fresh_cuda_probe",
                         lambda: next(probes))
     calls = []
@@ -184,13 +190,15 @@ def test_partial_torch_only_and_force(monkeypatch):
     gpu_probe.install_cuda_torch()
     assert len(calls) == 1 and "torch" in calls[0]
     # force reinstalls both even when verified
-    probes = iter([_info(), _info()])
+    probes = iter([_info(), _info(), _info(), _info()])
     monkeypatch.setattr(gpu_probe, "_fresh_cuda_probe",
                         lambda: next(probes))
     calls.clear()
     gpu_probe.install_cuda_torch(force=True)
-    assert len(calls) == 2
-    assert all("--force-reinstall" in c for c in calls)
+    assert len(calls) == 3  # torch, uninstall variants, ONNX
+    assert "--force-reinstall" in calls[0]
+    assert "uninstall" in calls[1]
+    assert "--force-reinstall" not in calls[2]
 
 
 def test_job_record_and_ui_pins():
